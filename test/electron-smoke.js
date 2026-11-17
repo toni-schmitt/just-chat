@@ -28,7 +28,7 @@ export async function runSmoke({ win, archive, dispatch, state, current, develop
     const message = args[0]?.message ?? args[1];
     if (level === 'error' || level === 3) shellErrors.push(message);
   });
-  await until(() => win.webContents.executeJavaScript('Boolean(document.querySelector(".provider-card"))'), 'home screen');
+  await until(() => win.webContents.executeJavaScript('document.querySelectorAll("[data-action=new][data-provider]").length === 3'), 'home provider choices');
   await win.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   const image = await win.webContents.capturePage();
   await writeFile(path.join(output, 'home.png'), image.toPNG());

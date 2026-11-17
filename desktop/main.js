@@ -358,7 +358,7 @@ app.whenReady().then(async () => {
   await createWindow();
   if (process.argv.includes('--check-package')) {
     await win.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
-    const count = await win.webContents.executeJavaScript('document.querySelectorAll(".provider-card").length');
+    const count = await win.webContents.executeJavaScript('document.querySelectorAll("[data-action=new][data-provider]").length');
     if (count !== 3 || !existsSync(path.join(sourceRoot, '.generated/provider-preload.cjs'))) throw new Error('Packaged app assets did not load.');
     console.log(JSON.stringify({
       packaged: app.isPackaged,
