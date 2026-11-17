@@ -74,6 +74,11 @@ function home() {
 
 function privacy() {
   return `<section class="privacy-page"><span class="eyebrow">A CLEARER PICTURE</span><h2>Your conversations, on your terms.</h2><p class="description">just-chat displays the official provider websites. It has no backend, analytics, cloud sync, or API relay. Sign in to each provider directly.</p>
+    <div class="privacy-card appearance-card"><fieldset aria-describedby="appearance-help">
+      <legend>Appearance</legend>
+      <div class="appearance-options">${['System', 'Light', 'Dark'].map(label => `<label><input type="radio" name="appearance" value="${label.toLowerCase()}" ${state.appearance === label.toLowerCase() ? 'checked' : ''}><span>${label}</span></label>`).join('')}</div>
+      <p id="appearance-help">System follows your device appearance. Provider websites and sign-in pages may use their own theme.</p>
+    </fieldset></div>
     <div class="privacy-card privacy-important"><h3>${icon('shield')} Private mode does not mean zero provider retention.</h3><p>We look for the provider’s native Incognito or Temporary indicator and block recognized send actions and chat requests until it is detected. This is a website integration, not a provider guarantee. Website changes can break detection. A signed-in verification is required for each provider before relying on it.</p></div>
     <div class="privacy-card"><h3>${icon('drive')} A local archive you can read and move.</h3><p>Text transcripts are saved as JSON files on this computer, with owner-only file permissions. They are not encrypted by just-chat. Each provider has its own local browser profile for sign-in. Your operating system or backup software may also copy these files.</p><p><code>${escape(state.archivePath)}</code></p><button class="text-button" data-action="folder">Open conversation folder ↗</button></div>
     <div class="privacy-card"><h3>${icon('reload')} Pick up a conversation in a fresh private session.</h3><p>Resume opens a new native private chat and offers to put your archived text into its composer. You add your next message and send. This sends the saved context to that provider again; it does not reopen a permanent cloud conversation. Long histories may exceed the provider’s input limit. Attachments, generated files, and tool state are not restored.</p></div>
@@ -166,6 +171,16 @@ document.addEventListener('click', async event => {
       await invoke('policy', { provider: target.dataset.provider });
     } else render(await invoke(action));
   } catch {} finally { busy = false; }
+});
+
+document.addEventListener('change', async event => {
+  if (!event.target.matches('input[name="appearance"]')) return;
+  try {
+    await invoke('appearance', { mode: event.target.value });
+  } catch {
+    const saved = document.querySelector(`input[name="appearance"][value="${state.appearance}"]`);
+    if (saved) saved.checked = true;
+  }
 });
 
 signInForm.addEventListener('submit', async event => {

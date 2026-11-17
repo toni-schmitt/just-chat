@@ -1,0 +1,36 @@
+:root {
+  /* Electron sets the preferred scheme before creating the window. */
+  color-scheme: light dark;
+  --bg: light-dark(#faf9f6, #1c1e22);
+  --surface: light-dark(#ffffff, #272a30);
+  --subtle: light-dark(#eeefe9, #22252a);
+  --text: light-dark(#292d2a, #edece8);
+  --muted: light-dark(#595e59, #b0b4b6);
+  --border: light-dark(#d7d9d1, #43474d);
+  --field-border: light-dark(#858980, #737982);
+  --accent: light-dark(#59587d, #c1bce9);
+  --accent-text: light-dark(#ffffff, #262337);
+  --accent-subtle: light-dark(#e7e5f1, #363345);
+  --accent-hover: light-dark(#474665, #d2cef4);
+  --hover: light-dark(#e2e5dd, #33373c);
+  --focus: light-dark(#574da3, #cec2ff);
+
+  --success: light-dark(#3c624c, #a2d2af);
+  --success-bg: light-dark(#e9f1e9, #27382e);
+  --warning: light-dark(#76541b, #edcc91);
+  --warning-bg: light-dark(#f8f0df, #3b3225);
+  --danger: light-dark(#933d39, #f1aba4);
+  --danger-bg: light-dark(#f9e9e7, #432e30);
+
+  --claude: light-dark(#974f37, #edab90);
+  --claude-bg: light-dark(#f7eae2, #42312d);
+  --chatgpt: light-dark(#35695a, #96cfbb);
+  --chatgpt-bg: light-dark(#e7f1eb, #273b34);
+  --mistral: light-dark(#865614, #eac386);
+  --mistral-bg: light-dark(#faf0dc, #3e3426);
+  --toast-bg: light-dark(#333933, #dee3dc);
+  --toast-text: light-dark(#ffffff, #252a25);
+  --shadow: light-dark(#24251f12, #00000032);
+  --backdrop: light-dark(#24261c66, #08090caf);
+  accent-color: var(--accent);
+}
