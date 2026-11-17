@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Just Chat</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="window-space"></div>
+    <button class="brand" data-action="home" aria-label="Just Chat home"><span class="brand-symbol">j<span>c</span></span><span>just chat<span class="brand-dot">.</span></span></button>
+    <button class="new-chat" data-action="home"><span data-icon="plus"></span> New conversation <kbd>⌘ N</kbd></button>
+    <label class="search"><span data-icon="search"></span><input id="search" type="search" placeholder="Find a conversation" aria-label="Search local conversations"><kbd>⌘ K</kbd></label>
+    <div class="section-label"><span>ON THIS COMPUTER</span><span id="chat-count">0</span></div>
+    <nav id="conversation-list" aria-label="Local conversations"></nav>
+    <div class="sidebar-bottom">
+      <button class="local-storage" data-action="folder"><span class="storage-icon" data-icon="drive"></span><span><strong>Yours to keep</strong><small>Conversations saved on disk</small></span><span data-icon="arrow-up-right"></span></button>
+      <button class="privacy-link" data-action="privacy"><span data-icon="shield"></span> Privacy & providers <span class="version">v0.1</span></button>
+    </div>
+  </aside>
+  <div class="main-shell">
+    <div class="titlebar"><span>YOUR SPACE TO THINK</span><span class="local-pill"><i></i> Local archive</span></div>
+    <header class="toolbar">
+      <div class="toolbar-heading"><span id="toolbar-eyebrow">A CONVERSATION, WITHOUT THE CLUTTER</span><h1 id="toolbar-title">Make yourself at home.</h1></div>
+      <div id="toolbar-actions"></div>
+      <form id="claude-sign-in" hidden>
+        <label for="claude-link">Sign-in link from your Claude email</label>
+        <div class="sign-in-controls">
+          <input id="claude-link" type="password" autocomplete="off" spellcheck="false" placeholder="Paste sign-in link" required aria-describedby="claude-link-error">
+          <button class="button primary" type="submit">Open link</button>
+          <button class="button" type="button" id="cancel-sign-in">Cancel</button>
+        </div>
+        <span id="claude-link-error" role="alert"></span>
+      </form>
+    </header>
+    <main id="workspace"></main>
+    <footer><span class="footer-left"><span data-icon="lock"></span><span id="footer-text">Your archive stays on this computer.</span></span><span>One place. Just you and your AI.</span></footer>
+  </div>
+  <div id="toast" role="status" hidden></div>
+  <dialog id="rename-dialog"><form id="rename-form"><span class="eyebrow">LOCAL CONVERSATION</span><h2>Give it a name.</h2><label for="rename-input">Conversation title</label><input id="rename-input" maxlength="160" required><div class="dialog-actions"><button type="button" class="button" id="rename-cancel">Cancel</button><button class="button primary" type="submit">Save title</button></div></form></dialog>
+</body>
+</html>
