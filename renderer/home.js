@@ -4,7 +4,7 @@ const escapeHTML = value => String(value).replace(/[&<>"']/g, character => entit
 export function renderHome(providers) {
   const choices = providers.map(({ id, name, mark, privateName }) => `
     <li>
-      <button type="button" class="provider-card launcher-choice" data-action="new" data-provider="${escapeHTML(id)}">
+      <button type="button" class="launcher-choice" data-action="new" data-provider="${escapeHTML(id)}">
         <span class="launcher-mark" aria-hidden="true">${escapeHTML(mark)}</span>
         <span class="launcher-name">${escapeHTML(name)}</span>
         <span class="launcher-mode">${escapeHTML(privateName)} chat</span>

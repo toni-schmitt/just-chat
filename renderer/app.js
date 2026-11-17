@@ -171,8 +171,10 @@ function render(next) {
   }
   sidebar();
   const p = active && provider(active.provider);
-  $('#toolbar-title').textContent = active ? p.name : next.screen === 'archive' ? 'Local transcript' : next.screen === 'privacy' ? 'Privacy & settings' : 'Just Chat';
+  $('#toolbar-title').textContent = active ? p.name : next.screen === 'archive' ? 'Local transcript' : 'Just Chat';
+  $('#new-chat').hidden = next.screen === 'home';
   const toolbar = $('.shell-actions');
+  toolbar.querySelector('[data-action="privacy"]').hidden = next.screen === 'privacy';
   toolbar.querySelector('[data-action="return"]').hidden = !next.current || Boolean(active);
   toolbar.querySelector('[data-action="resume"]').hidden = !archived;
   toolbar.querySelector('[data-action="paste-link"]').hidden = !active || p.id !== 'claude' || active.verified;
@@ -321,13 +323,16 @@ $('#dismiss-notice').addEventListener('click', () => {
   $('#history-toggle').focus();
 });
 function shortcut(command) {
-  if ($('#rename-dialog').open) return;
+  if ($('dialog:modal')) return;
   if (command === 'search') setHistory(true);
   if (command === 'toolbar') $('#history-toggle').focus();
-  if (command === 'new') $('#new-chat').click();
+  if (command === 'new') {
+    if (state?.screen === 'home') $('.launcher-choice')?.focus();
+    else $('#new-chat').click();
+  }
 }
 document.addEventListener('keydown', event => {
-  if ($('#rename-dialog').open) return;
+  if ($('dialog:modal')) return;
   if (event.key === 'F6' && state?.screen === 'provider') {
     event.preventDefault();
     window.justChat.focusProvider();

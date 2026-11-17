@@ -13,13 +13,15 @@ npm start
 
 Choose a provider and enable its Incognito or Temporary mode. Just Chat looks for the provider’s private-mode indicator before allowing recognized send actions. For Claude email sign-in, request the email inside Just Chat, then use **Paste sign-in link** in the toolbar.
 
-Select a saved conversation in the sidebar to read or export it. **Resume privately** opens a fresh chat. Once the private indicator appears, select **Prepare saved context**, add your next message, and send. This sends the saved text back to the provider. Attachments and tool state stay outside the transcript.
+Open **History** (⌘K on Mac, Ctrl+K on Windows or Linux) to search and read saved conversations. Use the transcript actions menu to rename, export, or delete a local copy. **Return to chat** takes you back to your open provider session. **Resume privately** opens a fresh chat. Once the private indicator appears, select **Prepare saved context**, add your next message, and send. This sends the saved text back to the provider. Attachments and tool state stay outside the transcript.
+
+The optional first-run guide is available again under **Settings → Replay welcome guide**. Choose **Light**, **Dark**, or **System** under **Settings → Appearance**. System follows your device. Provider websites may use their own themes.
 
 ## Privacy and storage
 
 This is a prototype. The automated tests use fixture pages. Signed-in private-mode detection and transcript capture still need verification against live accounts. Provider website changes can break both features, and each provider applies its own retention policy.
 
-Just Chat stores transcripts as unencrypted JSON files. Open **Privacy → Open conversation folder** to find the active archive. Source runs keep transcripts in `.local/local-data/chats/`, provider profiles in `.local/local-data/browser/`, and Markdown exports in `.local/exports/` by default. To reuse an existing development data directory, set `JUST_CHAT_PROJECT_DIR` to the directory containing `local-data/` before starting the app.
+Just Chat stores transcripts as unencrypted JSON files. Open **History → Open archive folder** to find the active archive. Source runs keep transcripts in `.local/local-data/chats/`, provider profiles in `.local/local-data/browser/`, and Markdown exports in `.local/exports/` by default. To reuse an existing development data directory, set `JUST_CHAT_PROJECT_DIR` to the directory containing `local-data/` before starting the app.
 
 Packaged builds use per-user storage. On macOS and Linux the archive defaults to `~/.local/share/just-chat/chats/` and respects `XDG_DATA_HOME`. On Windows it defaults to `%LOCALAPPDATA%\Just Chat\chats\`.
 

@@ -9,6 +9,8 @@
   border-radius: 14px;
 }
 
+body:has(.onboarding[open]) .launcher { visibility: hidden; }
+
 .onboarding::backdrop {
   background: var(--backdrop);
 }
