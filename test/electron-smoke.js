@@ -29,15 +29,54 @@ export async function runSmoke({ win, archive, dispatch, state, current, develop
     if (level === 'error' || level === 3) shellErrors.push(message);
   });
   await until(() => win.webContents.executeJavaScript('Boolean(document.querySelector(".provider-card"))'), 'home screen');
+  const shell = script => win.webContents.executeJavaScript(script);
+  const reloadHome = async () => {
+    const loaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
+    win.webContents.reload();
+    await loaded;
+    await until(() => shell('Boolean(document.querySelector(".provider-card"))'), 'chooser after reload');
+  };
+  const guideOpen = () => shell('Boolean(document.querySelector("dialog.onboarding:modal"))');
+  const chooserFocused = () => shell('document.activeElement === document.querySelector("[data-action=new][data-provider]")');
+  const replayGuide = async () => {
+    await dispatch('screen', { screen: 'privacy' });
+    await until(() => shell('Boolean(document.querySelector("[data-action=replay-onboarding]"))'), 'replay in privacy settings');
+    await shell('document.querySelector("[data-action=replay-onboarding]").click()');
+    await until(guideOpen, 'guide opened from privacy settings');
+    assert.equal(state().screen, 'home');
+    if (current()) assert.equal(current().view.getVisible(), false);
+  };
+  // Reset only the shell preference, always in the smoke test's isolated profile.
+  await shell('localStorage.removeItem("just-chat.onboarding.complete")');
+  await reloadHome();
+  if (!state().records.length) {
+    assert.equal(await guideOpen(), true);
+    await shell('document.querySelector("#search").focus()');
+    assert.equal(await shell('document.activeElement.id'), 'onboarding-title');
+    await shell('document.querySelector(".onboarding button").click()');
+    assert.equal(await chooserFocused(), true);
+    await reloadHome();
+    assert.equal(await guideOpen(), false);
+    results.push('First-run guide keeps focus inside the dialog. Skip focuses the chooser and persists across reload.');
+  }
+  await replayGuide();
+  await shell('localStorage.removeItem("just-chat.onboarding.complete")');
+  await shell('document.querySelector(".onboarding-primary").click()');
+  assert.equal(await chooserFocused(), true);
+  await reloadHome();
+  assert.equal(await guideOpen(), false);
   await win.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   const image = await win.webContents.capturePage();
   await writeFile(path.join(output, 'home.png'), image.toPNG());
   results.push('Desktop home renders with three native-mode provider choices.');
 
+  await replayGuide();
   for (const provider of ['claude', 'chatgpt', 'mistral']) {
     await dispatch('new', { provider });
     await until(() => state().current?.verified, `${provider} private-state bridge`);
+    assert.equal(await guideOpen(), false);
     const contents = current().view.webContents;
+    assert.equal(await contents.executeJavaScript('localStorage.getItem("just-chat.onboarding.complete")'), null);
     assert.equal(await contents.executeJavaScript('typeof window.require'), 'undefined');
     assert.equal(await contents.executeJavaScript('typeof window.justChat'), 'undefined');
     const marker = `Local-only smoke test ${provider}`;
@@ -83,6 +122,17 @@ export async function runSmoke({ win, archive, dispatch, state, current, develop
     assert.equal((await archive.get(id)).messages.length, 4);
     results.push(`${provider}: isolated renderer, verified private label, transcript capture, re-lock, fresh-session resume, and archive merge passed.`);
   }
+  // Simulate upgrading a profile with transcripts but no onboarding preference.
+  await dispatch('screen', { screen: 'home' });
+  await shell('localStorage.removeItem("just-chat.onboarding.complete")');
+  await reloadHome();
+  assert.equal(await guideOpen(), false);
+  assert.equal(await shell('localStorage.getItem("just-chat.onboarding.complete")'), '1');
+  await replayGuide();
+  win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+  win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+  await until(chooserFocused, 'Escape returns focus to the chooser');
+  results.push('Existing archives bypass onboarding. Privacy settings replay it with the provider hidden, and Escape returns to the chooser.');
   await dispatch('screen', { screen: 'privacy' });
   await until(() => win.webContents.executeJavaScript('Boolean(document.querySelector(".privacy-page"))'), 'privacy screen');
   await win.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
