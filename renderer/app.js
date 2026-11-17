@@ -1,5 +1,7 @@
 import { renderHome } from './home.js';
+import { createOnboarding } from './onboarding.js';
 
+const onboarding = createOnboarding();
 const icons = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
@@ -87,6 +89,7 @@ function privacy() {
         <p>Long conversations may exceed the provider’s input limit. The archive restores text only. Attachments, generated files and tool state stay outside the transcript.</p>
       </details>
     </div>
+    <button class="button guide-replay" data-action="replay-onboarding">Replay welcome guide</button>
   </section>`;
 }
 
@@ -136,6 +139,7 @@ function render(next) {
   const message = state.error || state.notice;
   if (!message) shownNotice = '';
   if (message && message !== shownNotice) { shownNotice = message; toast(message, Boolean(state.error)); }
+  onboarding.sync(state);
 }
 
 document.addEventListener('click', async event => {
@@ -148,6 +152,10 @@ document.addEventListener('click', async event => {
       selectedRecord = await invoke('read', { id: target.dataset.id });
       lastScreenKey = '';
       render(await invoke('screen', { screen: 'archive' }));
+    } else if (action === 'replay-onboarding') {
+      selectedRecord = null;
+      render(await invoke('screen', { screen: 'home' }));
+      if (state.screen === 'home') onboarding.show();
     } else if (action === 'home' || action === 'privacy') {
       selectedRecord = null;
       render(await invoke('screen', { screen: action }));

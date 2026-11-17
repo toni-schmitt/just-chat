@@ -1,0 +1,53 @@
+.onboarding {
+  width: min(29rem, calc(100% - 2rem));
+  max-height: calc(100% - 2rem);
+  overflow: auto;
+  padding: 1.75rem;
+  color: var(--text, #292b29);
+  background: var(--surface, #fff);
+  border: 1px solid var(--border, #d9ddd3);
+  border-radius: 14px;
+}
+
+.onboarding::backdrop {
+  background: color-mix(in srgb, var(--text, #292b29) 32%, transparent);
+}
+
+.onboarding h2 {
+  margin: 0 0 1.25rem;
+  font: normal 1.8rem/1.2 Georgia, serif;
+}
+
+.onboarding section + section { margin-top: 1rem; }
+.onboarding h3 { margin: 0 0 .25rem; font-size: .9375rem; }
+.onboarding p { margin: 0; color: var(--muted, #54594f); line-height: 1.5; }
+
+.onboarding form {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem;
+  border-top: 1px solid var(--border, #d9ddd3);
+  margin-top: 1.5rem;
+  padding-top: 1rem;
+}
+
+.onboarding button {
+  min-height: 2.5rem;
+  padding: .5rem .875rem;
+  border: 1px solid var(--border, #d9ddd3);
+  border-radius: .5rem;
+  background: var(--bg, #fafaf7);
+}
+
+.onboarding button:where(:hover) { background: var(--hover, #e8eae3); }
+.onboarding button:where(:active) { background: var(--subtle, #e0e3d9); }
+.onboarding .onboarding-primary {
+  background: var(--accent, #626482);
+  border-color: var(--accent, #626482);
+  color: var(--accent-text, #fff);
+}
+.onboarding .onboarding-primary:hover { text-decoration: underline; }
+.onboarding :focus-visible { outline: 3px solid var(--focus, #676b96); outline-offset: 3px; }
+
+.privacy-page [data-action="replay-onboarding"] { margin-bottom: 1rem; }
