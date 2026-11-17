@@ -1,3 +1,5 @@
+import { renderHome } from './home.js';
+
 const icons = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
@@ -61,15 +63,7 @@ function sidebar() {
 }
 
 function home() {
-  return `<section class="home">
-    <span class="hello-pill">${icon('ghost')} A LITTLE MORE PRIVATE</span>
-    <h2>Room for a thought.<br>Or <em>a thousand.</em></h2>
-    <p class="intro">Your favorite AI, in its own private mode.<br>A quiet place to talk, with a history that stays yours.</p>
-    <div class="choose-label"><span>WHO’S ON YOUR MIND?</span><span>Uses your existing account</span></div>
-    <div class="provider-grid">${state.providers.map(p => `<button class="provider-card" data-action="new" data-provider="${p.id}"><span class="card-arrow">${icon('arrow-up-right')}</span><span class="provider-logo ${p.id}">${p.mark}</span><strong>${escape(p.name)}</strong><small>${icon('ghost')}${p.privateName} mode</small></button>`).join('')}</div>
-    <div class="archive-promise"><span>${icon('drive')}</span><div><strong>Private with them. Saved with you.</strong><p>just-chat keeps a local transcript you can return to. Native private modes keep it out of the provider’s normal history and model training. Provider retention rules still apply.</p></div></div>
-    <div class="home-bottom"><button class="text-button" data-action="privacy">How your privacy works ${'↗'}</button><span>No feeds. No noise. Just chat.</span></div>
-  </section>`;
+  return renderHome(state.providers);
 }
 
 function privacy() {

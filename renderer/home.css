@@ -1,0 +1,114 @@
+.launcher {
+  display: grid;
+  min-height: 100%;
+  place-items: center;
+  padding: clamp(2rem, 6vh, 4.5rem) clamp(1rem, 5vw, 4rem);
+  background: var(--bg, #fafaf7);
+  color: var(--text, #292b29);
+  container-type: inline-size;
+}
+
+.launcher-content {
+  width: min(100%, 35rem);
+}
+
+#launcher-title {
+  margin: 0 0 clamp(1.5rem, 4vh, 2.5rem);
+  font: normal clamp(2rem, 5cqi, 2.875rem)/1.12 Georgia, "Times New Roman", serif;
+  letter-spacing: -0.04em;
+}
+
+.launcher-list {
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--border, #d7d8d2);
+  list-style: none;
+}
+
+.launcher-list li {
+  border-bottom: 1px solid var(--border, #d7d8d2);
+}
+
+.launcher .launcher-choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 1rem;
+  width: 100%;
+  min-height: 4.75rem;
+  padding: 0.875rem 1rem;
+  border: 0;
+  border-radius: 0;
+  background: var(--surface, #fdfdfb);
+  color: inherit;
+  box-shadow: none;
+  text-align: start;
+  transition: background-color 120ms ease;
+}
+
+.launcher .launcher-choice:is(:hover, :focus-visible) {
+  background: var(--hover, #efefea);
+  box-shadow: none;
+  transform: none;
+}
+
+.launcher .launcher-choice:focus-visible {
+  outline: 2px solid var(--focus, #656783);
+  outline-offset: -2px;
+}
+
+.launcher-mark {
+  display: grid;
+  width: 2.5rem;
+  height: 2.5rem;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--subtle, #efefe9);
+  color: var(--text, #292b29);
+  font-size: 1.375rem;
+  line-height: 1;
+}
+
+.launcher-name {
+  font-size: 1.125rem;
+  font-weight: 550;
+  letter-spacing: -0.025em;
+  overflow-wrap: anywhere;
+}
+
+.launcher-mode,
+.launcher-empty {
+  color: var(--muted, #62645e);
+  font-size: 0.8125rem;
+}
+
+.launcher-arrow {
+  color: var(--muted, #62645e);
+  font-size: 1.25rem;
+}
+
+.launcher-choice:is(:hover, :focus-visible) .launcher-mark {
+  color: var(--accent-text, #fff);
+  background: var(--accent, #50524b);
+}
+
+@container (max-width: 25rem) {
+  .launcher .launcher-choice {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 0.2rem 0.75rem;
+  }
+
+  .launcher-mark,
+  .launcher-arrow {
+    grid-row: 1 / 3;
+  }
+
+  .launcher-arrow {
+    grid-column: 3;
+  }
+
+  .launcher-mode {
+    grid-column: 2;
+    overflow-wrap: anywhere;
+  }
+}
