@@ -64,9 +64,51 @@ function notify(message) { notice = message; publish(); }
 function fail(error) { lastError = error.message || String(error); publish(); }
 function setVisible() {
   if (!current?.view || !win || win.isDestroyed()) return;
+  const bounds = current.bounds;
+  if (screen !== 'provider' || !bounds) {
+    current.view.setVisible(false);
+    return;
+  }
   const [width, height] = win.getContentSize();
-  current.view.setBounds({ x: 282, y: 136, width: Math.max(0, width - 282), height: Math.max(0, height - 186) });
-  current.view.setVisible(screen === 'provider');
+  const zoom = win.webContents.getZoomFactor();
+  const x = Math.max(0, Math.round(bounds.x * zoom));
+  const y = Math.max(0, Math.round(bounds.y * zoom));
+  const right = Math.min(width, Math.round((bounds.x + bounds.width) * zoom));
+  const bottom = Math.min(height, Math.round((bounds.y + bounds.height) * zoom));
+  if (right <= x || bottom <= y) {
+    current.view.setVisible(false);
+    return;
+  }
+  current.view.setBounds({ x, y, width: right - x, height: bottom - y });
+  current.view.setVisible(true);
+}
+
+// Native child views sit above the shell DOM, including dialogs and popovers.
+ipcMain.on('app:provider-bounds', (event, id, bounds) => {
+  if (!isLocalSender(event) || screen !== 'provider' || !current || current.record.id !== id) return;
+  if (!bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) return;
+  current.bounds = bounds;
+  setVisible();
+});
+ipcMain.on('app:focus-provider', event => {
+  if (isLocalSender(event) && screen === 'provider' && current?.view.getVisible()) current.view.webContents.focus();
+});
+function shellShortcut(command) {
+  if (!win || win.isDestroyed()) return;
+  win.webContents.focus();
+  win.webContents.send('app:shortcut', command);
+}
+function handleShellShortcut(event, input, fromProvider = false) {
+  if (input.type !== 'keyDown' || input.alt || input.shift) return;
+  const modifier = process.platform === 'darwin' ? input.meta : input.control;
+  const key = input.key.toLowerCase();
+  if (modifier && (key === 'k' || key === 'n')) {
+    event.preventDefault();
+    shellShortcut(key === 'k' ? 'search' : 'new');
+  } else if (key === 'f6' && fromProvider) {
+    event.preventDefault();
+    shellShortcut('toolbar');
+  }
 }
 function isLocalSender(event) {
   return event.sender === win?.webContents && event.senderFrame === win?.webContents.mainFrame && event.senderFrame?.url === localPage;
@@ -151,6 +193,7 @@ async function openProvider(providerId, existingId) {
   screen = 'provider'; notice = ''; lastError = '';
   win.contentView.addChildView(view);
   setVisible(); publish();
+  view.webContents.on('before-input-event', (event, input) => handleShellShortcut(event, input, true));
   view.webContents.setWindowOpenHandler(({ url }) => {
     const providerAuth = isProviderURL(provider, url) && /^\/(?:login|logout|signup|signin|auth|oauth|api\/auth)(?:\/|$)/i.test(new URL(url).pathname);
     if (isAuthURL(url) || providerAuth) {
@@ -206,7 +249,7 @@ async function openProvider(providerId, existingId) {
   view.setBackgroundColor('#ffffff');
   // Match a standard browser UA without weakening web security or certificates.
   const ua = view.webContents.getUserAgent().replace(/ Electron\/\S+/, '').replace(/ just-chat\/\S+/i, '');
-  await view.webContents.loadURL(provider.url, { userAgent: ua }).catch(error => { if (current === target && error.code !== 'ERR_ABORTED') fail(error); });
+  void view.webContents.loadURL(provider.url, { userAgent: ua }).catch(error => { if (current === target && error.code !== 'ERR_ABORTED') fail(error); });
   return publicState();
 }
 
@@ -261,6 +304,7 @@ async function dispatch(action, payload = {}) {
     }
     case 'screen':
       if (!['home', 'provider', 'archive', 'privacy'].includes(payload.screen)) throw new Error('Invalid screen.');
+      if (current && screen !== payload.screen) current.bounds = null;
       screen = payload.screen; setVisible(); publish(); return publicState();
     case 'read': await flushCurrent(); return archive.get(payload.id);
     case 'claude-sign-in': {
@@ -331,9 +375,11 @@ ipcMain.handle('app:action', (event, action, payload) => {
 
 async function createWindow() {
   win = new BrowserWindow({ width: 1320, height: 900, minWidth: 980, minHeight: 660, title: 'Just Chat',
-    backgroundColor: '#f8f8f5', titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 20, y: 22 },
+    backgroundColor: '#f8f8f5',
+    ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 15, y: 18 } } : {}),
     webPreferences: { preload: path.join(sourceRoot, 'desktop/preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true },
   });
+  win.webContents.on('before-input-event', handleShellShortcut);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', event => event.preventDefault());
   win.on('resize', setVisible);
@@ -352,7 +398,11 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Just Chat', submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
     { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
-    { label: 'View', submenu: [{ label: 'New conversation', accelerator: 'CmdOrCtrl+N', click: () => { screen = 'home'; setVisible(); publish(); } }, { role: 'togglefullscreen' }] },
+    { label: 'View', submenu: [
+      { label: 'New conversation', accelerator: 'CmdOrCtrl+N', click: () => shellShortcut('new') },
+      { label: 'Search history', accelerator: 'CmdOrCtrl+K', click: () => shellShortcut('search') },
+      { role: 'togglefullscreen' },
+    ] },
     { label: 'Window', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { role: 'front' }] },
   ]));
   await createWindow();

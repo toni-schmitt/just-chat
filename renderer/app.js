@@ -1,4 +1,9 @@
 const icons = {
+  history: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>',
+  settings: '<path d="M4 7h8m4 0h4M4 17h3m4 0h9"/><circle cx="14" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+  chevron: '<path d="m7 10 5 5 5-5"/>',
+  more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  close: '<path d="m6 6 12 12M6 18 18 6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
   drive: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 13h18M16 16h1M7 16h3"/>',
@@ -33,15 +38,14 @@ function closeSignIn() {
   $('#claude-link-error').textContent = '';
 }
 const provider = id => state.providers.find(value => value.id === id);
-const button = (action, label, glyph, extra = '') => `<button class="button ${extra}" data-action="${action}">${glyph ? icon(glyph) : ''}${label}</button>`;
 
 function toast(message, error = false) {
   if (!message) return;
-  $('#toast').textContent = message;
-  $('#toast').classList.toggle('error', error);
-  $('#toast').hidden = false;
+  $('#notice-text').textContent = message;
+  $('#shell-notice').classList.toggle('error', error);
+  $('#shell-notice').hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { $('#toast').hidden = true; }, error ? 15000 : 9000);
+  toastTimer = setTimeout(() => { $('#shell-notice').hidden = true; }, error ? 15000 : 9000);
 }
 
 async function invoke(action, payload) {
@@ -49,15 +53,30 @@ async function invoke(action, payload) {
   catch (error) { toast(error.message.replace(/^Error invoking remote method '[^']+': Error: /, ''), true); throw error; }
 }
 
+let previousList = '';
 function sidebar() {
-  $('#chat-count').textContent = state.records.length;
-  const records = state.records.filter(record => `${record.title} ${record.preview} ${provider(record.provider).name}`.toLowerCase().includes(search.toLowerCase()));
-  $('#conversation-list').innerHTML = records.length ? records.map(record => {
+  if ($('#history').hidden || !state) return;
+  const list = $('#conversation-list');
+  const records = state.records.filter(record => `${record.title} ${record.preview} ${provider(record.provider).name}`.toLowerCase().includes(search.trim().toLowerCase()));
+  $('#chat-count').textContent = search.trim() ? `${records.length} of ${state.records.length}` : state.records.length;
+  const selected = state.screen === 'archive' ? selectedRecord?.id : state.screen === 'provider' ? state.current?.id : null;
+  const html = records.length ? records.map(record => {
     const p = provider(record.provider);
-    const active = selectedRecord?.id === record.id && state.screen === 'archive' || state.current?.id === record.id && state.screen === 'provider';
     const date = new Date(record.updatedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-    return `<button class="conversation ${active ? 'active' : ''}" data-action="read" data-id="${record.id}" title="${escape(record.title)}"><span class="chat-mark ${p.id}">${p.mark}</span><span class="chat-label"><strong>${escape(record.title)}</strong><small>${escape(p.name)} · ${date}</small></span></button>`;
-  }).join('') : `<p class="empty-list">${search ? 'No conversations found.' : 'A fresh start.<br>Your conversations will appear here.'}</p>`;
+    return `<button class="history-row" data-action="read" data-id="${escape(record.id)}" ${selected === record.id ? 'aria-current="true"' : ''} title="${escape(record.title)}"><span class="history-title">${escape(record.title)}</span><span class="history-detail">${escape(p.name)} · ${date}</span></button>`;
+  }).join('') : `<p class="history-empty">${search.trim() ? 'No matching conversations.' : 'Your saved conversations will appear here.'}</p>`;
+  if (html === previousList) return;
+  const focused = list.contains(document.activeElement) && document.activeElement.dataset.id;
+  previousList = html;
+  list.innerHTML = html;
+  if (focused) (list.querySelector(`[data-id="${CSS.escape(focused)}"]`) || $('#search')).focus({ preventScroll: true });
+}
+
+function setHistory(open) {
+  $('#history').hidden = !open;
+  $('#history-toggle').setAttribute('aria-expanded', String(open));
+  sidebar();
+  (open ? $('#search') : $('#history-toggle')).focus();
 }
 
 function home() {
@@ -83,76 +102,136 @@ function privacy() {
 }
 
 function archivePage() {
-  if (!selectedRecord) return '<div class="archive-empty">Select a local conversation to read it.</div>';
+  if (!selectedRecord) return '<p class="history-empty">Open history to choose a conversation.</p>';
+  const { title, messages, updatedAt } = selectedRecord;
   const p = provider(selectedRecord.provider);
-  return `<section class="archive-page"><div class="archive-meta"><span class="provider-logo ${p.id}">${p.mark}</span><span>${escape(p.name)}</span><span>·</span><span>${selectedRecord.messages.length} messages</span><span>·</span><span>Saved ${new Date(selectedRecord.updatedAt).toLocaleString()}</span></div>
-    <div class="archive-note">${icon('ghost')}<span>This is your local copy. Resume starts a fresh ${p.privateName} chat. Its saved context is sent again when you send your next message.</span></div>
-    ${selectedRecord.messages.map(message => `<article class="message ${message.role}"><div class="author">${icon(message.role === 'user' ? 'chat' : 'ghost')}${message.role === 'user' ? 'YOU' : escape(p.name).toUpperCase()}</div><div class="message-content">${escape(message.content)}</div></article>`).join('')}
+  const saved = new Date(updatedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return `<section class="transcript"><header class="transcript-heading">
+    <div class="transcript-provider"><span aria-hidden="true">${p.mark}</span>${escape(p.name)}</div>
+    <h2>${escape(title)}</h2>
+    <p>Saved locally · ${saved} · ${messages.length} ${messages.length === 1 ? 'message' : 'messages'}</p>
+    </header>
+    <p class="transcript-note">${icon('lock')}<span>Resume opens a fresh ${p.privateName} chat. Saved text goes to ${escape(p.name)} when you prepare the context and send your next message.</span></p>
+    ${messages.map(message => `<article class="transcript-turn"><h3>${message.role === 'user' ? 'You' : escape(p.name)}</h3><div class="transcript-text">${escape(message.content)}</div></article>`).join('')}
   </section>`;
 }
 
+const workspace = $('#workspace');
+let lastBounds = '';
+function measureProvider() {
+  if (state?.screen !== 'provider' || !state.current) return;
+  const { x, y, width, height } = workspace.getBoundingClientRect();
+  const bounds = { x, y, width, height };
+  const key = [state.current.id, x, y, width, height].join(',');
+  if (key === lastBounds) return;
+  lastBounds = key;
+  window.justChat.setProviderBounds(state.current.id, bounds);
+}
+new ResizeObserver(measureProvider).observe(workspace);
+
+function setOptions(open) {
+  $('#chat-options').hidden = !open;
+  for (const control of document.querySelectorAll('[data-action="options"]')) {
+    control.setAttribute('aria-expanded', String(open));
+  }
+}
+
 function render(next) {
-  if (!signInForm.hidden && (next.screen !== 'provider' || next.current?.id !== state.current?.id || next.current?.verified)) closeSignIn();
+  const active = next.screen === 'provider' && next.current;
+  const archived = next.screen === 'archive' && selectedRecord;
+  const key = [next.screen, active?.id || archived?.id || ''].join(':');
+  const changed = key !== lastScreenKey;
+  if (!signInForm.hidden && (changed || !active || active.verified)) closeSignIn();
   state = next;
-  sidebar();
-  const key = `${state.screen}:${selectedRecord?.id || ''}:${state.current?.id || ''}`;
-  if (key !== lastScreenKey) {
+  if (changed) {
+    if ($('#rename-dialog').open && !archived) $('#rename-dialog').close();
     lastScreenKey = key;
-    $('#workspace').innerHTML = state.screen === 'home' ? home() : state.screen === 'privacy' ? privacy() : state.screen === 'archive' ? archivePage() : '<div class="provider-placeholder">Opening the official provider…</div>';
-    $('#workspace').scrollTop = 0;
+    lastBounds = '';
+    setOptions(false);
+    $('#shell-notice').hidden = true;
+    workspace.innerHTML = active ? '<p class="provider-loading">Opening the official provider…</p>'
+      : next.screen === 'archive' ? archivePage() : next.screen === 'privacy' ? privacy() : home();
+    workspace.scrollTop = 0;
   }
-  let eyebrow = 'A CONVERSATION, WITHOUT THE CLUTTER';
-  let title = 'Make yourself at home.';
-  let actions = '';
-  let footer = 'Your archive stays on this computer.';
-  if (state.screen === 'provider' && state.current) {
-    const current = state.current;
-    const p = provider(current.provider);
-    eyebrow = `OFFICIAL ${p.name.toUpperCase()} · ${p.privateName.toUpperCase()} MODE`;
-    title = current.resumed ? 'Picking up where you left off.' : `A little time with ${p.name}.`;
-    actions = `<span class="status-pill ${current.verified ? 'verified' : ''}" title="${escape(current.evidence)}"><i></i>${current.verified ? 'Private indicator detected' : 'Sending locked'}</span>`;
-    if (p.id === 'claude' && !current.verified) actions += button('paste-link', 'Paste sign-in link', '');
-    if (current.needsContext) actions += `<button class="button primary" data-action="prepare" ${current.verified ? '' : 'disabled'}>${icon('reload')}Prepare saved context</button>`;
-    actions += `<button class="icon-button" data-action="check" title="Try enabling native private mode" aria-label="Check private mode">${icon('ghost')}</button><button class="icon-button" data-action="reload" title="Reload provider" aria-label="Reload provider">${icon('reload')}</button><button class="icon-button" data-action="session-help" title="Provider instructions" aria-label="Provider instructions">${icon('shield')}</button>`;
-    footer = current.savedAt ? `Saved locally · ${new Date(current.savedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })} · ${current.count} messages` : current.verified ? 'Private indicator detected. Text will be saved locally as you chat.' : p.instruction;
-  } else if (state.screen === 'archive') {
-    eyebrow = 'FROM YOUR LOCAL ARCHIVE'; title = selectedRecord?.title || 'Your conversations';
-    if (selectedRecord) actions = `<button class="icon-button" data-action="rename" aria-label="Rename conversation" title="Rename">${icon('edit')}</button><button class="icon-button" data-action="export" aria-label="Export conversation" title="Export">${icon('download')}</button><button class="icon-button" data-action="delete" aria-label="Delete local conversation" title="Delete local copy">${icon('trash')}</button>${button('resume', 'Resume privately', 'arrow', 'primary')}`;
-  } else if (state.screen === 'privacy') {
-    eyebrow = 'LOCAL BY DESIGN. CLEAR ABOUT THE LIMITS.'; title = 'Privacy & providers'; actions = button('home', 'Back to conversations', 'back');
+  sidebar();
+  const p = active && provider(active.provider);
+  $('#toolbar-title').textContent = active ? p.name : next.screen === 'archive' ? 'Local transcript' : next.screen === 'privacy' ? 'Privacy & settings' : 'Just Chat';
+  const toolbar = $('.shell-actions');
+  toolbar.querySelector('[data-action="return"]').hidden = !next.current || Boolean(active);
+  toolbar.querySelector('[data-action="resume"]').hidden = !archived;
+  toolbar.querySelector('[data-action="paste-link"]').hidden = !active || p.id !== 'claude' || active.verified;
+  const prepare = toolbar.querySelector('[data-action="prepare"]');
+  prepare.hidden = !active?.needsContext;
+  prepare.disabled = !active?.verified;
+  $('#session-status').hidden = !active;
+  $('#archive-options').hidden = !archived;
+  $('#session-options').hidden = !active;
+  $('#transcript-options').hidden = !archived;
+  if (active) {
+    const label = active.verified ? `${p.privateName} detected` : 'Sending locked';
+    if ($('#status-label').textContent !== label) {
+      $('#status-label').textContent = label;
+      $('#status-icon').innerHTML = icon(active.verified ? 'shield' : 'lock');
+    }
+    $('#session-status').classList.toggle('verified', active.verified);
+    $('#session-status').title = `${active.evidence} · Session details and controls`;
+    $('#provider-instruction').textContent = p.instruction;
+    $('#provider-retention').textContent = p.retention;
+    $('#save-status').textContent = active.savedAt
+      ? `Saved locally at ${new Date(active.savedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })} · ${active.count} ${active.count === 1 ? 'message' : 'messages'}`
+      : 'Text is saved on this computer as you chat.';
   }
-  $('#toolbar-eyebrow').textContent = eyebrow;
-  $('#toolbar-title').textContent = title;
-  $('#toolbar-actions').innerHTML = actions;
-  $('#footer-text').textContent = footer;
-  const message = state.error || state.notice;
+  const message = next.error || next.notice;
   if (!message) shownNotice = '';
-  if (message && message !== shownNotice) { shownNotice = message; toast(message, Boolean(state.error)); }
+  if (message && message !== shownNotice) { shownNotice = message; toast(message, Boolean(next.error)); }
+  measureProvider();
 }
 
 document.addEventListener('click', async event => {
   const target = event.target.closest('[data-action]');
-  if (!target || target.disabled || busy) return;
+  if (!target || target.disabled) return;
   const action = target.dataset.action;
+  if (action === 'history') {
+    setHistory($('#history').hidden);
+    return;
+  }
+  if (action === 'options') {
+    closeSignIn();
+    const open = $('#chat-options').hidden;
+    setOptions(open);
+    if (open) $('#chat-options > div:not([hidden]) button').focus();
+    return;
+  }
+  if (busy) return;
   try {
     busy = true;
     if (action === 'read') {
       selectedRecord = await invoke('read', { id: target.dataset.id });
       lastScreenKey = '';
       render(await invoke('screen', { screen: 'archive' }));
+      workspace.focus();
+    } else if (action === 'return') {
+      render(await invoke('screen', { screen: 'provider' }));
+      window.justChat.focusProvider();
     } else if (action === 'home' || action === 'privacy') {
       selectedRecord = null;
       render(await invoke('screen', { screen: action }));
+      workspace.focus();
     } else if (action === 'new') {
       selectedRecord = null;
       render(await invoke('new', { provider: target.dataset.provider }));
+      window.justChat.focusProvider();
     } else if (action === 'resume') {
       render(await invoke('resume', { id: selectedRecord.id }));
+      window.justChat.focusProvider();
     } else if (action === 'paste-link') {
+      setOptions(false);
       signInForm.hidden = false;
       $('#claude-link').focus();
     } else if (action === 'rename') {
-      renameId = selectedRecord.id; $('#rename-input').value = selectedRecord.title;
+      renameId = selectedRecord.id;
+      $('#rename-input').value = selectedRecord.title;
+      $('#rename-error').textContent = '';
       $('#rename-dialog').showModal(); $('#rename-input').select();
     } else if (action === 'delete') {
       const next = await invoke('delete', { id: selectedRecord.id });
@@ -160,8 +239,6 @@ document.addEventListener('click', async event => {
       else render(next);
     } else if (action === 'export') {
       render(await invoke('export', { id: selectedRecord.id }));
-    } else if (action === 'session-help') {
-      const p = provider(state.current.provider); toast(`${p.instruction} ${p.retention}`);
     } else if (action === 'policy') {
       await invoke('policy', { provider: target.dataset.provider });
     } else render(await invoke(action));
@@ -198,15 +275,44 @@ $('#rename-form').addEventListener('submit', async event => {
   try {
     await invoke('rename', { id: renameId, title: $('#rename-input').value });
     selectedRecord = await invoke('read', { id: renameId });
-    lastScreenKey = ''; render(await invoke('state')); $('#rename-dialog').close();
-  } catch {}
+    render(await invoke('state'));
+    $('.transcript-heading h2').textContent = selectedRecord.title;
+    $('#rename-dialog').close();
+  } catch (error) {
+    $('#rename-error').textContent = error.message.replace(/^Error invoking remote method '[^']+': Error: /, '');
+    $('#rename-input').focus();
+  }
 });
 $('#rename-cancel').addEventListener('click', () => $('#rename-dialog').close());
 $('#search').addEventListener('input', event => { search = event.target.value; sidebar(); });
-$('#toast').addEventListener('click', () => { $('#toast').hidden = true; });
-document.addEventListener('keydown', event => {
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); $('#search').focus(); }
+$('#dismiss-notice').addEventListener('click', () => {
+  $('#shell-notice').hidden = true;
+  $('#history-toggle').focus();
 });
+function shortcut(command) {
+  if ($('#rename-dialog').open) return;
+  if (command === 'search') setHistory(true);
+  if (command === 'toolbar') $('#history-toggle').focus();
+  if (command === 'new') $('#new-chat').click();
+}
+document.addEventListener('keydown', event => {
+  if ($('#rename-dialog').open) return;
+  if (event.key === 'F6' && state?.screen === 'provider') {
+    event.preventDefault();
+    window.justChat.focusProvider();
+  } else if (event.key === 'Escape' && $('#history').contains(event.target)) {
+    setHistory(false);
+  } else if (event.key === 'Escape' && !$('#chat-options').hidden) {
+    setOptions(false);
+    $('[data-action="options"]:not([hidden])').focus();
+  }
+});
+const mac = window.justChat.platform === 'darwin';
+document.documentElement.dataset.platform = window.justChat.platform;
+$('#search-shortcut').textContent = mac ? '⌘ K' : 'Ctrl K';
+$('#history-toggle').title = `Search history (${mac ? '⌘' : 'Ctrl+'}K) · F6 to switch chat focus`;
+$('#new-chat').title = `New conversation (${mac ? '⌘' : 'Ctrl+'}N)`;
 document.querySelectorAll('[data-icon]').forEach(node => { node.innerHTML = icon(node.dataset.icon); });
+window.justChat.onShortcut(shortcut);
 window.justChat.subscribe(render);
 invoke('state').then(render).catch(() => {});
