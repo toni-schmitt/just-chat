@@ -69,6 +69,10 @@
   line-height: 1;
 }
 
+[data-provider="claude"] .launcher-mark  { color: var(--claude); background: var(--claude-bg); }
+[data-provider="chatgpt"] .launcher-mark { color: var(--chatgpt); background: var(--chatgpt-bg); }
+[data-provider="mistral"] .launcher-mark { color: var(--mistral); background: var(--mistral-bg); }
+
 .launcher-name {
   font-size: 1.125rem;
   font-weight: 550;

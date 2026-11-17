@@ -10,7 +10,7 @@
 }
 
 .onboarding::backdrop {
-  background: color-mix(in srgb, var(--text, #292b29) 32%, transparent);
+  background: var(--backdrop);
 }
 
 .onboarding h2 {

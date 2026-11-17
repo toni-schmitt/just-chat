@@ -122,8 +122,15 @@ export async function runSmoke({ win, archive, dispatch, state, current, develop
 
   await replayGuide();
   for (const provider of ['claude', 'chatgpt', 'mistral']) {
-    await dispatch('new', { provider });
-    await until(() => state().current?.verified, `${provider} private-state bridge`);
+    if (provider === 'claude') {
+      await dispatch('new', { provider });
+    } else {
+      await dispatch('screen', { screen: 'home' });
+      const choice = `document.querySelector('[data-action="new"][data-provider="${provider}"]')`;
+      await until(() => shell(`Boolean(${choice})`), `${provider} launcher button`);
+      await shell(`${choice}.click()`);
+    }
+    await until(() => state().current?.provider === provider && state().current.verified, `${provider} private-state bridge`);
     assert.equal(await guideOpen(), false);
     const contents = current().view.webContents;
     assert.equal(await contents.executeJavaScript('localStorage.getItem("just-chat.onboarding.complete")'), null);
