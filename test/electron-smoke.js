@@ -19,6 +19,18 @@ async function until(check, label, timeout = 10000) {
 
 export async function runSmoke({ win, archive, dispatch, state, current, developmentRoot, refresh }) {
   const results = [];
+  const evaluate = script => win.webContents.executeJavaScript(script);
+  const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  async function checkBounds() {
+    await until(async () => {
+      const rect = await evaluate(`(() => {
+        const { left, top, right, bottom } = document.querySelector('#workspace').getBoundingClientRect();
+        return [left, top, right, bottom].map(Math.round);
+      })()`);
+      const { x, y, width, height } = current().view.getBounds();
+      return current().view.getVisible() && x === rect[0] && y === rect[1] && x + width === rect[2] && y + height === rect[3];
+    }, 'native chat aligned with the shell workspace');
+  }
   const output = path.join(developmentRoot, 'tooling', 'verification');
   await mkdir(output, { recursive: true });
   const shellErrors = [];
@@ -46,14 +58,68 @@ export async function runSmoke({ win, archive, dispatch, state, current, develop
     const id = state().current.id;
     await current().pending;
     assert.equal((await archive.get(id)).messages[0].content, marker);
+    if (provider === 'claude') {
+      await checkBounds();
+      const [originalWidth, originalHeight] = win.getSize();
+      const full = current().view.getBounds();
+      assert.equal(full.x, 0);
+      assert.equal(full.width, win.getContentSize()[0]);
+      assert.ok(full.y <= 64);
+      assert.equal(full.y + full.height, win.getContentSize()[1]);
+      await click('#session-status');
+      await checkBounds();
+      assert.ok(current().view.getBounds().y > full.y);
+      await click('#session-status');
+      win.focus();
+      contents.focus();
+      function press(target, keyCode, modifiers = []) {
+        target.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
+        target.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
+      }
+      press(contents, 'F6');
+      await until(() => evaluate('document.activeElement.id === "history-toggle"'), 'F6 from provider to shell');
+      press(win.webContents, 'F6');
+      await until(() => contents.isFocused(), 'F6 from shell to provider');
+      press(contents, 'K', [process.platform === 'darwin' ? 'meta' : 'control']);
+      await until(() => evaluate('document.activeElement.id === "search"'), 'search shortcut from provider');
+      await checkBounds();
+      assert.ok(current().view.getBounds().x > 0);
+      win.setSize(...win.getMinimumSize());
+      await until(() => evaluate(`window.innerWidth <= ${win.getMinimumSize()[0]}`), 'minimum shell width');
+      await checkBounds();
+      assert.ok(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'));
+      await evaluate(`const search = document.querySelector('#search'); search.value = 'no fixture matches'; search.dispatchEvent(new Event('input'))`);
+      assert.equal(await evaluate('document.querySelectorAll(".history-row").length'), 0);
+      await evaluate(`search.value = 'Local-only smoke'; search.dispatchEvent(new Event('input'))`);
+      await click('.history-row');
+      await until(() => evaluate('Boolean(document.querySelector(".transcript-text"))'), 'local transcript');
+      assert.equal(current().view.getVisible(), false);
+      assert.equal(await evaluate('document.querySelector(".transcript-text").textContent'), marker);
+      await writeFile(path.join(output, 'archive.png'), (await win.webContents.capturePage()).toPNG());
+      await click('#archive-options');
+      await click('[data-action="rename"]');
+      await evaluate(`document.querySelector('#rename-input').value = 'Renamed fixture'; document.querySelector('#rename-form').requestSubmit()`);
+      await until(() => evaluate('document.querySelector(".transcript-heading h2").textContent === "Renamed fixture"'), 'renamed transcript heading');
+      assert.equal((await archive.get(id)).title, 'Renamed fixture');
+      await click('[data-action="return"]');
+      await checkBounds();
+      assert.equal(current().view.webContents, contents);
+      await click('#history-toggle');
+      win.setSize(originalWidth, originalHeight);
+      await until(() => evaluate(`window.innerWidth === ${full.width}`), 'restored shell width');
+      await checkBounds();
+      results.push('Native chat fills the workspace through history, controls, resize, archive rename and return to the same session.');
+    }
     await contents.executeJavaScript('document.querySelector("#private-label").remove()');
     await until(() => !state().current.verified, `${provider} re-lock`);
     const prevented = await contents.executeJavaScript(`(() => { const event = new MouseEvent('click', {bubbles:true,cancelable:true}); document.querySelector('[aria-label="Send message"]').dispatchEvent(event); return event.defaultPrevented; })()`);
     assert.equal(prevented, true);
     if (provider === 'claude') {
-      await until(() => win.webContents.executeJavaScript('Boolean(document.querySelector("[data-action=paste-link]"))'), 'Claude sign-in action');
+      await until(() => win.webContents.executeJavaScript('!document.querySelector("[data-action=paste-link]").hidden'), 'Claude sign-in action');
       await win.webContents.executeJavaScript('document.querySelector("[data-action=paste-link]").click()');
       const submitLink = url => win.webContents.executeJavaScript(`document.querySelector("#claude-link").value = ${JSON.stringify(url)}; document.querySelector("#claude-sign-in").requestSubmit()`);
+      await checkBounds();
+      assert.ok(await evaluate("document.querySelector('#claude-link').getBoundingClientRect().bottom <= document.querySelector('#workspace').getBoundingClientRect().top"));
       const previousURL = contents.getURL();
       await submitLink('https://example.org/magic-link#fixture');
       await until(() => win.webContents.executeJavaScript('Boolean(document.querySelector("#claude-link-error").textContent)'), 'inline sign-in error');
