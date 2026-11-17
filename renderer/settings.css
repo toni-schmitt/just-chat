@@ -1,0 +1,47 @@
+.privacy-page {
+  max-width: 52rem;
+}
+.settings-group-title {
+  margin: 2rem 0 0.75rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+.privacy-details details {
+  border-block-start: 1px solid var(--border, #d7d8d2);
+  padding: 0 2px;
+}
+.privacy-details details:last-child {
+  border-block-end: 1px solid var(--border, #d7d8d2);
+}
+.privacy-details summary {
+  width: fit-content;
+  padding-block: 1rem;
+  cursor: pointer;
+  font-weight: 500;
+}
+.privacy-details summary:focus-visible {
+  outline: 2px solid var(--focus, #656783);
+  outline-offset: 2px;
+}
+.privacy-details details[open] {
+  padding-bottom: 1rem;
+}
+.privacy-details p {
+  color: var(--muted, #62645e);
+  font-size: 0.875rem;
+  line-height: 1.65;
+  margin: 0 0 0.75rem;
+}
+.privacy-details p:last-child {
+  margin-bottom: 0;
+}
+.privacy-details code {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.provider-retention {
+  margin-block: 1rem;
+}
+.provider-retention p {
+  margin-block: 0.25rem;
+}

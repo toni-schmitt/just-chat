@@ -67,12 +67,26 @@ function home() {
 }
 
 function privacy() {
-  return `<section class="privacy-page"><span class="eyebrow">A CLEARER PICTURE</span><h2>Your conversations, on your terms.</h2><p class="description">just-chat displays the official provider websites. It has no backend, analytics, cloud sync, or API relay. Sign in to each provider directly.</p>
-    <div class="privacy-card privacy-important"><h3>${icon('shield')} Private mode does not mean zero provider retention.</h3><p>We look for the provider’s native Incognito or Temporary indicator and block recognized send actions and chat requests until it is detected. This is a website integration, not a provider guarantee. Website changes can break detection. A signed-in verification is required for each provider before relying on it.</p></div>
-    <div class="privacy-card"><h3>${icon('drive')} A local archive you can read and move.</h3><p>Text transcripts are saved as JSON files on this computer, with owner-only file permissions. They are not encrypted by just-chat. Each provider has its own local browser profile for sign-in. Your operating system or backup software may also copy these files.</p><p><code>${escape(state.archivePath)}</code></p><button class="text-button" data-action="folder">Open conversation folder ↗</button></div>
-    <div class="privacy-card"><h3>${icon('reload')} Pick up a conversation in a fresh private session.</h3><p>Resume opens a new native private chat and offers to put your archived text into its composer. You add your next message and send. This sends the saved context to that provider again; it does not reopen a permanent cloud conversation. Long histories may exceed the provider’s input limit. Attachments, generated files, and tool state are not restored.</p></div>
-    ${state.providers.map(p => `<div class="privacy-card provider-policy"><span class="provider-logo ${p.id}">${p.mark}</span><div class="policy-content"><h3>${escape(p.name)} · ${p.privateName}</h3><p>${escape(p.retention)}</p></div><button class="button" data-action="policy" data-provider="${p.id}">Provider policy ${icon('arrow-up-right')}</button></div>`).join('')}
-    <div class="privacy-card"><h3>OpenRouter, APIs & CLI logins</h3><p>These do not start the consumer apps’ native private modes, so this version does not present them as Incognito providers. They need a separately configured API privacy policy before they can be added.</p></div>
+  return `<section class="privacy-page">
+    <h2>Settings</h2>
+    <h3 class="settings-group-title">Privacy and storage</h3>
+    <div class="privacy-details">
+      <details><summary>Private mode and provider retention</summary>
+        <p>Sign in directly on the official provider website. Just Chat blocks recognized sends until it detects the provider’s Incognito or Temporary indicator. Website changes can break detection. Check the indicator in your signed-in session.</p>
+        <p>Each provider sets its own retention policy. Just Chat runs locally without analytics, cloud sync or an API relay.</p>
+        ${state.providers.map(p => `<div class="provider-retention"><strong>${escape(p.name)}</strong><p>${escape(p.retention)}</p><button class="text-button" data-action="policy" data-provider="${escape(p.id)}">Read ${escape(p.name)} policy ↗</button></div>`).join('')}
+        <p>OpenRouter, API and CLI logins use different privacy policies and cannot start these consumer apps’ native private modes.</p>
+      </details>
+      <details><summary>Local transcripts and archive folder</summary>
+        <p>Just Chat saves unencrypted JSON transcripts on this computer with owner-only file permissions. Your operating system or backups may copy them. Each provider keeps its sign-in in a separate local browser profile.</p>
+        <p><code>${escape(state.archivePath)}</code></p>
+        <button class="text-button" data-action="folder">Open conversation folder ↗</button>
+      </details>
+      <details><summary>Resuming a saved conversation</summary>
+        <p>Resume starts a fresh private chat. Choose Prepare saved context to place the transcript in the composer. Sending your next message sends that text to the provider again.</p>
+        <p>Long conversations may exceed the provider’s input limit. The archive restores text only. Attachments, generated files and tool state stay outside the transcript.</p>
+      </details>
+    </div>
   </section>`;
 }
 
