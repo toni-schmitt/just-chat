@@ -48,6 +48,7 @@
   color: var(--accent-text, #fff);
 }
 .onboarding .onboarding-primary:hover { text-decoration: underline; }
-.onboarding :focus-visible { outline: 3px solid var(--focus, #676b96); outline-offset: 3px; }
+.onboarding h2:focus { outline: none; }
+.onboarding button:focus-visible { outline: 3px solid var(--focus, #676b96); outline-offset: 3px; }
 
 .privacy-page [data-action="replay-onboarding"] { margin-bottom: 1rem; }

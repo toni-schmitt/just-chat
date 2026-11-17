@@ -19,15 +19,15 @@ export function createOnboarding() {
         <h2 id="onboarding-title" tabindex="-1" autofocus>Welcome to Just Chat</h2>
         <section>
           <h3>Sign in with your provider</h3>
-          <p>Choose a provider and sign in on its official website with your existing account.</p>
+          <p>Choose Claude, ChatGPT or Mistral Vibe. Sign in on its website using your usual account.</p>
         </section>
         <section>
           <h3>Look for the private indicator</h3>
-          <p>Use the provider’s Incognito or Temporary mode. Wait for “Private indicator detected” in the toolbar before sending. The provider’s retention rules still apply.</p>
+          <p>Enable Incognito or Temporary mode. The toolbar shows when sending is unlocked. Each provider sets its own retention policy.</p>
         </section>
         <section>
           <h3>Your local archive</h3>
-          <p>Just Chat saves conversation text as unencrypted JSON files on this computer. Anyone with access to those files can read them.</p>
+          <p>Just Chat saves an unencrypted text transcript on this computer. Open History to read it later.</p>
         </section>
         <form method="dialog">
           <button type="submit">Skip</button>
