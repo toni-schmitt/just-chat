@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { mkdir, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { app, nativeTheme } from 'electron';
+import { readAppearance } from '../desktop/appearance.js';
 
 export function fixture(provider) {
   const privateLabel = provider === 'claude' ? 'Incognito chat' : 'Temporary Chat';
@@ -15,6 +17,52 @@ async function until(check, label, timeout = 10000) {
     await new Promise(resolve => setTimeout(resolve, 80));
   }
   throw new Error(`Timed out: ${label}`);
+}
+
+async function checkAppearance(win, dispatch) {
+  const contents = win.webContents;
+  const initialMode = nativeTheme.themeSource;
+  const userData = app.getPath('userData');
+  assert.equal(initialMode, await readAppearance(userData));
+  const background = () => contents.executeJavaScript('getComputedStyle(document.body).backgroundColor');
+  const colors = { dark: 'rgb(28, 30, 34)', light: 'rgb(250, 249, 246)' };
+  assert.equal(await background(), colors[nativeTheme.shouldUseDarkColors ? 'dark' : 'light']);
+  await dispatch('screen', { screen: 'privacy' });
+  await until(() => contents.executeJavaScript('Boolean(document.querySelector(".appearance-options"))'), 'appearance picker');
+  try {
+    win.focus();
+    await contents.executeJavaScript('document.querySelector(".appearance-options input[value=system]").focus()');
+    contents.sendInputEvent({ type: 'keyDown', keyCode: 'Right' });
+    contents.sendInputEvent({ type: 'keyUp', keyCode: 'Right' });
+    await until(() => contents.executeJavaScript(`(() => {
+      const input = document.querySelector('.appearance-options input[value=light]');
+      return input.checked && input.matches(':focus-visible') && getComputedStyle(input.parentElement).outlineStyle === 'solid';
+    })()`), 'keyboard selection and visible focus');
+    await until(() => nativeTheme.themeSource === 'light', 'keyboard appearance saved');
+    for (const mode of ['dark', 'light', 'system']) {
+      await contents.executeJavaScript(`document.querySelector('input[name="appearance"][value="${mode}"]').click()`);
+      await until(() => nativeTheme.themeSource === mode, `native ${mode} appearance`);
+      assert.equal(await readAppearance(userData), mode);
+      const scheme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+      if (mode !== 'system') assert.equal(scheme, mode);
+      await until(async () => await background() === colors[scheme], `${scheme} shell colors`);
+    }
+
+    // Exercise live media changes in System without changing the host's appearance.
+    contents.debugger.attach();
+    try {
+      for (const value of ['dark', 'light']) {
+        await contents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] });
+        await until(async () => await background() === colors[value], `system follows ${value}`);
+        assert.equal(await contents.executeJavaScript('document.querySelector(".appearance-options :checked").value'), 'system');
+      }
+    } finally {
+      contents.debugger.detach();
+    }
+  } finally {
+    await dispatch('appearance', { mode: initialMode });
+    await dispatch('screen', { screen: 'home' });
+  }
 }
 
 export async function runSmoke({ win, archive, dispatch, state, current, developmentRoot, refresh }) {
@@ -69,6 +117,8 @@ export async function runSmoke({ win, archive, dispatch, state, current, develop
   const image = await win.webContents.capturePage();
   await writeFile(path.join(output, 'home.png'), image.toPNG());
   results.push('Desktop home renders with three native-mode provider choices.');
+  await checkAppearance(win, dispatch);
+  results.push('Appearance controls persist all three modes, update native chrome, and follow emulated system scheme changes.');
 
   await replayGuide();
   for (const provider of ['claude', 'chatgpt', 'mistral']) {

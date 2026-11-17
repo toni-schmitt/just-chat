@@ -71,6 +71,11 @@ function home() {
 function privacy() {
   return `<section class="privacy-page">
     <h2>Settings</h2>
+    <div class="privacy-card appearance-card"><fieldset aria-describedby="appearance-help">
+      <legend>Appearance</legend>
+      <div class="appearance-options">${['System', 'Light', 'Dark'].map(label => `<label><input type="radio" name="appearance" value="${label.toLowerCase()}" ${state.appearance === label.toLowerCase() ? 'checked' : ''}><span>${label}</span></label>`).join('')}</div>
+      <p id="appearance-help">System follows your device appearance. Provider websites and sign-in pages may use their own theme.</p>
+    </fieldset></div>
     <h3 class="settings-group-title">Privacy and storage</h3>
     <div class="privacy-details">
       <details><summary>Private mode and provider retention</summary>
@@ -182,6 +187,16 @@ document.addEventListener('click', async event => {
       await invoke('policy', { provider: target.dataset.provider });
     } else render(await invoke(action));
   } catch {} finally { busy = false; }
+});
+
+document.addEventListener('change', async event => {
+  if (!event.target.matches('input[name="appearance"]')) return;
+  try {
+    await invoke('appearance', { mode: event.target.value });
+  } catch {
+    const saved = document.querySelector(`input[name="appearance"][value="${state.appearance}"]`);
+    if (saved) saved.checked = true;
+  }
 });
 
 signInForm.addEventListener('submit', async event => {

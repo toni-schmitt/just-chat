@@ -1,4 +1,4 @@
-import { app, BrowserWindow, WebContentsView, ipcMain, session, shell, dialog, Menu } from 'electron';
+import { app, BrowserWindow, WebContentsView, ipcMain, session, shell, dialog, Menu, nativeTheme } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -7,6 +7,7 @@ import { Archive, newConversation, mergeSnapshot, mergeSessionMessages, resumePr
 import { PROVIDERS, providerFor, isProviderURL, isAuthURL, claudeSignInURL } from './providers.js';
 import { requestDecision } from './network-policy.js';
 import { installedStoragePaths, projectStoragePaths } from './storage.js';
+import { readAppearance, saveAppearance } from './appearance.js';
 
 const sourceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const developmentRoot = app.isPackaged ? null
@@ -47,6 +48,7 @@ function publicState() {
   return {
     providers: Object.values(PROVIDERS), records, screen, notice, error: lastError,
     archivePath: archive.directory,
+    appearance: nativeTheme.themeSource,
     current: current ? {
       id: current.record.id, provider: current.record.provider, title: current.record.title,
       verified: current.verified, evidence: current.evidence, loading: current.loading,
@@ -203,7 +205,7 @@ async function openProvider(providerId, existingId) {
     target.loading = false; target.verified = false;
     fail(new Error(`Could not load ${provider.name}: ${description}. Check your connection or reload the provider.`));
   });
-  view.setBackgroundColor('#ffffff');
+  view.setBackgroundColor(windowBackground());
   // Match a standard browser UA without weakening web security or certificates.
   const ua = view.webContents.getUserAgent().replace(/ Electron\/\S+/, '').replace(/ just-chat\/\S+/i, '');
   await view.webContents.loadURL(provider.url, { userAgent: ua }).catch(error => { if (current === target && error.code !== 'ERR_ABORTED') fail(error); });
@@ -254,6 +256,11 @@ async function dispatch(action, payload = {}) {
   lastError = ''; notice = '';
   switch (action) {
     case 'state': return publicState();
+    case 'appearance':
+      await saveAppearance(userData, payload.mode);
+      nativeTheme.themeSource = payload.mode;
+      publish();
+      return publicState();
     case 'new': return openProvider(payload.provider);
     case 'resume': {
       const record = await archive.get(payload.id);
@@ -329,9 +336,14 @@ ipcMain.handle('app:action', (event, action, payload) => {
   return operation;
 });
 
+// Match --bg in the shell while Chromium paints its first frame.
+function windowBackground() {
+  return nativeTheme.shouldUseDarkColors ? '#1c1e22' : '#faf9f6';
+}
+
 async function createWindow() {
   win = new BrowserWindow({ width: 1320, height: 900, minWidth: 980, minHeight: 660, title: 'Just Chat',
-    backgroundColor: '#f8f8f5', titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 20, y: 22 },
+    backgroundColor: windowBackground(), titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 20, y: 22 },
     webPreferences: { preload: path.join(sourceRoot, 'desktop/preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -348,6 +360,11 @@ async function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  nativeTheme.themeSource = await readAppearance(userData);
+  nativeTheme.on('updated', () => {
+    if (win && !win.isDestroyed()) win.setBackgroundColor(windowBackground());
+    current?.view.setBackgroundColor(windowBackground());
+  });
   await archive.init(); await refresh();
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Just Chat', submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
