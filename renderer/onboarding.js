@@ -59,7 +59,7 @@ export function renderProviderList(providers, confirmed, { escape, icon }, setti
       const action = connected ? 'provider-sign-out' : 'setup-connect';
       const label = connected ? 'Sign out' : 'Sign in';
       return `<li class="setup-row" data-provider="${escape(p.id)}">
-        <span class="setup-provider-mark" aria-hidden="true">${escape(p.mark)}</span>
+        <img class="provider-icon" src="../assets/providers/${escape(p.id)}.png" alt="" width="38" height="38">
         <span class="setup-provider-info"><strong>${escape(p.name)}</strong><span>${escape(p.privateName)} chat</span></span>
         ${connected ? `<span class="setup-connected">${icon('check')}Connected</span>` : ''}
         ${!connected || settings ? `<button type="button" data-action="${action}" data-provider="${escape(p.id)}"

@@ -25,12 +25,6 @@
   --danger: light-dark(#933d39, #f1aba4);
   --danger-bg: light-dark(#f9e9e7, #432e30);
 
-  --claude: light-dark(#974f37, #edab90);
-  --claude-bg: light-dark(#f7eae2, #42312d);
-  --chatgpt: light-dark(#35695a, #96cfbb);
-  --chatgpt-bg: light-dark(#e7f1eb, #273b34);
-  --mistral: light-dark(#865614, #eac386);
-  --mistral-bg: light-dark(#faf0dc, #3e3426);
   --toast-bg: light-dark(#333933, #dee3dc);
   --toast-text: light-dark(#ffffff, #252a25);
   --shadow: light-dark(#24251f12, #00000032);

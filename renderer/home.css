@@ -40,6 +40,10 @@
 }
 
 .launcher-choice {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   padding: 10px 17px;
   border: 1px solid transparent;
   border-radius: 24px;

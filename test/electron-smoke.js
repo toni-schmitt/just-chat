@@ -32,7 +32,7 @@ async function until(check, label, timeout = 10000) {
   throw new Error(`Timed out: ${label}`);
 }
 
-async function checkAppearance(win, dispatch) {
+async function checkAppearance(win, dispatch, capture) {
   const contents = win.webContents;
   const initialMode = nativeTheme.themeSource;
   const userData = app.getPath('userData');
@@ -61,6 +61,11 @@ async function checkAppearance(win, dispatch) {
       const scheme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
       if (mode !== 'system') assert.equal(scheme, mode);
       await until(async () => await background() === colors[scheme], `${scheme} shell colors`);
+      await until(() => contents.executeJavaScript(`(() => {
+        const icons = [...document.querySelectorAll('#settings-providers .provider-icon')];
+        return icons.length === 3 && icons.every(icon => icon.complete && icon.naturalWidth > 0);
+      })()`), `provider icons loaded in ${mode} mode`);
+      if (mode !== 'system') await capture(`providers-${mode}.png`);
     }
 
     // Exercise live media changes in System without changing the host's appearance.
@@ -192,7 +197,7 @@ export async function runSmoke({ win, archive, dispatch, state, current, authVie
   await evaluate('Promise.race([new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))), new Promise(resolve => setTimeout(resolve, 400))])');
   await capture('home.png');
   results.push('Desktop home renders with three native-mode provider choices.');
-  await checkAppearance(win, dispatch);
+  await checkAppearance(win, dispatch, capture);
   results.push('Appearance controls persist all three modes, update native chrome, and follow emulated system scheme changes.');
 
   for (const provider of ['claude', 'chatgpt', 'mistral']) {

@@ -188,7 +188,6 @@ html[data-platform="darwin"] .shell-bar { padding-left: 85px; }
 }
 .transcript-heading { border-bottom: 1px solid var(--border, #dddfd8); padding-bottom: 22px; }
 .transcript-provider { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 550; }
-.transcript-provider span { color: var(--accent, #555c85); font-size: 19px; }
 .transcript-heading h2 {
   font-size: clamp(28px, 3.5vw, 45px);
   font-weight: 500;

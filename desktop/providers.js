@@ -1,6 +1,6 @@
 export const PROVIDERS = Object.freeze({
   claude: {
-    id: 'claude', name: 'Claude', mark: '✳', color: '#ba7356',
+    id: 'claude', name: 'Claude',
     signInURL: 'https://claude.ai/login',
     url: 'https://claude.ai/new?incognito', hosts: ['claude.ai'],
     privateName: 'Incognito',
@@ -9,7 +9,7 @@ export const PROVIDERS = Object.freeze({
     policy: 'https://support.claude.com/en/articles/12260368-use-incognito-chats',
   },
   chatgpt: {
-    id: 'chatgpt', name: 'ChatGPT', mark: '◎', color: '#438576',
+    id: 'chatgpt', name: 'ChatGPT',
     signInURL: 'https://chatgpt.com/auth/login',
     url: 'https://chatgpt.com/?temporary-chat=true', hosts: ['chatgpt.com'],
     privateName: 'Temporary',
@@ -18,7 +18,7 @@ export const PROVIDERS = Object.freeze({
     policy: 'https://help.openai.com/en/articles/8914046-temporary-chat-in-chatgpt',
   },
   mistral: {
-    id: 'mistral', name: 'Mistral Vibe', mark: '▥', color: '#ce842e',
+    id: 'mistral', name: 'Mistral Vibe',
     signInURL: 'https://chat.mistral.ai/login',
     url: 'https://chat.mistral.ai/work/temporary-chat', hosts: ['chat.mistral.ai'],
     privateName: 'Temporary',

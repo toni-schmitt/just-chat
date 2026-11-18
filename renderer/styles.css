@@ -128,3 +128,9 @@ dialog input {
 #claude-sign-in #claude-link-error { color: var(--danger); font-size: 12px; margin: 6px 0 0; }
 #claude-link-error:empty { display: none; }
 body:has(#claude-link-dialog[open]) .provider-loading { visibility: hidden; }
+
+.provider-icon {
+  display: block;
+  flex: none;
+  border-radius: 22%;
+}

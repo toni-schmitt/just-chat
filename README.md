@@ -37,3 +37,5 @@ Packaged builds use per-user storage. On macOS and Linux the archive defaults to
 | `npm run package` | Build an unsigned app for the current platform and architecture in `release/`. The packager downloads Electron when needed. |
 
 The Electron main process and provider adapters live in `desktop/`. The local archive interface lives in `renderer/`. The test fixtures and assertions live in `test/`.
+
+Provider icons come from the official App Store listings for [Claude](https://apps.apple.com/us/app/claude-by-anthropic/id6473753684), [ChatGPT](https://apps.apple.com/us/app/chatgpt/id6448311069), and [Vibe](https://apps.apple.com/us/app/vibe-by-mistral-ex-le-chat/id6740410176).

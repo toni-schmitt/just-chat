@@ -109,7 +109,7 @@ function archivePage() {
   const p = provider(selectedRecord.provider);
   const saved = new Date(updatedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   return `<section class="transcript"><header class="transcript-heading">
-    <div class="transcript-provider"><span aria-hidden="true">${p.mark}</span>${escape(p.name)}</div>
+    <div class="transcript-provider"><img class="provider-icon" src="../assets/providers/${escape(p.id)}.png" alt="" width="18" height="18">${escape(p.name)}</div>
     <h2>${escape(title)}</h2>
     <p>Saved locally · ${saved} · ${messages.length} ${messages.length === 1 ? 'message' : 'messages'}</p>
     </header>

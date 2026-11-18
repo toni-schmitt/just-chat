@@ -131,18 +131,6 @@ body.in-setup {
 .setup-row + .setup-row { border-top: 1px solid var(--border); }
 .setup-row:first-child { border-radius: .8rem .8rem 0 0; }
 .setup-row:last-child { border-radius: 0 0 .8rem .8rem; }
-.setup-provider-mark {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 2.4rem;
-  height: 2.4rem;
-  border-radius: 50%;
-  font-size: 1.4rem;
-}
-.setup-row[data-provider="claude"] .setup-provider-mark { background: var(--claude-bg); color: var(--claude); }
-.setup-row[data-provider="chatgpt"] .setup-provider-mark { background: var(--chatgpt-bg); color: var(--chatgpt); }
-.setup-row[data-provider="mistral"] .setup-provider-mark { background: var(--mistral-bg); color: var(--mistral); }
 .setup-provider-info { display: grid; gap: .2rem; flex: 1; }
 .setup-provider-info strong { font-weight: 600; font-size: 1rem; }
 .setup-provider-info > span { color: var(--muted); font-size: .8rem; }
