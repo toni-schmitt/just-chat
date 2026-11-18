@@ -81,7 +81,7 @@ export function createAdapter(provider, doc, win) {
   function fill(value) {
     if (!privateState().verified) throw new Error('Private mode is not verified.');
     const input = composer();
-    if (!input) throw new Error('The provider composer was not found.');
+    if (!input) throw new Error('Just Chat couldn’t find the message box.');
     input.focus();
     if (input.tagName === 'TEXTAREA') {
       const setter = Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value').set;
@@ -92,7 +92,7 @@ export function createAdapter(provider, doc, win) {
       const range = doc.createRange();
       range.selectNodeContents(input);
       selection.removeAllRanges(); selection.addRange(range);
-      if (!doc.execCommand('insertText', false, value)) throw new Error('Could not insert saved context into the composer.');
+      if (!doc.execCommand('insertText', false, value)) throw new Error('Just Chat couldn’t add your saved messages to the draft.');
     }
     return true;
   }

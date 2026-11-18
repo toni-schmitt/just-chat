@@ -131,12 +131,13 @@
 .privacy-details details[open] {
   padding-bottom: 1rem;
 }
-.privacy-details p {
+.privacy-details p, .accounts-help {
   color: var(--muted, #62645e);
   font-size: 0.875rem;
   line-height: 1.65;
   margin: 0 0 0.75rem;
 }
+.accounts-help { margin-top: 0.75rem; }
 .privacy-details p:last-child {
   margin-bottom: 0;
 }

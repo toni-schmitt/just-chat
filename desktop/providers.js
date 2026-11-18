@@ -5,7 +5,7 @@ export const PROVIDERS = Object.freeze({
     url: 'https://claude.ai/new?incognito', hosts: ['claude.ai'],
     privateName: 'Incognito',
     instruction: 'Sign in, then enable the ghost icon to start an Incognito chat. Wait for the Incognito chat label.',
-    retention: 'Claude excludes Incognito chats from history and training. Copies are normally retained for 30 days; organization policies may differ.',
+    retention: 'Incognito chats stay out of your Claude history. Anthropic doesn’t train on them and normally keeps a copy for 30 days. Your organization may keep them longer.',
     policy: 'https://support.claude.com/en/articles/12260368-use-incognito-chats',
   },
   chatgpt: {
@@ -14,7 +14,7 @@ export const PROVIDERS = Object.freeze({
     url: 'https://chatgpt.com/?temporary-chat=true', hosts: ['chatgpt.com'],
     privateName: 'Temporary',
     instruction: 'Sign in, select Temporary, and choose Unpersonalized when offered. Wait for a Temporary Chat indicator.',
-    retention: 'Temporary chats stay out of history and model training while temporary. OpenAI may keep a copy for up to 30 days for safety.',
+    retention: 'While a chat is temporary, it stays out of your ChatGPT history and OpenAI doesn’t train on it. OpenAI may keep a copy for up to 30 days for safety.',
     policy: 'https://help.openai.com/en/articles/8914046-temporary-chat-in-chatgpt',
   },
   mistral: {
@@ -23,7 +23,7 @@ export const PROVIDERS = Object.freeze({
     url: 'https://chat.mistral.ai/work/temporary-chat', hosts: ['chat.mistral.ai'],
     privateName: 'Temporary',
     instruction: 'Sign in and start a Temporary Chat in Vibe. Wait for the Temporary Chat indicator.',
-    retention: 'Mistral says Temporary Chat is excluded from history and model training. Legally required retention may still apply.',
+    retention: 'Temporary chats stay out of your Mistral history. Mistral doesn’t train on them, but may keep data when the law requires it.',
     policy: 'https://docs.mistral.ai/vibe',
   },
 });
