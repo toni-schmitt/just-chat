@@ -46,6 +46,7 @@ let records = [];
 let notice = '';
 let lastError = '';
 let quitting = false;
+let setupEnteredFullscreen = false;
 const configuredSessions = new Set();
 const fixtureSessions = new Set();
 const localPage = new URL('../renderer/index.html', import.meta.url).href;
@@ -373,6 +374,13 @@ async function updateSetup(next) {
   await saveSetup(userData, next);
   setup = next;
 }
+function enterSetupFullscreen() {
+  if (!win.isFullScreen() && !process.argv.includes('--check-package')) {
+    setupEnteredFullscreen = true;
+    win.setFullScreen(true);
+  }
+}
+
 async function handleSetup(action, payload) {
   if (action !== 'setup-manage' && screen !== 'setup') throw new Error('Open provider setup first.');
   switch (action) {
@@ -380,6 +388,7 @@ async function handleSetup(action, payload) {
     case 'setup-choose':
       await updateSetup({ ...setup, step: 'choose' });
       closeAuth();
+      if (screen !== 'setup') enterSetupFullscreen();
       screen = 'setup';
       if (current) current.bounds = null;
       break;
@@ -419,7 +428,12 @@ async function handleSetup(action, payload) {
     case 'setup-finish':
       if (auth || setup.step !== 'connect' || !setup.selected.every(id => setup.confirmed.includes(id))) throw new Error('Finish signing in to each selected provider first.');
       await updateSetup({ ...setup, step: 'complete' });
-      screen = 'home'; break;
+      screen = 'home';
+      if (setupEnteredFullscreen) {
+        setupEnteredFullscreen = false;
+        win.setFullScreen(false);
+      }
+      break;
     default: throw new Error('Unknown setup action.');
   }
   setVisible(); publish(); return publicState();
@@ -531,6 +545,7 @@ async function createWindow() {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', event => event.preventDefault());
   win.on('resize', setVisible);
+  win.on('leave-full-screen', () => { setupEnteredFullscreen = false; });
   win.on('close', event => {
     if (quitting) return;
     event.preventDefault();
@@ -538,6 +553,7 @@ async function createWindow() {
     flushCurrent().then(() => app.quit()).catch(error => { quitting = false; fail(error); });
   });
   await win.loadFile(path.join(sourceRoot, 'renderer/index.html'));
+  if (screen === 'setup') enterSetupFullscreen();
   publish();
 }
 
