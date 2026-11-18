@@ -108,13 +108,16 @@ export async function runSmoke({ win, archive, dispatch, state, current, authVie
   };
   // Smoke profiles can survive multiple runs. Re-enter setup on an existing profile.
   if (state().setup.step === 'complete') await dispatch('setup-manage');
+  assert.equal(win.isFullScreen(), false, 'setup uses a regular desktop window');
   if (state().setup.step === 'welcome') {
     await until(() => visibleSetup('setup-choose'), 'full-window welcome');
     await writeFile(path.join(output, 'welcome.png'), (await win.webContents.capturePage()).toPNG());
     assert.equal(await shell('document.querySelector(".shell-bar").getClientRects().length'), 0);
     await setupClick('setup-choose');
+    await until(() => state().setup.step === 'choose', 'welcome advanced to provider selection');
+  } else if (state().setup.step !== 'choose') {
+    await dispatch('setup-choose');
   }
-  await dispatch('setup-choose');
   await until(() => visibleSetup('setup-select'), 'select multiple providers');
   await dispatch('setup-select', { providers: ['claude'] });
   await dispatch('setup-choose');
@@ -149,11 +152,10 @@ export async function runSmoke({ win, archive, dispatch, state, current, authVie
     await until(() => !state().auth && state().setup.confirmed.includes(provider), 'account confirmed');
     assert.equal(state().records.length, before);
   }
-  const restored = win.isFullScreen() ? new Promise(resolve => win.once('leave-full-screen', resolve)) : Promise.resolve();
   await setupClick('setup-finish');
-  await restored;
   await until(() => state().screen === 'home' && state().setup.step === 'complete', 'finished setup');
   await until(() => shell('document.querySelectorAll("[data-action=new][data-provider]").length === 3'), 'selected providers on Stillpoint home');
+  assert.equal(win.isFullScreen(), false, 'finishing setup preserves windowed mode');
   const loaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
   win.webContents.reload(); await loaded;
   await until(() => shell('document.querySelectorAll("[data-action=new][data-provider]").length === 3'), 'home after reload');
