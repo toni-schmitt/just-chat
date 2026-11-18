@@ -4,7 +4,17 @@ import path from 'node:path';
 import { app, nativeTheme } from 'electron';
 import { readAppearance } from '../desktop/appearance.js';
 
-export function fixture(provider) {
+export function fixture(provider, signingIn = false) {
+  if (signingIn) return `<!doctype html><html><head><title>Provider sign-in fixture</title></head><body>
+    <button id="fixture-account"></button><script>
+    const account = document.querySelector('#fixture-account');
+    function paint() {
+      const signedIn = localStorage.getItem('fixture.session') === 'signed-in';
+      account.textContent = signedIn ? 'Log out' : 'Log in';
+    }
+    account.onclick = () => {localStorage.setItem('fixture.session', 'signed-in'); paint()};
+    paint();
+    </script></body></html>`;
   const privateLabel = provider === 'claude' ? 'Incognito chat' : 'Temporary Chat';
   const content = provider === 'chatgpt' ? '<textarea id="prompt-textarea"></textarea>' : '<div contenteditable="true" role="textbox"></div>';
   return `<!doctype html><html><head><title>Provider fixture — not a live account</title></head><body><header><span id="private-label">${privateLabel}</span></header><main><div id="messages"></div>${content}<button aria-label="Send message">Send</button></main></body></html>`;
@@ -65,7 +75,7 @@ async function checkAppearance(win, dispatch) {
   }
 }
 
-export async function runSmoke({ win, archive, dispatch, state, current, developmentRoot, refresh }) {
+export async function runSmoke({ win, archive, dispatch, state, current, authView, developmentRoot, refresh }) {
   const results = [];
   const evaluate = script => win.webContents.executeJavaScript(script);
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
@@ -88,43 +98,62 @@ export async function runSmoke({ win, archive, dispatch, state, current, develop
     const message = args[0]?.message ?? args[1];
     if (level === 'error' || level === 3) shellErrors.push(message);
   });
-  await until(() => win.webContents.executeJavaScript('document.querySelectorAll("[data-action=new][data-provider]").length === 3'), 'home provider choices');
-  const shell = script => win.webContents.executeJavaScript(script);
-  const reloadHome = async () => {
-    const loaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
-    win.webContents.reload();
-    await loaded;
-    await until(() => shell('document.querySelectorAll("[data-action=new][data-provider]").length === 3'), 'chooser after reload');
+  const shell = evaluate;
+  const visibleSetup = action => shell(`Boolean(document.querySelector('[data-action="${action}"]')?.getClientRects().length)`);
+  const setupClick = async action => {
+    await until(() => visibleSetup(action), action);
+    await click(`[data-action="${action}"]`);
   };
-  const guideOpen = () => shell('Boolean(document.querySelector("dialog.onboarding:modal"))');
-  const chooserFocused = () => shell('document.activeElement === document.querySelector("[data-action=new][data-provider]")');
-  const replayGuide = async () => {
-    await dispatch('screen', { screen: 'privacy' });
-    await until(() => shell('Boolean(document.querySelector("[data-action=replay-onboarding]"))'), 'replay in privacy settings');
-    await shell('document.querySelector("[data-action=replay-onboarding]").click()');
-    await until(guideOpen, 'guide opened from privacy settings');
-    assert.equal(state().screen, 'home');
-    if (current()) assert.equal(current().view.getVisible(), false);
-  };
-  // Reset only the shell preference, always in the smoke test's isolated profile.
-  await shell('localStorage.removeItem("just-chat.onboarding.complete")');
-  await reloadHome();
-  if (!state().records.length) {
-    assert.equal(await guideOpen(), true);
-    await shell('document.querySelector("#search").focus()');
-    assert.equal(await shell('document.activeElement.id'), 'onboarding-title');
-    await shell('document.querySelector(".onboarding button").click()');
-    assert.equal(await chooserFocused(), true);
-    await reloadHome();
-    assert.equal(await guideOpen(), false);
-    results.push('First-run guide keeps focus inside the dialog. Skip focuses the chooser and persists across reload.');
+  // Smoke profiles can survive multiple runs. Re-enter setup on an existing profile.
+  if (state().setup.step === 'complete') await dispatch('setup-manage');
+  if (state().setup.step === 'welcome') {
+    await until(() => visibleSetup('setup-choose'), 'full-window welcome');
+    await writeFile(path.join(output, 'welcome.png'), (await win.webContents.capturePage()).toPNG());
+    assert.equal(await shell('document.querySelector(".shell-bar").getClientRects().length'), 0);
+    await setupClick('setup-choose');
   }
-  await replayGuide();
-  await shell('localStorage.removeItem("just-chat.onboarding.complete")');
-  await shell('document.querySelector(".onboarding-primary").click()');
-  assert.equal(await chooserFocused(), true);
-  await reloadHome();
-  assert.equal(await guideOpen(), false);
+  await dispatch('setup-choose');
+  await until(() => visibleSetup('setup-select'), 'select multiple providers');
+  await dispatch('setup-select', { providers: ['claude'] });
+  await dispatch('setup-choose');
+  await dispatch('setup-select', { providers: ['chatgpt','mistral'] });
+  await dispatch('setup-choose');
+  await until(() => visibleSetup('setup-select'), 'choose providers again');
+  // Exercise the actual multi-select controls.
+  await shell(`for (const option of document.querySelectorAll('input[type=checkbox]')) if (!option.checked) option.click()`);
+  await setupClick('setup-select');
+  await until(() => state().setup.step === 'connect', 'connection checklist');
+  assert.equal(state().setup.selected.length, 3);
+  assert.equal(state().setup.confirmed.includes('claude'), false);
+  await assert.rejects(dispatch('setup-finish'), /Finish signing in/);
+  await assert.rejects(dispatch('new',{provider:'claude'}), /setup/);
+  const before = state().records.length;
+  for (const provider of state().setup.selected) {
+    await until(() => shell(`Boolean(document.querySelector('[data-action="setup-connect"][data-provider="${provider}"]'))`), 'provider checklist');
+    await click(`[data-action="setup-connect"][data-provider="${provider}"]`);
+    await until(() => authView()?.getVisible() && !state().auth.loading, 'sign-in view visible');
+    const contents = authView().webContents;
+    assert.equal(await contents.executeJavaScript('typeof window.justChat'), 'undefined');
+    await contents.executeJavaScript('localStorage.removeItem("fixture.session"); paint()');
+    await assert.rejects(dispatch('setup-confirm'), /signing in/);
+    if (provider === 'claude') {
+      const id = state().auth.id;
+      await assert.rejects(dispatch('setup-link',{id,url:'https://example.org/'}), /Claude email/);
+      await dispatch('setup-link',{id,url:'https://claude.ai/magic-link?fixture=1'});
+      await until(() => contents.getURL().includes('magic-link') && !contents.isLoadingMainFrame(), 'Claude setup email link');
+    }
+    await contents.executeJavaScript('document.querySelector("#fixture-account").click()');
+    await setupClick('setup-confirm');
+    await until(() => !state().auth && state().setup.confirmed.includes(provider), 'account confirmed');
+    assert.equal(state().records.length, before);
+  }
+  await setupClick('setup-finish');
+  await until(() => state().screen === 'home' && state().setup.step === 'complete', 'finished setup');
+  await until(() => shell('document.querySelectorAll("[data-action=new][data-provider]").length === 3'), 'selected providers on Stillpoint home');
+  const loaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
+  win.webContents.reload(); await loaded;
+  await until(() => shell('document.querySelectorAll("[data-action=new][data-provider]").length === 3'), 'home after reload');
+  results.push('Full-window setup selects providers, opens isolated sign-in pages, rejects signed-out fixtures and unlocks chats after every chosen provider is confirmed.');
   await win.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   const image = await win.webContents.capturePage();
   await writeFile(path.join(output, 'home.png'), image.toPNG());
@@ -132,7 +161,6 @@ export async function runSmoke({ win, archive, dispatch, state, current, develop
   await checkAppearance(win, dispatch);
   results.push('Appearance controls persist all three modes, update native chrome, and follow emulated system scheme changes.');
 
-  await replayGuide();
   for (const provider of ['claude', 'chatgpt', 'mistral']) {
     if (provider === 'claude') {
       await dispatch('new', { provider });
@@ -143,9 +171,8 @@ export async function runSmoke({ win, archive, dispatch, state, current, develop
       await shell(`${choice}.click()`);
     }
     await until(() => state().current?.provider === provider && state().current.verified, `${provider} private-state bridge`);
-    assert.equal(await guideOpen(), false);
     const contents = current().view.webContents;
-    assert.equal(await contents.executeJavaScript('localStorage.getItem("just-chat.onboarding.complete")'), null);
+    assert.equal(await contents.executeJavaScript('localStorage.getItem("fixture.session")'), 'signed-in');
     assert.equal(await contents.executeJavaScript('typeof window.require'), 'undefined');
     assert.equal(await contents.executeJavaScript('typeof window.justChat'), 'undefined');
     const marker = `Local-only smoke test ${provider}`;
@@ -245,17 +272,6 @@ export async function runSmoke({ win, archive, dispatch, state, current, develop
     assert.equal((await archive.get(id)).messages.length, 4);
     results.push(`${provider}: isolated renderer, verified private label, transcript capture, re-lock, fresh-session resume, and archive merge passed.`);
   }
-  // Simulate upgrading a profile with transcripts but no onboarding preference.
-  await dispatch('screen', { screen: 'home' });
-  await shell('localStorage.removeItem("just-chat.onboarding.complete")');
-  await reloadHome();
-  assert.equal(await guideOpen(), false);
-  assert.equal(await shell('localStorage.getItem("just-chat.onboarding.complete")'), '1');
-  await replayGuide();
-  win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
-  win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
-  await until(chooserFocused, 'Escape returns focus to the chooser');
-  results.push('Existing archives bypass onboarding. Privacy settings replay it with the provider hidden, and Escape returns to the chooser.');
   await dispatch('screen', { screen: 'privacy' });
   await until(() => win.webContents.executeJavaScript('Boolean(document.querySelector(".privacy-page"))'), 'privacy screen');
   await win.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
