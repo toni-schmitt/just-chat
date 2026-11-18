@@ -15,22 +15,23 @@
 </head>
 <body>
   <header class="shell-bar">
-    <button class="shell-tool" id="history-toggle" data-action="history" aria-controls="history" aria-expanded="false"><span data-icon="history"></span>History</button>
-    <button class="shell-tool" data-action="home" id="new-chat" aria-label="New conversation"><span data-icon="plus"></span>New chat</button>
+    <img class="shell-mark" src="../assets/icon.png" alt="" width="28" height="28">
     <h1 id="toolbar-title">Just Chat</h1>
     <div class="shell-actions">
+      <button class="shell-tool" data-action="home" id="new-chat" aria-label="New conversation" hidden><span data-icon="plus"></span>New chat</button>
       <button class="shell-tool" data-action="return" hidden><span data-icon="back"></span>Return to chat</button>
       <button class="shell-tool shell-status" id="session-status" data-action="options" aria-controls="chat-options" aria-expanded="false" hidden><span id="status-icon"></span><span id="status-label" role="status"></span><span data-icon="chevron"></span></button>
       <button class="shell-tool" data-action="paste-link" hidden>Paste sign-in link</button>
       <button class="shell-tool shell-primary" data-action="prepare" hidden>Prepare saved context</button>
       <button class="shell-tool shell-primary" data-action="resume" hidden>Resume privately<span data-icon="arrow"></span></button>
       <button class="shell-tool" id="archive-options" data-action="options" aria-controls="chat-options" aria-expanded="false" aria-label="Transcript actions" title="Transcript actions" hidden><span data-icon="more"></span></button>
-      <button class="shell-tool shell-settings" data-action="privacy" aria-label="Privacy &amp; settings" title="Privacy &amp; settings"><span data-icon="settings"></span>Settings</button>
+      <button class="shell-tool shell-settings" data-action="privacy" aria-label="Privacy &amp; settings" title="Privacy &amp; settings"><span data-icon="settings"></span></button>
+      <button class="shell-tool" id="history-toggle" data-action="history" aria-controls="history" aria-expanded="false"><span data-icon="search"></span>History <kbd id="search-shortcut" aria-hidden="true"></kbd></button>
     </div>
   </header>
   <div class="shell-body">
     <aside id="history" aria-label="Conversation history" hidden>
-      <label class="history-search"><span data-icon="search"></span><input id="search" type="search" placeholder="Search history" aria-label="Search local conversations"><kbd id="search-shortcut"></kbd></label>
+      <label class="history-search"><span data-icon="search"></span><input id="search" type="search" placeholder="Search history" aria-label="Search local conversations"></label>
       <h2 class="history-heading">Local history <span id="chat-count">0</span></h2>
       <nav id="conversation-list" aria-label="Local conversations"></nav>
       <button class="shell-tool history-folder" data-action="folder"><span data-icon="folder"></span>Open archive folder</button>
