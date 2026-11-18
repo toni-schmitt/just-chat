@@ -1,6 +1,7 @@
 export const PROVIDERS = Object.freeze({
   claude: {
     id: 'claude', name: 'Claude', mark: '✳', color: '#ba7356',
+    signInURL: 'https://claude.ai/login',
     url: 'https://claude.ai/new?incognito', hosts: ['claude.ai'],
     privateName: 'Incognito',
     instruction: 'Sign in, then enable the ghost icon to start an Incognito chat. Wait for the Incognito chat label.',
@@ -9,6 +10,7 @@ export const PROVIDERS = Object.freeze({
   },
   chatgpt: {
     id: 'chatgpt', name: 'ChatGPT', mark: '◎', color: '#438576',
+    signInURL: 'https://chatgpt.com/auth/login',
     url: 'https://chatgpt.com/?temporary-chat=true', hosts: ['chatgpt.com'],
     privateName: 'Temporary',
     instruction: 'Sign in, select Temporary, and choose Unpersonalized when offered. Wait for a Temporary Chat indicator.',
@@ -17,6 +19,7 @@ export const PROVIDERS = Object.freeze({
   },
   mistral: {
     id: 'mistral', name: 'Mistral Vibe', mark: '▥', color: '#ce842e',
+    signInURL: 'https://chat.mistral.ai/login',
     url: 'https://chat.mistral.ai/', hosts: ['chat.mistral.ai'],
     privateName: 'Temporary',
     instruction: 'Sign in and start a Temporary Chat in Vibe. Wait for the Temporary Chat indicator.',
@@ -53,7 +56,7 @@ export function isAuthURL(input) {
     const url = new URL(input);
     return url.protocol === 'https:' && [
       'accounts.google.com', 'appleid.apple.com', 'auth.openai.com',
-      'auth0.openai.com', 'console.anthropic.com', 'auth.mistral.ai',
+      'auth0.openai.com', 'console.anthropic.com', 'auth.mistral.ai', 'v2.auth.mistral.ai',
       'login.microsoftonline.com',
     ].includes(url.hostname);
   } catch { return false; }

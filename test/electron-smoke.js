@@ -41,6 +41,8 @@ async function checkAppearance(win, dispatch) {
   await until(() => contents.executeJavaScript('Boolean(document.querySelector(".appearance-options"))'), 'appearance picker');
   try {
     win.focus();
+    contents.focus();
+    await until(() => contents.isFocused() && !win.isFullScreen(), 'focus returned to the desktop window');
     await contents.executeJavaScript('document.querySelector(".appearance-options input[value=system]").focus()');
     contents.sendInputEvent({ type: 'keyDown', keyCode: 'Right' });
     contents.sendInputEvent({ type: 'keyUp', keyCode: 'Right' });
@@ -147,7 +149,9 @@ export async function runSmoke({ win, archive, dispatch, state, current, authVie
     await until(() => !state().auth && state().setup.confirmed.includes(provider), 'account confirmed');
     assert.equal(state().records.length, before);
   }
+  const restored = win.isFullScreen() ? new Promise(resolve => win.once('leave-full-screen', resolve)) : Promise.resolve();
   await setupClick('setup-finish');
+  await restored;
   await until(() => state().screen === 'home' && state().setup.step === 'complete', 'finished setup');
   await until(() => shell('document.querySelectorAll("[data-action=new][data-provider]").length === 3'), 'selected providers on Stillpoint home');
   const loaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));

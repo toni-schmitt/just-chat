@@ -205,10 +205,10 @@ function render(next) {
     authRegion = auth ? $('#setup-auth-view') : null;
     if (authRegion) boundsObserver.observe(authRegion);
     if (setup) {
-      const checklistControl = previousAuth && !auth && (
-        workspace.querySelector(`[data-action="setup-connect"][data-provider="${CSS.escape(previousAuth.provider)}"]`) ||
-        workspace.querySelector('[data-action="setup-connect"], [data-action="setup-finish"]:enabled')
-      );
+      const nextProvider = setup.selected.find(id => !setup.confirmed.includes(id));
+      const checklistControl = previousAuth && !auth && (nextProvider
+        ? workspace.querySelector(`[data-action="setup-connect"][data-provider="${CSS.escape(nextProvider)}"]`)
+        : workspace.querySelector('[data-action="setup-finish"]'));
       (checklistControl || $('#setup-title')).focus({ preventScroll: true });
     } else if (leavingSetup) {
       (workspace.querySelector('[data-action="new"]') || workspace).focus();

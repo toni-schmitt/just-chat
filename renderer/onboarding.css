@@ -45,7 +45,7 @@ body.in-setup {
 
 #setup-title {
   margin: 0;
-  font: normal clamp(2.25rem, 4.4vw, 3.75rem)/1.08 Georgia, "Times New Roman", serif;
+  font: 500 clamp(2.25rem, 4.2vw, 3.75rem)/1.1 System, -apple-system, sans-serif;
   letter-spacing: -.045em;
   text-wrap: balance;
 }

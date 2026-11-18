@@ -21,7 +21,7 @@ export function renderOnboarding({ step, providers, selected, confirmed, auth },
       </header>
       <div class="setup-site-heading">
         <div>${heading(`Sign in to ${escape(p.name)}`)}
-        <p>Finish signing in on the website below, then choose “I’ve signed in”.</p></div>
+        <p>Sign in on the website below. Open your account menu, then choose “I’ve signed in”.</p></div>
         <div class="setup-site-host">${icon('lock')}<bdi id="setup-host"></bdi></div>
       </div>
       <div class="setup-site-status" role="status"><span id="setup-load-status"></span>
@@ -34,13 +34,13 @@ export function renderOnboarding({ step, providers, selected, confirmed, auth },
   let content;
   if (step === 'welcome') {
     content = `${mark}${heading('Welcome to Just Chat')}
-      <p class="setup-intro">A home for private conversations with the AI providers you choose.</p>
+      <p class="setup-intro">Connect your AI accounts here, then choose who to chat with.</p>
       <div class="setup-explainer">
         <section>${icon('shield')}<h2>Chat in private mode</h2>
-          <p>Sign in on each provider’s official site. When you chat, Just Chat checks for Incognito or Temporary mode before unlocking sending. Each provider sets its own retention policy.</p>
+          <p>Chat on the provider’s official site. Just Chat checks for its Incognito or Temporary indicator before enabling Send. Each provider sets its own retention policy.</p>
         </section>
         <section>${icon('folder')}<h2>Keep a local transcript</h2>
-          <p>Just Chat saves an unencrypted text transcript on this computer. You can read it later in History. Anyone with access to the files can read them too.</p>
+          <p>Revisit conversations in History. Transcripts are saved as unencrypted text on this computer, so anyone with access to those files can read them.</p>
         </section>
       </div>
       ${button('setup-choose', 'Choose providers' + icon('arrow'), 'class="setup-primary"')}`;
@@ -62,7 +62,7 @@ export function renderOnboarding({ step, providers, selected, confirmed, auth },
       <ul class="setup-list" aria-label="Provider connections">
         ${providers.filter(p => selected.includes(p.id)).map(p => `<li class="setup-row" data-provider="${escape(p.id)}">
           ${nameplate(p)}${confirmed.includes(p.id)
-            ? `<span class="setup-connected">${icon('check')}Connected</span>`
+            ? `<span class="setup-connected">${icon('check')}Connected</span>${button('setup-connect', 'Sign in again', `class="setup-secondary" data-provider="${escape(p.id)}" aria-label="Sign in to ${escape(p.name)} again"`)}`
             : button('setup-connect', 'Sign in' + icon('arrow'), `class="setup-secondary" data-provider="${escape(p.id)}" aria-label="Sign in to ${escape(p.name)}"`)}
         </li>`).join('')}
       </ul>

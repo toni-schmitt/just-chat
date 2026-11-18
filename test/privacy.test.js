@@ -67,4 +67,6 @@ test('body detection catches renamed chat endpoints; login and reads remain avai
   assert.equal(isProviderURL(p, 'https://chatgpt.com.attacker.test/'), false);
   assert.equal(isProviderURL(p, 'http://chatgpt.com/'), false);
   assert.equal(isAuthURL('javascript:alert(1)'), false);
+  assert.equal(isAuthURL('https://v2.auth.mistral.ai/login'), true);
+  assert.equal(isAuthURL('https://v2.auth.mistral.ai.example.org/login'), false);
 });

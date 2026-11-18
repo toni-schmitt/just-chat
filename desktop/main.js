@@ -338,6 +338,7 @@ async function openAuth(id) {
   if (setup.step !== 'connect' || !setup.selected.includes(id)) throw new Error('Choose this provider in setup first.');
   const provider = providerFor(id);
   const ses = await providerSession(provider);
+  if (setup.confirmed.includes(id)) await updateSetup({ ...setup, confirmed: setup.confirmed.filter(item => item !== id) });
   closeAuth();
   const view = new WebContentsView({ webPreferences: {
     session: ses, nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, navigateOnDragDrop: false,
@@ -362,7 +363,7 @@ async function openAuth(id) {
   view.setVisible(false);
   win.contentView.addChildView(view);
   setVisible();
-  const url = new URL('/', provider.url).href;
+  const url = provider.signInURL;
   void contents.loadURL(url, { userAgent: providerUserAgent(contents) }).catch(error => {
     if (error.code !== 'ERR_ABORTED') update(false, 'Could not open the sign-in page. Check your connection and try again.');
   });
@@ -412,7 +413,7 @@ async function handleSetup(action, payload) {
       break;
     }
     case 'setup-confirm': {
-      if (!auth || auth.loading || auth.error) throw new Error('Wait for the provider page to finish loading.');
+      if (!auth || auth.loading || auth.error || auth.view.webContents.isLoadingMainFrame()) throw new Error('Wait for the provider page to finish loading.');
       const provider = providerFor(auth.provider);
       const contents = auth.view.webContents;
       const url = contents.getURL();
