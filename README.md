@@ -11,13 +11,13 @@ npm ci
 npm start
 ```
 
-On first launch, choose the providers you want to use. Open each provider’s official site in setup, sign in, then confirm the account. If confirmation asks for it, open the provider’s profile menu so Just Chat can recognize its account or sign-out control. After all selected accounts are ready, continue to chats. Setup remembers your progress if you quit partway through.
+On first launch, sign in to any providers you want to use from their official sites, then confirm each account. If confirmation asks for it, open the provider’s profile menu so Just Chat can recognize its account or sign-out control. Once one account is connected, you can continue to chats. Setup remembers your progress if you quit partway through.
 
 Choose a provider on the Stillpoint home screen and enable its Incognito or Temporary mode. Just Chat looks for the provider’s private-mode indicator before allowing recognized send actions. For Claude email sign-in, request the email inside Just Chat, then use **Paste sign-in link** in the toolbar.
 
 Open **History** (⌘K on Mac, Ctrl+K on Windows or Linux) to search and read saved conversations. Use the transcript actions menu to rename, export, or delete a local copy. **Return to chat** takes you back to your open provider session. **Resume privately** opens a fresh chat. Once the private indicator appears, select **Prepare saved context**, add your next message, and send. This sends the saved text back to the provider. Attachments and tool state stay outside the transcript.
 
-Open provider setup again from **Settings** to add or change providers. Each provider reuses its own browser session for setup and chats. Choose **Light**, **Dark**, or **System** under **Settings → Appearance**. System follows your device. Provider websites may use their own themes.
+Use **Settings → Providers** to sign in or sign out. Signing out here clears that provider’s local browser session and keeps your archived conversations. Each provider reuses its own browser session for setup and chats. Choose **Light**, **Dark**, or **System** under **Settings → Appearance**. System follows your device. Provider websites may use their own themes.
 
 ## Privacy and storage
 

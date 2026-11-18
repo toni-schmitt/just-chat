@@ -81,16 +81,31 @@ html[data-platform="darwin"] .shell-bar { padding-left: 85px; }
   outline-offset: 2px;
 }
 
+.history-window {
+  background: transparent;
+  font-size: 13px;
+}
+
 #history {
   display: flex;
   flex-direction: column;
-  flex: none;
-  width: clamp(216px, 21vw, 275px);
-  padding: 16px 10px 10px;
-  border-right: 1px solid var(--border, #dddfd8);
-  background: var(--subtle, #f3f3ef);
+  height: calc(100% - 24px);
+  margin: 6px 12px 18px;
+  padding: 14px 12px 10px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--subtle);
+  box-shadow: 0 6px 14px var(--shadow);
+  opacity: 0;
+  transform: translateY(-6px);
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+#history.open { opacity: 1; transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  #history { transition: none; }
 }
 .history-search {
+  display: flex;
   gap: 7px;
   margin: 0 2px;
   border: 1px solid var(--border, #dddfd8);
@@ -156,15 +171,11 @@ html[data-platform="darwin"] .shell-bar { padding-left: 85px; }
 .panel-controls { flex-wrap: wrap; gap: 6px; }
 #session-options .panel-controls { margin-top: 8px; }
 #save-status { margin-right: auto; font-size: 12px; }
-#claude-sign-in { width: auto; }
-#claude-sign-in label { color: var(--text, #282a28); font-size: 13px; font-weight: 550; }
-#claude-link, #rename-input {
-  border: 1px solid var(--border, #dddfd8);
+#rename-input {
+  border: 1px solid var(--border);
   border-radius: 6px;
-  background: var(--surface, #ffffff);
-  color: var(--text, #282a28);
 }
-#claude-link-error, #rename-error { color: var(--danger); font-size: 12px; }
+#rename-error { color: var(--danger); font-size: 12px; }
 #shell-notice { justify-content: space-between; gap: 12px; padding-block: 5px; background: var(--surface, #ffffff); }
 #shell-notice.error { border-left: 3px solid var(--danger); }
 #notice-text { overflow-wrap: anywhere; }

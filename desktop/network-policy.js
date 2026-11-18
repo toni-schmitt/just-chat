@@ -1,14 +1,17 @@
 import { isProviderURL } from './providers.js';
 
-export function requestDecision(provider, details, verified) {
+export function requestDecision(provider, details, verified, { signingIn = false } = {}) {
   if (!isProviderURL(provider, details.url)) return { cancel: false };
   const url = new URL(details.url);
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(details.method)) return { cancel: false };
   // Read-only and login requests must work before the native mode is enabled.
   if (/^\/(?:api\/)?(?:auth|oauth|login|logout|signin|signout)(\/|$)/i.test(url.pathname)) return { cancel: false };
+  const chatRoute = /chat_conversations|\/completion|\/conversations?(?:\/|$)|\/messages(?:\/|$)|\/chat(?:\/|$)/i.test(url.pathname);
+  // Auth requests can contain generic query or message fields. Apply the URL-based
+  // chat guard in sign-in views, where no provider conversation is active.
+  if (signingIn) return { cancel: chatRoute };
   const body = (details.uploadData || []).map(part => part.bytes?.toString('utf8') || '').join('');
-  const isChat = /chat_conversations|\/completion|\/conversation(?:\/|$)|\/conversations(?:\/|$)|\/messages(?:\/|$)|\/chat(?:\/|$)/i.test(url.pathname)
-    || /"(?:prompt|messages|query|user_message|message)"\s*:/.test(body);
+  const isChat = chatRoute || /"(?:prompt|messages|query|user_message|message)"\s*:/.test(body);
   if (!isChat) return { cancel: false };
   // Never permit a request that explicitly opts into ordinary history.
   if (/"(?:is_temporary|is_incognito|temporary|incognito)"\s*:\s*false/.test(body)

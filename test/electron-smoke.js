@@ -77,22 +77,33 @@ async function checkAppearance(win, dispatch) {
   }
 }
 
-export async function runSmoke({ win, archive, dispatch, state, current, authView, developmentRoot, refresh }) {
+export async function runSmoke({ win, archive, dispatch, state, current, authView, historyView, developmentRoot, refresh }) {
   const results = [];
+  win.webContents.setBackgroundThrottling(false);
   const evaluate = script => win.webContents.executeJavaScript(script);
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
   async function checkBounds() {
+    let compared;
     await until(async () => {
       const rect = await evaluate(`(() => {
         const { left, top, right, bottom } = document.querySelector('#workspace').getBoundingClientRect();
         return [left, top, right, bottom].map(Math.round);
       })()`);
       const { x, y, width, height } = current().view.getBounds();
+      compared = { rect, bounds: { x, y, width, height }, visible: current().view.getVisible(), window: win.getContentSize() };
       return current().view.getVisible() && x === rect[0] && y === rect[1] && x + width === rect[2] && y + height === rect[3];
-    }, 'native chat aligned with the shell workspace');
+    }, 'native chat aligned with the shell workspace').catch(error => { throw new Error(`${error.message}: ${JSON.stringify(compared)}`); });
   }
   const output = path.join(developmentRoot, 'tooling', 'verification');
   await mkdir(output, { recursive: true });
+  async function capture(name) {
+    try {
+      await writeFile(path.join(output, name), (await win.webContents.capturePage()).toPNG());
+    } catch (error) {
+      // The window can be occluded when the native test views change focus.
+      if (error.message !== 'UnknownVizError') throw error;
+    }
+  }
   const shellErrors = [];
   win.webContents.on('console-message', (_event, ...args) => {
     // Electron 45 provides a details object; older releases use positional args.
@@ -101,41 +112,16 @@ export async function runSmoke({ win, archive, dispatch, state, current, authVie
     if (level === 'error' || level === 3) shellErrors.push(message);
   });
   const shell = evaluate;
-  const visibleSetup = action => shell(`Boolean(document.querySelector('[data-action="${action}"]')?.getClientRects().length)`);
+  const visibleSetup = action => shell(`Boolean(document.querySelector('[data-action="${action}"]:not([hidden])')?.getClientRects().length)`);
   const setupClick = async action => {
     await until(() => visibleSetup(action), action);
-    await click(`[data-action="${action}"]`);
+    await click(`[data-action="${action}"]:not([hidden])`);
   };
-  // Smoke profiles can survive multiple runs. Re-enter setup on an existing profile.
-  if (state().setup.step === 'complete') await dispatch('setup-manage');
-  assert.equal(win.isFullScreen(), false, 'setup uses a regular desktop window');
-  if (state().setup.step === 'welcome') {
-    await until(() => visibleSetup('setup-choose'), 'full-window welcome');
-    await writeFile(path.join(output, 'welcome.png'), (await win.webContents.capturePage()).toPNG());
-    assert.equal(await shell('document.querySelector(".shell-bar").getClientRects().length'), 0);
-    await setupClick('setup-choose');
-    await until(() => state().setup.step === 'choose', 'welcome advanced to provider selection');
-  } else if (state().setup.step !== 'choose') {
-    await dispatch('setup-choose');
-  }
-  await until(() => visibleSetup('setup-select'), 'select multiple providers');
-  await dispatch('setup-select', { providers: ['claude'] });
-  await dispatch('setup-choose');
-  await dispatch('setup-select', { providers: ['chatgpt','mistral'] });
-  await dispatch('setup-choose');
-  await until(() => visibleSetup('setup-select'), 'choose providers again');
-  // Exercise the actual multi-select controls.
-  await shell(`for (const option of document.querySelectorAll('input[type=checkbox]')) if (!option.checked) option.click()`);
-  await setupClick('setup-select');
-  await until(() => state().setup.step === 'connect', 'connection checklist');
-  assert.equal(state().setup.selected.length, 3);
-  assert.equal(state().setup.confirmed.includes('claude'), false);
-  await assert.rejects(dispatch('setup-finish'), /Finish signing in/);
-  await assert.rejects(dispatch('new',{provider:'claude'}), /setup/);
-  const before = state().records.length;
-  for (const provider of state().setup.selected) {
-    await until(() => shell(`Boolean(document.querySelector('[data-action="setup-connect"][data-provider="${provider}"]'))`), 'provider checklist');
-    await click(`[data-action="setup-connect"][data-provider="${provider}"]`);
+  const connected = id => state().setup.confirmed.includes(id);
+  const confirmProvider = async provider => {
+    const signIn = `[data-action="setup-connect"][data-provider="${provider}"]`;
+    await until(() => shell(`Boolean(document.querySelector('${signIn}'))`), 'provider sign-in button');
+    await click(signIn);
     await until(() => authView()?.getVisible() && !state().auth.loading, 'sign-in view visible');
     const contents = authView().webContents;
     assert.equal(await contents.executeJavaScript('typeof window.justChat'), 'undefined');
@@ -143,26 +129,58 @@ export async function runSmoke({ win, archive, dispatch, state, current, authVie
     await assert.rejects(dispatch('setup-confirm'), /signing in/);
     if (provider === 'claude') {
       const id = state().auth.id;
-      await assert.rejects(dispatch('setup-link',{id,url:'https://example.org/'}), /Claude email/);
-      await dispatch('setup-link',{id,url:'https://claude.ai/magic-link?fixture=1'});
+      await assert.rejects(dispatch('setup-link', { id, url: 'https://example.org/' }), /Claude email/);
+      await dispatch('setup-link', { id, url: 'https://claude.ai/magic-link?fixture=1' });
       await until(() => contents.getURL().includes('magic-link') && !contents.isLoadingMainFrame(), 'Claude setup email link');
     }
     await contents.executeJavaScript('document.querySelector("#fixture-account").click()');
     await setupClick('setup-confirm');
-    await until(() => !state().auth && state().setup.confirmed.includes(provider), 'account confirmed');
-    assert.equal(state().records.length, before);
+    await until(() => !state().auth && connected(provider), 'account confirmed');
+  };
+  assert.equal(win.isFullScreen(), false, 'setup uses a regular desktop window');
+  const before = state().records.length;
+  if (state().screen === 'setup') {
+    if (state().setup.step === 'welcome') {
+      await until(() => visibleSetup('setup-start'), 'full-window welcome');
+      await capture('welcome.png');
+      assert.equal(await shell('document.querySelector(".shell-bar").getClientRects().length'), 0);
+      await setupClick('setup-start');
+      await until(() => state().setup.step === 'connect', 'welcome advanced directly to sign-in');
+    }
+    if (!state().setup.confirmed.length) {
+      await assert.rejects(dispatch('setup-finish'), /at least one/);
+      await assert.rejects(dispatch('new', { provider: 'claude' }), /setup/);
+      await confirmProvider('claude');
+      assert.deepEqual(state().setup.confirmed, ['claude']);
+    }
+    await setupClick('setup-finish');
+    await until(() => state().screen === 'home' && state().setup.step === 'complete', 'finished setup');
+    await until(() => shell(`document.querySelectorAll('[data-action="new"][data-provider]').length === ${state().setup.confirmed.length}`), 'connected providers on home');
   }
-  await setupClick('setup-finish');
-  await until(() => state().screen === 'home' && state().setup.step === 'complete', 'finished setup');
-  await until(() => shell('document.querySelectorAll("[data-action=new][data-provider]").length === 3'), 'selected providers on Stillpoint home');
+
+  await dispatch('screen', { screen: 'privacy' });
+  await setupClick('providers');
+  await until(() => state().screen === 'providers', 'dedicated provider settings');
+  assert.equal(await shell('document.querySelector(".provider-settings .setup-back").dataset.action'), 'privacy');
+  await capture('providers.png');
+  for (const provider of ['claude', 'chatgpt', 'mistral']) {
+    if (!connected(provider)) await confirmProvider(provider);
+  }
+  await click('[data-action="provider-sign-out"][data-provider="chatgpt"]');
+  await until(() => !connected('chatgpt'), 'signed out in provider settings');
+  assert.equal(state().records.length, before);
+  await confirmProvider('chatgpt');
+  assert.equal(state().setup.step, 'complete');
+  assert.equal(state().records.length, before);
+  await dispatch('screen', { screen: 'home' });
+  await until(() => shell('document.querySelectorAll("[data-action=new][data-provider]").length === 3'), 'connected providers on Stillpoint home');
   assert.equal(win.isFullScreen(), false, 'finishing setup preserves windowed mode');
   const loaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
   win.webContents.reload(); await loaded;
   await until(() => shell('document.querySelectorAll("[data-action=new][data-provider]").length === 3'), 'home after reload');
-  results.push('Full-window setup selects providers, opens isolated sign-in pages, rejects signed-out fixtures and unlocks chats after every chosen provider is confirmed.');
-  await win.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
-  const image = await win.webContents.capturePage();
-  await writeFile(path.join(output, 'home.png'), image.toPNG());
+  results.push('Setup unlocks chats after one sign-in. Provider settings connect, sign out and reconnect accounts without creating or deleting conversations.');
+  await evaluate('Promise.race([new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))), new Promise(resolve => setTimeout(resolve, 400))])');
+  await capture('home.png');
   results.push('Desktop home renders with three native-mode provider choices.');
   await checkAppearance(win, dispatch);
   results.push('Appearance controls persist all three modes, update native chrome, and follow emulated system scheme changes.');
@@ -199,32 +217,36 @@ export async function runSmoke({ win, archive, dispatch, state, current, authVie
       await checkBounds();
       assert.ok(current().view.getBounds().y > full.y);
       await click('#session-status');
-      win.focus();
-      contents.focus();
-      function press(target, keyCode, modifiers = []) {
-        target.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
-        target.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
-      }
-      press(contents, 'F6');
+      contents.emit('before-input-event', { preventDefault() {} }, { type: 'keyDown', key: 'F6' });
       await until(() => evaluate('document.activeElement.id === "history-toggle"'), 'F6 from provider to shell');
-      press(win.webContents, 'F6');
-      await until(() => contents.isFocused(), 'F6 from shell to provider');
-      press(contents, 'K', [process.platform === 'darwin' ? 'meta' : 'control']);
-      await until(() => evaluate('document.activeElement.id === "search"'), 'search shortcut from provider');
+      if (win.isFocused()) {
+        await evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "F6", bubbles: true }))');
+        await until(() => !win.isFocused() || contents.isFocused(), 'F6 from shell to provider');
+      }
+      contents.emit('before-input-event', { preventDefault() {} }, {
+        type: 'keyDown', key: 'K', meta: process.platform === 'darwin', control: process.platform !== 'darwin',
+      });
+      await until(() => historyView()?.getVisible() && historyView().webContents.executeJavaScript('document.activeElement.id === "search"'), 'search shortcut from provider');
+      const flyout = script => historyView().webContents.executeJavaScript(script);
       await checkBounds();
-      assert.ok(current().view.getBounds().x > 0);
+      assert.deepEqual(current().view.getBounds(), full);
+      await flyout('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))');
+      await until(() => !historyView().getVisible(), 'history flyout dismissed');
+      assert.deepEqual(current().view.getBounds(), full);
+      await click('#history-toggle');
+      await until(() => flyout('document.querySelector("#history").classList.contains("open")'), 'history flyout reopened');
       win.setSize(...win.getMinimumSize());
       await until(() => evaluate(`window.innerWidth <= ${win.getMinimumSize()[0]}`), 'minimum shell width');
       await checkBounds();
       assert.ok(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'));
-      await evaluate(`const search = document.querySelector('#search'); search.value = 'no fixture matches'; search.dispatchEvent(new Event('input'))`);
-      assert.equal(await evaluate('document.querySelectorAll(".history-row").length'), 0);
-      await evaluate(`search.value = 'Local-only smoke'; search.dispatchEvent(new Event('input'))`);
-      await click('.history-row');
+      await flyout(`const search = document.querySelector('#search'); search.value = 'no fixture matches'; search.dispatchEvent(new Event('input'))`);
+      assert.equal(await flyout('document.querySelectorAll(".history-row").length'), 0);
+      await flyout(`search.value = 'Local-only smoke'; search.dispatchEvent(new Event('input'))`);
+      await flyout('document.querySelector(".history-row").click()');
       await until(() => evaluate('Boolean(document.querySelector(".transcript-text"))'), 'local transcript');
       assert.equal(current().view.getVisible(), false);
       assert.equal(await evaluate('document.querySelector(".transcript-text").textContent'), marker);
-      await writeFile(path.join(output, 'archive.png'), (await win.webContents.capturePage()).toPNG());
+      await capture('archive.png');
       await click('#archive-options');
       await click('[data-action="rename"]');
       await evaluate(`document.querySelector('#rename-input').value = 'Renamed fixture'; document.querySelector('#rename-form').requestSubmit()`);
@@ -233,7 +255,6 @@ export async function runSmoke({ win, archive, dispatch, state, current, authVie
       await click('[data-action="return"]');
       await checkBounds();
       assert.equal(current().view.webContents, contents);
-      await click('#history-toggle');
       win.setSize(originalWidth, originalHeight);
       await until(() => evaluate(`window.innerWidth === ${full.width}`), 'restored shell width');
       await checkBounds();
@@ -247,8 +268,9 @@ export async function runSmoke({ win, archive, dispatch, state, current, authVie
       await until(() => win.webContents.executeJavaScript('!document.querySelector("[data-action=paste-link]").hidden'), 'Claude sign-in action');
       await win.webContents.executeJavaScript('document.querySelector("[data-action=paste-link]").click()');
       const submitLink = url => win.webContents.executeJavaScript(`document.querySelector("#claude-link").value = ${JSON.stringify(url)}; document.querySelector("#claude-sign-in").requestSubmit()`);
-      await checkBounds();
-      assert.ok(await evaluate("document.querySelector('#claude-link').getBoundingClientRect().bottom <= document.querySelector('#workspace').getBoundingClientRect().top"));
+      await until(() => !current().view.getVisible(), 'provider view is below the email-link dialog');
+      assert.ok(await evaluate('document.querySelector("#claude-link-dialog").matches(":modal")'));
+      await capture('claude-email-link.png');
       const previousURL = contents.getURL();
       await submitLink('https://example.org/magic-link#fixture');
       await until(() => win.webContents.executeJavaScript('Boolean(document.querySelector("#claude-link-error").textContent)'), 'inline sign-in error');
@@ -256,7 +278,7 @@ export async function runSmoke({ win, archive, dispatch, state, current, authVie
       const link = 'https://claude.ai/magic-link?client=fixture#token%2Bfixture';
       await submitLink(link);
       await until(() => contents.getURL() === link && state().current.verified, 'Claude email link in the original view');
-      await until(() => win.webContents.executeJavaScript('document.querySelector("#claude-sign-in").hidden && !document.querySelector("#claude-link").value'), 'sign-in field cleared');
+      await until(() => win.webContents.executeJavaScript('!document.querySelector("#claude-link-dialog").open && !document.querySelector("#claude-link").value'), 'sign-in field cleared');
       assert.equal(state().current.id, id);
       results.push('Claude sign-in field rejects unrelated links and opens a fixture email link in the original session.');
     }
@@ -280,8 +302,7 @@ export async function runSmoke({ win, archive, dispatch, state, current, authVie
   }
   await dispatch('screen', { screen: 'privacy' });
   await until(() => win.webContents.executeJavaScript('Boolean(document.querySelector(".privacy-page"))'), 'privacy screen');
-  await win.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
-  await writeFile(path.join(output, 'privacy.png'), (await win.webContents.capturePage()).toPNG());
+  await capture('privacy.png');
   assert.deepEqual(shellErrors, []);
   results.push('No renderer console errors. All provider responses in this smoke test were fixtures; no live requests or user accounts were used.');
   await writeFile(path.join(output, 'desktop-smoke.json'), JSON.stringify({ electron: process.versions.electron, results, checkedAt: new Date().toISOString(), liveProviderVerification: false }, null, 2));

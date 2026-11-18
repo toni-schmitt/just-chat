@@ -150,6 +150,7 @@
 .provider-retention p {
   margin-block: 0.25rem;
 }
-.guide-replay {
-  margin-top: 1.5rem;
+.provider-settings .setup-back {
+  padding-inline-start: 0;
+  margin-bottom: .25rem;
 }

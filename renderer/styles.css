@@ -116,28 +116,15 @@ dialog input {
   margin-top: 22px;
 }
 
-#claude-sign-in label {
-  display: block;
-  margin-bottom: 4px;
-  font-size: 12px;
-}
-
-.sign-in-controls {
-  display: flex;
-  gap: 8px;
-}
-
-#claude-link {
+#claude-link-dialog {
+  width: min(420px, calc(100% - 32px));
+  padding: 24px;
   background: var(--surface);
-  color: var(--text);
-  flex: 1;
-  min-width: 0;
-  border: 1px solid var(--field-border);
-  border-radius: 7px;
-  padding: 7px 10px;
 }
-
-#claude-link-error {
-  color: var(--danger);
-  font-size: 11px;
-}
+#claude-link-dialog h2 { margin: 0; font: 600 20px/1.3 system-ui, sans-serif; }
+#claude-sign-in p { color: var(--muted); line-height: 1.5; margin: 8px 0 18px; }
+#claude-sign-in label { color: var(--text); font-size: 13px; font-weight: 550; }
+#claude-link { background: var(--bg); font-size: 14px; }
+#claude-sign-in #claude-link-error { color: var(--danger); font-size: 12px; margin: 6px 0 0; }
+#claude-link-error:empty { display: none; }
+body:has(#claude-link-dialog[open]) .provider-loading { visibility: hidden; }

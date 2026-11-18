@@ -11,6 +11,12 @@ contextBridge.exposeInMainWorld('justChat', {
   subscribe: callback => subscribe('app:state', callback),
   platform: process.platform,
   onShortcut: callback => subscribe('app:shortcut', callback),
+  toggleHistory: (open, anchor) => ipcRenderer.send('app:history-toggle', open, anchor),
+  onHistoryVisibility: callback => subscribe('app:history-visibility', callback),
+  onHistorySelect: callback => subscribe('app:history-select', callback),
+  onHistoryRecords: callback => subscribe('app:history-records', callback),
+  onHistoryPanel: callback => subscribe('app:history-panel', callback),
+  historyAction: (name, id) => ipcRenderer.send('app:history-action', name, id),
   setProviderBounds: (id, bounds) => ipcRenderer.send('app:provider-bounds', id, bounds),
   focusProvider: () => ipcRenderer.send('app:focus-provider'),
 });

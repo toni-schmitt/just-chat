@@ -131,10 +131,6 @@ body.in-setup {
 .setup-row + .setup-row { border-top: 1px solid var(--border); }
 .setup-row:first-child { border-radius: .8rem .8rem 0 0; }
 .setup-row:last-child { border-radius: 0 0 .8rem .8rem; }
-.setup-choice { cursor: pointer; }
-.setup-choice:is(:hover, :focus-within) { background: var(--subtle); }
-.setup-choice input { width: 1.15rem; height: 1.15rem; accent-color: var(--setup-ink); }
-
 .setup-provider-mark {
   display: grid;
   place-items: center;

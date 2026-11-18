@@ -2,27 +2,16 @@ import { readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { PROVIDERS } from './providers.js';
 
-const steps = ['welcome', 'choose', 'connect', 'complete'];
-const ids = Object.keys(PROVIDERS);
-
-export function selectedProviders(value) {
-  if (!Array.isArray(value) || !value.length || value.some(id => !ids.includes(id))) {
-    throw new Error('Select at least one available provider.');
-  }
-  return ids.filter(id => value.includes(id));
-}
-
 export async function readSetup(directory) {
   try {
     const data = JSON.parse(await readFile(path.join(directory, 'provider-setup.json'), 'utf8'));
-    const selected = selectedProviders(data.selected);
-    const confirmed = selected.filter(id => Array.isArray(data.confirmed) && data.confirmed.includes(id));
-    let step = steps.includes(data.step) ? data.step : 'choose';
-    if (step === 'complete' && confirmed.length !== selected.length) step = 'connect';
-    return { step, selected, confirmed };
+    const confirmed = Object.keys(PROVIDERS).filter(id => Array.isArray(data?.confirmed) && data.confirmed.includes(id));
+    // Earlier builds had a separate provider selection step.
+    const step = data?.step === 'choose' ? 'connect' : data?.step;
+    return { step: ['welcome', 'connect', 'complete'].includes(step) ? step : 'welcome', confirmed };
   } catch (error) {
     if (error.code && error.code !== 'ENOENT') throw error;
-    return { step: 'welcome', selected: [...ids], confirmed: [] };
+    return { step: 'welcome', confirmed: [] };
   }
 }
 

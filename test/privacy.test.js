@@ -70,3 +70,16 @@ test('body detection catches renamed chat endpoints; login and reads remain avai
   assert.equal(isAuthURL('https://v2.auth.mistral.ai/login'), true);
   assert.equal(isAuthURL('https://v2.auth.mistral.ai.example.org/login'), false);
 });
+
+test('sign-in views allow account requests without opening known chat routes', () => {
+  const accountRequest = {
+    url: 'https://chatgpt.com/backend-anon/account/check',
+    method: 'POST',
+    uploadData: [{ bytes: Buffer.from('{"query":"account"}') }],
+  };
+  const signingIn = { signingIn: true };
+  assert.deepEqual(requestDecision(PROVIDERS.chatgpt, accountRequest, false, signingIn), { cancel: false });
+  assert.deepEqual(requestDecision(PROVIDERS.chatgpt, {
+    ...accountRequest, url: 'https://chatgpt.com/backend-api/conversation',
+  }, false, signingIn), { cancel: true });
+});

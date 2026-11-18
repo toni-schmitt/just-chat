@@ -10,7 +10,8 @@ import { requestDecision } from './network-policy.js';
 import { installedStoragePaths, projectStoragePaths } from './storage.js';
 import { readAppearance, saveAppearance } from './appearance.js';
 
-import { hasAccountControl, readSetup, saveSetup, selectedProviders } from './setup.js';
+import { createHistory } from './history.js';
+import { hasAccountControl, readSetup, saveSetup } from './setup.js';
 
 const sourceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const appIcon = path.join(sourceRoot, 'assets', 'icon.png');
@@ -38,6 +39,8 @@ app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(
 
 const archive = new Archive(chats);
 let win;
+let history;
+let historySelection;
 let current;
 let screen = 'setup';
 let setup;
@@ -48,6 +51,7 @@ let lastError = '';
 let quitting = false;
 const configuredSessions = new Set();
 const fixtureSessions = new Set();
+const authPopups = new Set();
 const localPage = new URL('../renderer/index.html', import.meta.url).href;
 
 function publicState() {
@@ -67,13 +71,16 @@ function publicState() {
   };
 }
 function publish() {
-  if (win && !win.isDestroyed()) win.webContents.send('app:state', publicState());
+  if (win && !win.isDestroyed()) {
+    win.webContents.send('app:state', publicState());
+    history?.update();
+  }
 }
 async function refresh() { records = await archive.list(); publish(); }
 function notify(message) { notice = message; publish(); }
 function fail(error) { lastError = error.message || String(error); publish(); }
 function visibleTarget() {
-  if (screen === 'setup') return auth;
+  if (auth) return auth;
   if (screen === 'provider') return current;
 }
 function setVisible() {
@@ -109,6 +116,12 @@ ipcMain.on('app:focus-provider', event => {
   const target = visibleTarget();
   if (isLocalSender(event) && target?.view.getVisible()) target.view.webContents.focus();
 });
+ipcMain.on('app:history-toggle', (event, open, anchor) => {
+  if (!isLocalSender(event) || screen === 'setup' || auth || typeof open !== 'boolean' || !Number.isFinite(anchor)) return;
+  void history.setOpen(open, { anchor, restoreFocus: !open });
+});
+ipcMain.on('app:history-action', (event, name, id) => history?.action(event, name, id));
+
 function shellShortcut(command) {
   if (!win || win.isDestroyed()) return;
   win.webContents.focus();
@@ -145,9 +158,11 @@ function getSession(provider) {
     ses.webRequest.onBeforeRequest({ urls: provider.hosts.map(host => `https://${host}/*`) }, (details, callback) => {
       const verified = Boolean(current?.record.provider === provider.id && current.verified
         && (!current.baseline.length || current.contextReady) && details.webContentsId === current.view.webContents.id);
-      const result = requestDecision(provider, details, verified);
+      const signingIn = (auth && details.webContentsId === auth.view.webContents.id)
+        || authPopups.has(details.webContentsId);
+      const result = requestDecision(provider, details, verified, { signingIn });
       callback({ cancel: result.cancel });
-      if (result.cancel) notify(result.reason);
+      if (result.reason && !auth && screen === 'provider' && details.webContentsId === current?.view.webContents.id) notify(result.reason);
     });
   }
   return ses;
@@ -186,7 +201,7 @@ async function providerSession(provider) {
     if (!fixtureSessions.has(provider.id)) {
       fixtureSessions.add(provider.id);
       // A test-only protocol handler prevents every provider network request.
-      ses.protocol.handle('https', () => new Response(fixture(provider.id, screen === 'setup' && auth?.provider === provider.id), { headers: { 'content-type': 'text/html' } }));
+      ses.protocol.handle('https', () => new Response(fixture(provider.id, auth?.provider === provider.id), { headers: { 'content-type': 'text/html' } }));
     }
   }
   return ses;
@@ -205,7 +220,10 @@ function configureNavigation(contents, provider, ses, popupPreferences = {}) {
     return { action: 'deny' };
   });
   contents.on('did-create-window', popup => {
-    contents.once('destroyed', () => { if (!popup.isDestroyed()) popup.close(); });
+    const popupId = popup.webContents.id;
+    authPopups.add(popupId);
+    popup.once('closed', () => authPopups.delete(popupId));
+    contents.once('destroyed', () => { if (!popup.isDestroyed()) popup.destroy(); });
     popup.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     popup.webContents.on('will-navigate', restrictNavigation);
     popup.webContents.on('will-redirect', restrictNavigation);
@@ -244,6 +262,9 @@ async function openProvider(providerId, existingId) {
   win.contentView.addChildView(view);
   setVisible(); publish();
   view.webContents.on('before-input-event', (event, input) => handleShellShortcut(event, input, true));
+  view.webContents.on('before-mouse-event', (_event, mouse) => {
+    if (mouse.type === 'mouseDown') void history.setOpen(false);
+  });
   configureNavigation(view.webContents, provider, ses, {
     preload: path.join(sourceRoot, '.generated/provider-preload.cjs'), additionalArguments: [`--just-chat-provider=${provider.id}`],
   });
@@ -334,10 +355,8 @@ function closeAuth() {
   old.view.webContents.close();
 }
 async function openAuth(id) {
-  if (setup.step !== 'connect' || !setup.selected.includes(id)) throw new Error('Choose this provider in setup first.');
   const provider = providerFor(id);
   const ses = await providerSession(provider);
-  if (setup.confirmed.includes(id)) await updateSetup({ ...setup, confirmed: setup.confirmed.filter(item => item !== id) });
   closeAuth();
   const view = new WebContentsView({ webPreferences: {
     session: ses, nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, navigateOnDragDrop: false,
@@ -375,22 +394,17 @@ async function updateSetup(next) {
   setup = next;
 }
 async function handleSetup(action, payload) {
-  if (action !== 'setup-manage' && screen !== 'setup') throw new Error('Open provider setup first.');
+  if (screen !== 'setup' && screen !== 'providers') throw new Error('Open Providers first.');
   switch (action) {
-    case 'setup-manage':
-    case 'setup-choose':
-      await updateSetup({ ...setup, step: 'choose' });
-      closeAuth();
-      screen = 'setup';
-      if (current) current.bounds = null;
+    case 'setup-start':
+    case 'setup-welcome':
+      if (screen !== 'setup' || auth) throw new Error('Return to setup first.');
+      await updateSetup({ ...setup, step: action === 'setup-start' ? 'connect' : 'welcome' });
       break;
-    case 'setup-select': {
-      if (setup.step !== 'choose') throw new Error('Open provider selection first.');
-      const selected = selectedProviders(payload.providers);
-      await updateSetup({ step: 'connect', selected, confirmed: setup.confirmed.filter(id => selected.includes(id)) });
+    case 'setup-connect':
+      if (screen === 'setup' && setup.step !== 'connect') throw new Error('Open provider sign-in first.');
+      await openAuth(payload.provider);
       break;
-    }
-    case 'setup-connect': await openAuth(payload.provider); break;
     case 'setup-close': closeAuth(); break;
     case 'setup-retry':
       if (!auth) throw new Error('Open a provider first.');
@@ -418,7 +432,7 @@ async function handleSetup(action, payload) {
       break;
     }
     case 'setup-finish':
-      if (auth || setup.step !== 'connect' || !setup.selected.every(id => setup.confirmed.includes(id))) throw new Error('Finish signing in to each selected provider first.');
+      if (screen !== 'setup' || auth || setup.step !== 'connect' || !setup.confirmed.length) throw new Error('Sign in to at least one provider first.');
       await updateSetup({ ...setup, step: 'complete' });
       screen = 'home';
       break;
@@ -440,17 +454,38 @@ async function dispatch(action, payload = {}) {
       publish();
       return publicState();
     case 'new':
-      if (!liveCheck && !setup.selected.includes(payload.provider)) throw new Error('Add this provider in Settings first.');
+      if (!liveCheck && !setup.confirmed.includes(payload.provider)) throw new Error('Add this provider in Settings first.');
       return openProvider(payload.provider);
     case 'resume': {
       const record = await archive.get(payload.id);
+      if (!setup.confirmed.includes(record.provider)) throw new Error('Sign in to this provider in Settings first.');
       return openProvider(record.provider, record.id);
     }
     case 'screen':
-      if (!['home', 'provider', 'archive', 'privacy'].includes(payload.screen)) throw new Error('Invalid screen.');
-      if (current && screen !== payload.screen) current.bounds = null;
+      if (!['home', 'provider', 'archive', 'privacy', 'providers'].includes(payload.screen)) throw new Error('Invalid screen.');
+      if (screen !== payload.screen) {
+        closeAuth();
+        if (current) current.bounds = null;
+      }
       screen = payload.screen; setVisible(); publish(); return publicState();
-    case 'read': await flushCurrent(); return archive.get(payload.id);
+    case 'provider-sign-out': {
+      if (screen !== 'providers' || auth) throw new Error('Open provider settings first.');
+      const provider = providerFor(payload.provider);
+      if (current?.record.provider === provider.id) await closeView();
+      const ses = getSession(provider);
+      await ses.clearStorageData();
+      await ses.clearAuthCache();
+      await ses.cookies.flushStore();
+      await updateSetup({ ...setup, confirmed: setup.confirmed.filter(id => id !== provider.id) });
+      publish();
+      return publicState();
+    }
+    case 'read': {
+      await flushCurrent();
+      const record = await archive.get(payload.id);
+      historySelection = record.id;
+      return record;
+    }
     case 'claude-sign-in': {
       if (screen !== 'provider' || current?.record.provider !== 'claude' || current.record.id !== payload.id || current.verified) {
         throw new Error('Open the Claude sign-in screen to use this link.');
@@ -529,6 +564,10 @@ async function createWindow() {
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 15, y: 18 } } : {}),
     webPreferences: { preload: path.join(sourceRoot, 'desktop/preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true },
   });
+  history = createHistory(win, sourceRoot, () => ({
+    records: records.map(({ id, provider, title, updatedAt, preview }) => ({ id, title, updatedAt, preview, providerName: providerFor(provider).name })),
+    selected: screen === 'archive' ? historySelection : screen === 'provider' ? current?.record.id : null,
+  }), id => win.webContents.send('app:history-select', id), () => shell.openPath(archive.directory));
   win.webContents.on('before-input-event', handleShellShortcut);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', event => event.preventDefault());
@@ -570,7 +609,7 @@ app.whenReady().then(async () => {
     const count = await win.webContents.executeJavaScript('document.querySelectorAll("[data-action=new][data-provider]").length');
     const ready = screen === 'setup'
       ? await win.webContents.executeJavaScript(`Boolean(document.querySelector('[data-action^="setup-"]'))`)
-      : count === setup.selected.length;
+      : count === setup.confirmed.length;
     if (!ready || !existsSync(path.join(sourceRoot, '.generated/provider-preload.cjs'))) throw new Error('Packaged app assets did not load.');
     console.log(JSON.stringify({
       packaged: app.isPackaged,
@@ -585,7 +624,7 @@ app.whenReady().then(async () => {
   } else if (smoke) {
     try {
       const { runSmoke } = await import('../test/electron-smoke.js');
-      await runSmoke({ win, archive, dispatch, state: publicState, current: () => current, authView: () => auth?.view, developmentRoot, refresh });
+      await runSmoke({ win, archive, dispatch, state: publicState, current: () => current, authView: () => auth?.view, historyView: () => history.view(), developmentRoot, refresh });
       console.log('JUST_CHAT_SMOKE_OK'); quitting = true; app.quit();
     } catch (error) { console.error(error); quitting = true; app.exit(1); }
   } else if (liveCheck) {
