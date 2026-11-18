@@ -65,12 +65,9 @@ function home() {
   return renderHome(state.providers.filter(provider => state.setup.confirmed.includes(provider.id)));
 }
 
-function providerSettings() {
-  return `<section class="privacy-page provider-settings">
-    <button type="button" class="setup-back" data-action="privacy">${icon('back')}Settings</button>
-    <h2>Providers</h2>
-    ${renderProviderList(state.providers, state.setup.confirmed, { escape, icon }, true)}
-  </section>`;
+function focusProviders(id) {
+  const rowAction = id && workspace.querySelector(`#settings-providers button[data-provider="${CSS.escape(id)}"]`);
+  (rowAction || $('#settings-providers-title'))?.focus();
 }
 
 function privacy() {
@@ -81,7 +78,10 @@ function privacy() {
       <div class="appearance-options">${['System', 'Light', 'Dark'].map(label => `<label><input type="radio" name="appearance" value="${label.toLowerCase()}" ${state.appearance === label.toLowerCase() ? 'checked' : ''}><span>${label}</span></label>`).join('')}</div>
       <p id="appearance-help">System follows your device appearance. Provider websites and sign-in pages may use their own theme.</p>
     </fieldset></div>
-    <button class="button" data-action="providers">${icon('arrow')}Providers</button>
+    <section id="settings-providers" aria-labelledby="settings-providers-title">
+      <h3 class="settings-group-title" id="settings-providers-title" tabindex="-1">Providers</h3>
+      ${renderProviderList(state.providers, state.setup.confirmed, { escape, icon }, true)}
+    </section>
     <h3 class="settings-group-title">Privacy and storage</h3>
     <div class="privacy-details">
       <details><summary>Private mode and provider retention</summary>
@@ -171,15 +171,16 @@ function render(next) {
       workspace.innerHTML = renderOnboarding({ ...next.setup, providers: next.providers, auth }, { escape, icon });
     } else {
       workspace.innerHTML = active ? '<p class="provider-loading">Opening the official provider…</p>'
-        : next.screen === 'archive' ? archivePage() : next.screen === 'privacy' ? privacy()
-        : next.screen === 'providers' ? providerSettings() : home();
+        : next.screen === 'archive' ? archivePage() : next.screen === 'privacy' ? privacy() : home();
     }
     workspace.scrollTop = 0;
     authRegion = auth ? $('#setup-auth-view') : null;
     if (authRegion) boundsObserver.observe(authRegion);
-    if (inSetup || (previousAuth && next.screen === 'providers')) {
+    if (inSetup) {
       const finish = previousAuth && !auth && workspace.querySelector('[data-action="setup-finish"]:enabled');
       (finish || $('#setup-title') || workspace).focus({ preventScroll: true });
+    } else if (previousAuth && next.screen === 'privacy') {
+      focusProviders(previousAuth.provider);
     } else if (leavingSetup) {
       (workspace.querySelector('[data-action="new"]') || workspace).focus();
     }
@@ -189,7 +190,7 @@ function render(next) {
   $('#toolbar-title').textContent = active ? p.name : next.screen === 'archive' ? 'Local transcript' : 'Just Chat';
   $('#new-chat').hidden = next.screen === 'home';
   const toolbar = $('.shell-actions');
-  toolbar.querySelector('[data-action="privacy"]').hidden = ['privacy', 'providers'].includes(next.screen);
+  toolbar.querySelector('[data-action="privacy"]').hidden = next.screen === 'privacy';
   toolbar.querySelector('[data-action="return"]').hidden = !next.current || Boolean(active);
   toolbar.querySelector('[data-action="resume"]').hidden = !archived || !next.setup.confirmed.includes(selectedRecord?.provider);
   toolbar.querySelector('[data-action="providers"]').hidden = !archived || next.setup.confirmed.includes(selectedRecord?.provider);
@@ -257,10 +258,12 @@ document.addEventListener('click', async event => {
       window.justChat.focusProvider();
     } else if (['setup-connect', 'provider-sign-out'].includes(action)) {
       render(await invoke(action, { provider: target.dataset.provider }));
+      if (action === 'provider-sign-out') focusProviders(target.dataset.provider);
     } else if (['home', 'privacy', 'providers'].includes(action)) {
       selectedRecord = null;
-      render(await invoke('screen', { screen: action }));
-      workspace.focus();
+      render(await invoke('screen', { screen: action === 'providers' ? 'privacy' : action }));
+      if (action === 'providers') focusProviders();
+      else workspace.focus();
     } else if (action === 'new') {
       selectedRecord = null;
       render(await invoke('new', { provider: target.dataset.provider }));

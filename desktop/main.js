@@ -394,7 +394,7 @@ async function updateSetup(next) {
   setup = next;
 }
 async function handleSetup(action, payload) {
-  if (screen !== 'setup' && screen !== 'providers') throw new Error('Open Providers first.');
+  if (screen !== 'setup' && screen !== 'privacy') throw new Error('Open Providers in Settings first.');
   switch (action) {
     case 'setup-start':
     case 'setup-welcome':
@@ -462,14 +462,14 @@ async function dispatch(action, payload = {}) {
       return openProvider(record.provider, record.id);
     }
     case 'screen':
-      if (!['home', 'provider', 'archive', 'privacy', 'providers'].includes(payload.screen)) throw new Error('Invalid screen.');
+      if (!['home', 'provider', 'archive', 'privacy'].includes(payload.screen)) throw new Error('Invalid screen.');
       if (screen !== payload.screen) {
         closeAuth();
         if (current) current.bounds = null;
       }
       screen = payload.screen; setVisible(); publish(); return publicState();
     case 'provider-sign-out': {
-      if (screen !== 'providers' || auth) throw new Error('Open provider settings first.');
+      if (screen !== 'privacy' || auth) throw new Error('Open provider settings first.');
       const provider = providerFor(payload.provider);
       if (current?.record.provider === provider.id) await closeView();
       const ses = getSession(provider);

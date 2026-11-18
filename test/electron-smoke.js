@@ -159,9 +159,9 @@ export async function runSmoke({ win, archive, dispatch, state, current, authVie
   }
 
   await dispatch('screen', { screen: 'privacy' });
-  await setupClick('providers');
-  await until(() => state().screen === 'providers', 'dedicated provider settings');
-  assert.equal(await shell('document.querySelector(".provider-settings .setup-back").dataset.action'), 'privacy');
+  await until(() => shell('Boolean(document.querySelector(".privacy-page #settings-providers"))'), 'providers section within Settings');
+  assert.equal(await shell('document.querySelectorAll("#settings-providers .setup-row").length'), 3);
+  assert.ok(await shell('document.querySelector(".privacy-page .appearance-card") && document.querySelector(".privacy-page .privacy-details")'));
   await capture('providers.png');
   for (const provider of ['claude', 'chatgpt', 'mistral']) {
     if (!connected(provider)) await confirmProvider(provider);
@@ -169,7 +169,14 @@ export async function runSmoke({ win, archive, dispatch, state, current, authVie
   await click('[data-action="provider-sign-out"][data-provider="chatgpt"]');
   await until(() => !connected('chatgpt'), 'signed out in provider settings');
   assert.equal(state().records.length, before);
+  await until(() => shell('document.activeElement.matches(\'[data-action="setup-connect"][data-provider="chatgpt"]\')'), 'sign-out returns focus to the provider row');
+  await click('#settings-providers [data-action="setup-connect"][data-provider="chatgpt"]');
+  await setupClick('setup-close');
+  await until(() => shell('document.activeElement.matches(\'#settings-providers [data-action="setup-connect"][data-provider="chatgpt"]\')'), 'back returns to the provider section');
+  assert.equal(state().screen, 'privacy');
   await confirmProvider('chatgpt');
+  await until(() => shell('document.activeElement.matches(\'#settings-providers [data-action="provider-sign-out"][data-provider="chatgpt"]\')'), 'successful sign-in returns to the provider section');
+  assert.equal(state().screen, 'privacy');
   assert.equal(state().setup.step, 'complete');
   assert.equal(state().records.length, before);
   await dispatch('screen', { screen: 'home' });

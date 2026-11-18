@@ -150,7 +150,5 @@
 .provider-retention p {
   margin-block: 0.25rem;
 }
-.provider-settings .setup-back {
-  padding-inline-start: 0;
-  margin-bottom: .25rem;
-}
+#settings-providers .setup-list { margin-block: 0; }
+#settings-providers-title { scroll-margin-block: 1rem; }
