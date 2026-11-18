@@ -20,7 +20,7 @@ export const PROVIDERS = Object.freeze({
   mistral: {
     id: 'mistral', name: 'Mistral Vibe', mark: '▥', color: '#ce842e',
     signInURL: 'https://chat.mistral.ai/login',
-    url: 'https://chat.mistral.ai/', hosts: ['chat.mistral.ai'],
+    url: 'https://chat.mistral.ai/work/temporary-chat', hosts: ['chat.mistral.ai'],
     privateName: 'Temporary',
     instruction: 'Sign in and start a Temporary Chat in Vibe. Wait for the Temporary Chat indicator.',
     retention: 'Mistral says Temporary Chat is excluded from history and model training. Legally required retention may still apply.',

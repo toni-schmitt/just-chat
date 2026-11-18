@@ -5,9 +5,9 @@ import { createAdapter } from '../desktop/dom-adapter.js';
 import { PROVIDERS, isProviderURL, isAuthURL } from '../desktop/providers.js';
 import { requestDecision } from '../desktop/network-policy.js';
 
-function adapter(provider, html) {
+function adapter(provider, html, pathname = '/') {
   const { document, window } = parseHTML(`<html><body>${html}</body></html>`);
-  return createAdapter(provider, document, window);
+  return createAdapter(provider, document, { ...window, location: { pathname } });
 }
 
 test('a private launch URL or an inactive toggle does not unlock sending', () => {
@@ -19,7 +19,17 @@ test('a private launch URL or an inactive toggle does not unlock sending', () =>
 test('recognizes active native controls and private labels for each provider', () => {
   assert.equal(adapter('claude', '<header><span>Incognito chat</span></header>').privateState().verified, true);
   assert.equal(adapter('chatgpt', '<header><button aria-pressed="true">Temporary</button></header>').privateState().verified, true);
-  assert.equal(adapter('mistral', '<header><span>Temporary Chat</span></header>').privateState().verified, true);
+  assert.equal(adapter('mistral', '<div><a href="/work" aria-label="Exit temporary chat"></a></div>', '/work/temporary-chat').privateState().verified, true);
+});
+
+test('Mistral requires both the native route and the visible exit control', () => {
+  const path = '/work/temporary-chat';
+  const exit = '<a href="/work" aria-label="Exit temporary chat"></a>';
+  assert.equal(adapter('mistral', exit, '/work').privateState().verified, false);
+  assert.equal(adapter('mistral', '<a href="/work/temporary-chat" aria-label="Temporary Chat"></a>', path).privateState().verified, false);
+  assert.equal(adapter('mistral', `<div hidden>${exit}</div>`, path).privateState().verified, false);
+  assert.equal(adapter('mistral', `<div data-message-role="assistant">${exit}</div>`, path).privateState().verified, false);
+  assert.equal(adapter('mistral', '<a href="/chat" aria-label="Exit incognito chat"></a>', '/incognito').privateState().verified, true);
 });
 
 test('messages, dialogs, hidden labels, and menu items cannot spoof native private mode', () => {

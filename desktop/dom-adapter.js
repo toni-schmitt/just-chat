@@ -5,6 +5,7 @@ export function createAdapter(provider, doc, win) {
   const text = node => (node.innerText ?? node.textContent ?? '').trim();
   const visible = node => {
     if (node.closest('[hidden], [aria-hidden="true"]')) return false;
+    if (node.checkVisibility) return node.checkVisibility({ visibilityProperty: true });
     const style = win.getComputedStyle?.(node);
     return !style || (style.display !== 'none' && style.visibility !== 'hidden');
   };
@@ -17,6 +18,17 @@ export function createAdapter(provider, doc, win) {
       : 'textarea[placeholder], [contenteditable="true"][role="textbox"], .ProseMirror[contenteditable="true"]')[0];
 
   function privateState() {
+    if (provider === 'mistral') {
+      // Vibe renders a native exit link only while its Temporary Chat is active.
+      const route = win.location?.pathname.replace(/\/$/, '');
+      const onTemporaryRoute = route === '/work/temporary-chat' || route === '/incognito';
+      const exit = onTemporaryRoute && all('a[href][aria-label]').find(link =>
+        chrome(link) && !link.closest('[role="menu"], [role="menuitem"]')
+        && /^exit (?:temporary chat|incognito(?: chat)?)$/i.test(link.getAttribute('aria-label')));
+      return exit
+        ? { verified: true, evidence: exit.getAttribute('aria-label') }
+        : { verified: false, evidence: 'Waiting for Mistral’s Temporary Chat controls' };
+    }
     const privateWord = provider === 'claude' ? 'incognito' : 'temporary';
     const exactLabel = provider === 'claude' ? /^incognito chat$/i : /^temporary chat$/i;
     const controls = all('button, [role="switch"], [role="checkbox"]').filter(chrome);

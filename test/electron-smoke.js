@@ -16,8 +16,11 @@ export function fixture(provider, signingIn = false) {
     paint();
     </script></body></html>`;
   const privateLabel = provider === 'claude' ? 'Incognito chat' : 'Temporary Chat';
+  const indicator = provider === 'mistral'
+    ? '<a id="private-label" href="/work" aria-label="Exit temporary chat">Exit</a>'
+    : `<span id="private-label">${privateLabel}</span>`;
   const content = provider === 'chatgpt' ? '<textarea id="prompt-textarea"></textarea>' : '<div contenteditable="true" role="textbox"></div>';
-  return `<!doctype html><html><head><title>Provider fixture — not a live account</title></head><body><header><span id="private-label">${privateLabel}</span></header><main><div id="messages"></div>${content}<button aria-label="Send message">Send</button></main></body></html>`;
+  return `<!doctype html><html><head><title>Provider fixture — not a live account</title></head><body><header>${indicator}</header><main><div id="messages"></div>${content}<button aria-label="Send message">Send</button></main></body></html>`;
 }
 
 async function until(check, label, timeout = 10000) {
