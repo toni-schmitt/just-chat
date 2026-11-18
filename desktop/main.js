@@ -319,8 +319,8 @@ ipcMain.on('provider:filled', (event, value) => {
   if (!isCurrentSender(event)) return;
   if (value?.ok) {
     current.contextReady = true;
-    notify('Saved context is in the provider’s composer. Add your next message and send it when ready.');
-  } else fail(new Error(value?.error || 'Could not prepare saved context.'));
+    notify('Your saved messages are in the draft. Add your message below them, then send.');
+  } else fail(new Error(value?.error || 'Just Chat couldn’t add your saved messages to the draft.'));
   publish();
 });
 ipcMain.on('provider:snapshot', (event, value) => {
@@ -330,7 +330,7 @@ ipcMain.on('provider:snapshot', (event, value) => {
     const messages = validateMessages(value);
     if (!messages.length) return;
     if (target.baseline.length && !target.contextReady) {
-      notify('This session has not received the archived context yet. Use Prepare saved context before continuing.');
+      notify('Choose Add saved messages to draft before sending your next message.');
       return;
     }
     target.sessionMessages = mergeSessionMessages(target.sessionMessages, mergeSnapshot([], messages, target.prefix));
@@ -394,7 +394,7 @@ async function updateSetup(next) {
   setup = next;
 }
 async function handleSetup(action, payload) {
-  if (screen !== 'setup' && screen !== 'privacy') throw new Error('Open Providers in Settings first.');
+  if (screen !== 'setup' && screen !== 'privacy') throw new Error('Open Accounts in Settings first.');
   switch (action) {
     case 'setup-start':
     case 'setup-welcome':
@@ -424,7 +424,7 @@ async function handleSetup(action, payload) {
       const url = contents.getURL();
       if (!isProviderURL(provider, url)) throw new Error(`Finish signing in and return to ${provider.name} first.`);
       const confirmed = await contents.executeJavaScript(`(${hasAccountControl.toString()})()`).catch(() => false);
-      if (!confirmed || url !== contents.getURL()) throw new Error(`Finish signing in to ${provider.name}, then open your profile menu so Just Chat can see your account or sign-out control. Try confirming again.`);
+      if (!confirmed || url !== contents.getURL()) throw new Error(`Finish signing in to ${provider.name}. Open your profile menu, then click “I’ve signed in” again.`);
       await contents.session.flushStorageData();
       await contents.session.cookies.flushStore();
       await updateSetup({ ...setup, confirmed: [...new Set([...setup.confirmed, provider.id])] });
@@ -505,8 +505,8 @@ async function dispatch(action, payload = {}) {
       if (current) { await flushCurrent(); current.verified = false; current.loading = true; current.view.webContents.reload(); publish(); }
       return publicState();
     case 'prepare':
-      if (!current?.verified || !current.prefix) throw new Error('Enable native private mode before preparing saved context.');
-      if (current.contextReady) throw new Error('Saved context is already prepared.');
+      if (!current?.verified || !current.prefix) throw new Error('Turn on private mode before adding your saved messages to the draft.');
+      if (current.contextReady) throw new Error('Your saved messages are already in the draft.');
       current.view.webContents.send('provider:fill', current.prefix);
       return publicState();
     case 'rename': {
@@ -521,7 +521,7 @@ async function dispatch(action, payload = {}) {
     case 'delete': {
       const record = await archive.get(payload.id);
       const answer = await dialog.showMessageBox(win, { type: 'question', buttons: ['Keep conversation', 'Delete local copy'], defaultId: 0, cancelId: 0,
-        message: 'Delete this local conversation?', detail: `“${record.title}” will be removed from this computer. This does not change any provider retention.` });
+        message: 'Delete this saved chat?', detail: `This deletes “${record.title}” from this computer. ${providerFor(record.provider).name} may still have a copy.` });
       if (answer.response !== 1) return publicState();
       if (current?.record.id === record.id) { await closeView(); screen = 'home'; }
       await archive.remove(record.id); await refresh(); setVisible(); return publicState();

@@ -9,7 +9,7 @@ export function renderOnboarding({ step, providers, confirmed, auth }, { escape,
     const p = providers.find(p => p.id === auth.provider);
     return `<section class="setup-auth" data-step="auth" data-provider="${escape(p.id)}" aria-labelledby="setup-title">
       <header class="setup-auth-header">
-        ${back('setup-close', 'Back to providers')}
+        ${back('setup-close', 'Back to accounts')}
         <div class="setup-auth-controls">
           ${p.id === 'claude' ? button('setup-paste-link', 'Paste email link', 'class="setup-secondary" aria-haspopup="dialog"') : ''}
           ${button('setup-confirm', 'I’ve signed in' + icon('check'), 'class="setup-primary"')}
@@ -30,20 +30,19 @@ export function renderOnboarding({ step, providers, confirmed, auth }, { escape,
   let content;
   if (step === 'welcome') {
     content = `${mark}${heading('Welcome to Just Chat')}
-      <p class="setup-intro">Connect your AI accounts here, then choose who to chat with.</p>
       <div class="setup-explainer">
         <section>${icon('shield')}<h2>Chat in private mode</h2>
           <p>Chat on the provider’s official site. Just Chat checks for its Incognito or Temporary indicator before enabling Send. Each provider sets its own retention policy.</p>
         </section>
-        <section>${icon('folder')}<h2>Keep a local transcript</h2>
-          <p>Revisit conversations in History. Transcripts are saved as unencrypted text on this computer, so anyone with access to those files can read them.</p>
+        <section>${icon('folder')}<h2>Save chats on this computer</h2>
+          <p>Find saved chats in History. The files are unencrypted, so anyone with access to them can read them.</p>
         </section>
       </div>
-      ${button('setup-start', 'Connect providers' + icon('arrow'), 'class="setup-primary"')}`;
+      ${button('setup-start', 'Set up accounts' + icon('arrow'), 'class="setup-primary"')}`;
   } else {
     content = `${back('setup-welcome', 'Welcome')}
-      ${heading('Connect your providers')}
-      <p class="setup-intro">Sign in to the providers you want to use. You can continue once one is connected.</p>
+      ${heading('Sign in to your accounts')}
+      <p class="setup-intro">Sign in to at least one account to continue.</p>
       ${renderProviderList(providers, confirmed, { escape, icon })}
       ${button('setup-finish', 'Continue to chats' + icon('arrow'), 'class="setup-primary"' + (confirmed.length ? '' : ' disabled'))}`;
   }
@@ -53,7 +52,7 @@ export function renderOnboarding({ step, providers, confirmed, auth }, { escape,
 }
 
 export function renderProviderList(providers, confirmed, { escape, icon }, settings = false) {
-  return `<ul class="setup-list" aria-label="Provider connections">
+  return `<ul class="setup-list" aria-label="Accounts">
     ${providers.map(p => {
       const connected = confirmed.includes(p.id);
       const action = connected ? 'provider-sign-out' : 'setup-connect';
@@ -61,7 +60,7 @@ export function renderProviderList(providers, confirmed, { escape, icon }, setti
       return `<li class="setup-row" data-provider="${escape(p.id)}">
         <img class="provider-icon" src="../assets/providers/${escape(p.id)}.png" alt="" width="38" height="38">
         <span class="setup-provider-info"><strong>${escape(p.name)}</strong><span>${escape(p.privateName)} chat</span></span>
-        ${connected ? `<span class="setup-connected">${icon('check')}Connected</span>` : ''}
+        ${connected ? `<span class="setup-connected">${icon('check')}Signed in</span>` : ''}
         ${!connected || settings ? `<button type="button" data-action="${action}" data-provider="${escape(p.id)}"
           class="setup-secondary" aria-label="${label} ${connected ? 'of' : 'to'} ${escape(p.name)}">${label}</button>` : ''}
       </li>`;

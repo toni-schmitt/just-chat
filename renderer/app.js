@@ -75,29 +75,29 @@ function privacy() {
     <h2>Settings</h2>
     <div class="privacy-card appearance-card"><fieldset aria-describedby="appearance-help">
       <legend>Appearance</legend>
-      <div class="appearance-options">${['System', 'Light', 'Dark'].map(label => `<label><input type="radio" name="appearance" value="${label.toLowerCase()}" ${state.appearance === label.toLowerCase() ? 'checked' : ''}><span>${label}</span></label>`).join('')}</div>
-      <p id="appearance-help">System follows your device appearance. Provider websites and sign-in pages may use their own theme.</p>
+      <div class="appearance-options">${Object.entries({ system: 'Use system setting', light: 'Light', dark: 'Dark' }).map(([mode, label]) => `<label><input type="radio" name="appearance" value="${mode}" ${state.appearance === mode ? 'checked' : ''}><span>${label}</span></label>`).join('')}</div>
+      <p id="appearance-help">Chat and sign-in pages may use their own theme.</p>
     </fieldset></div>
     <section id="settings-providers" aria-labelledby="settings-providers-title">
-      <h3 class="settings-group-title" id="settings-providers-title" tabindex="-1">Providers</h3>
+      <h3 class="settings-group-title" id="settings-providers-title" tabindex="-1">Accounts</h3>
       ${renderProviderList(state.providers, state.setup.confirmed, { escape, icon }, true)}
+      <p class="accounts-help">Just Chat stores each account’s sign-in separately on this computer.</p>
     </section>
     <h3 class="settings-group-title">Privacy and storage</h3>
     <div class="privacy-details">
-      <details><summary>Private mode and provider retention</summary>
-        <p>Sign in directly on the official provider website. Just Chat blocks recognized sends until it detects the provider’s Incognito or Temporary indicator. Website changes can break detection. Check the indicator in your signed-in session.</p>
-        <p>Each provider sets its own retention policy. Just Chat runs locally without analytics, cloud sync or an API relay.</p>
+      <details><summary>Private chats and what each service keeps</summary>
+        <p>Look for Incognito or Temporary on the chat page before you send. Just Chat checks for that label, but its check can miss changes to the site.</p>
+        <p>Your messages go directly to the service you choose. Just Chat saves your history on this computer and uses no analytics or cloud sync.</p>
         ${state.providers.map(p => `<div class="provider-retention"><strong>${escape(p.name)}</strong><p>${escape(p.retention)}</p><button class="text-button" data-action="policy" data-provider="${escape(p.id)}">Read ${escape(p.name)} policy ↗</button></div>`).join('')}
-        <p>OpenRouter, API and CLI logins use different privacy policies and cannot start these consumer apps’ native private modes.</p>
       </details>
-      <details><summary>Local transcripts and archive folder</summary>
-        <p>Just Chat saves unencrypted JSON transcripts on this computer with owner-only file permissions. Your operating system or backups may copy them. Each provider keeps its sign-in in a separate local browser profile.</p>
+      <details><summary>Saved chats</summary>
+        <p>Just Chat saves chats as unencrypted files on this computer. Anyone with access to the files can read them. Your backups may include copies.</p>
         <p><code>${escape(state.archivePath)}</code></p>
-        <button class="text-button" data-action="folder">Open conversation folder ↗</button>
+        <button class="text-button" data-action="folder">Open saved chats folder</button>
       </details>
-      <details><summary>Resuming a saved conversation</summary>
-        <p>Resume starts a fresh private chat. Choose Prepare saved context to place the transcript in the composer. Sending your next message sends that text to the provider again.</p>
-        <p>Long conversations may exceed the provider’s input limit. The archive restores text only. Attachments, generated files and tool state stay outside the transcript.</p>
+      <details><summary>Continue a saved chat</summary>
+        <p>Open a new private chat, then choose <strong>Add saved messages to draft</strong>. When you send the draft, the service receives those messages again.</p>
+        <p>Only message text carries over. Attachments, generated files and work done by tools stay behind. A long chat may be too large to send in one message.</p>
       </details>
     </div>
   </section>`;
@@ -113,7 +113,7 @@ function archivePage() {
     <h2>${escape(title)}</h2>
     <p>Saved locally · ${saved} · ${messages.length} ${messages.length === 1 ? 'message' : 'messages'}</p>
     </header>
-    <p class="transcript-note">${icon('lock')}<span>Resume opens a fresh ${p.privateName} chat. Saved text goes to ${escape(p.name)} when you prepare the context and send your next message.</span></p>
+    <p class="transcript-note">${icon('lock')}<span>This opens a new ${escape(p.privateName)} chat. ${escape(p.name)} receives your saved messages when you send the draft.</span></p>
     ${messages.map(message => `<article class="transcript-turn"><h3>${message.role === 'user' ? 'You' : escape(p.name)}</h3><div class="transcript-text">${escape(message.content)}</div></article>`).join('')}
   </section>`;
 }
@@ -203,7 +203,8 @@ function render(next) {
   $('#session-options').hidden = !active;
   $('#transcript-options').hidden = !archived;
   if (active) {
-    const label = active.verified ? `${p.privateName} detected` : 'Sending locked';
+    const waitingFor = p.privateName === 'Temporary' ? 'Temporary Chat' : p.privateName;
+    const label = active.verified ? `${p.privateName} detected` : `Waiting for ${waitingFor}`;
     if ($('#status-label').textContent !== label) {
       $('#status-label').textContent = label;
       $('#status-icon').innerHTML = icon(active.verified ? 'shield' : 'lock');

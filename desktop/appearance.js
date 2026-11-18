@@ -14,7 +14,7 @@ export async function readAppearance(directory) {
 }
 
 export async function saveAppearance(directory, mode) {
-  if (!modes.includes(mode)) throw new Error('Choose System, Light, or Dark.');
+  if (!modes.includes(mode)) throw new Error('Choose “Use system setting”, “Light” or “Dark”.');
   const file = path.join(directory, 'appearance.json');
   const temp = file + '.' + process.pid + '.tmp';
   await writeFile(temp, JSON.stringify(mode) + '\n', { mode: 0o600 });
