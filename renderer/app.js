@@ -1,7 +1,6 @@
 import { renderHome } from './home.js';
-import { createOnboarding } from './onboarding.js';
+import { renderOnboarding, updateAuthStatus } from './onboarding.js';
 
-const onboarding = createOnboarding();
 const icons = {
   history: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>',
   settings: '<path d="M4 7h8m4 0h4M4 17h3m4 0h9"/><circle cx="14" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
@@ -35,6 +34,8 @@ let shownNotice = '';
 let toastTimer;
 let renameId;
 let busy = false;
+let reviewingWelcome = false;
+let draftProviders = null;
 const signInForm = $('#claude-sign-in');
 function closeSignIn() {
   signInForm.hidden = true;
@@ -114,7 +115,7 @@ function privacy() {
         <p>Long conversations may exceed the provider’s input limit. The archive restores text only. Attachments, generated files and tool state stay outside the transcript.</p>
       </details>
     </div>
-    <button class="button guide-replay" data-action="replay-onboarding">Replay welcome guide</button>
+    <button class="button guide-replay" data-action="setup-manage">Manage providers</button>
   </section>`;
 }
 
@@ -135,16 +136,22 @@ function archivePage() {
 
 const workspace = $('#workspace');
 let lastBounds = '';
+let authRegion = null;
 function measureProvider() {
-  if (state?.screen !== 'provider' || !state.current) return;
-  const { x, y, width, height } = workspace.getBoundingClientRect();
+  const auth = state?.screen === 'setup' && state.auth;
+  const view = auth || (state?.screen === 'provider' && state.current);
+  const region = auth ? authRegion : workspace;
+  if (!view || !region) return;
+  const { x, y, width, height } = region.getBoundingClientRect();
   const bounds = { x, y, width, height };
-  const key = [state.current.id, x, y, width, height].join(',');
+  const key = [view.id, x, y, width, height].join(',');
   if (key === lastBounds) return;
   lastBounds = key;
-  window.justChat.setProviderBounds(state.current.id, bounds);
+  window.justChat.setProviderBounds(view.id, bounds);
 }
-new ResizeObserver(measureProvider).observe(workspace);
+const boundsObserver = new ResizeObserver(measureProvider);
+boundsObserver.observe(workspace);
+window.addEventListener('resize', measureProvider);
 
 function setOptions(open) {
   $('#chat-options').hidden = !open;
@@ -156,20 +163,58 @@ function setOptions(open) {
 function render(next) {
   const active = next.screen === 'provider' && next.current;
   const archived = next.screen === 'archive' && selectedRecord;
-  const key = [next.screen, active?.id || archived?.id || ''].join(':');
+  const setup = next.screen === 'setup' && next.setup;
+  const auth = setup && next.auth;
+  const previousAuth = state?.screen === 'setup' && state.auth;
+  if (auth && auth.loading !== previousAuth?.loading) lastBounds = '';
+  const leavingSetup = state?.screen === 'setup' && !setup;
+  if (setup?.step !== 'choose' || auth) {
+    reviewingWelcome = false;
+    draftProviders = null;
+  }
+  const step = reviewingWelcome ? 'welcome' : setup?.step;
+  const key = setup ? JSON.stringify(auth ? ['auth', auth.id] : ['setup', step, setup.selected, setup.confirmed])
+    : [next.screen, active?.id || archived?.id || ''].join(':');
   const changed = key !== lastScreenKey;
-  if (!signInForm.hidden && (changed || !active || active.verified)) closeSignIn();
+  if (!signInForm.hidden && (changed || (!auth && active?.verified))) closeSignIn();
   state = next;
   if (changed) {
+    document.body.classList.toggle('in-setup', Boolean(setup));
+    $('.shell-bar').hidden = Boolean(setup);
+    $('.setup-titlebar').hidden = !setup;
+    workspace.setAttribute('aria-labelledby', setup ? 'setup-title' : 'toolbar-title');
+    if (setup) {
+      $('#history').hidden = true;
+      $('#history-toggle').setAttribute('aria-expanded', 'false');
+    }
     if ($('#rename-dialog').open && !archived) $('#rename-dialog').close();
     lastScreenKey = key;
     lastBounds = '';
     setOptions(false);
     $('#shell-notice').hidden = true;
-    workspace.innerHTML = active ? '<p class="provider-loading">Opening the official provider…</p>'
-      : next.screen === 'archive' ? archivePage() : next.screen === 'privacy' ? privacy() : home();
+    if (authRegion) boundsObserver.unobserve(authRegion);
+    if (setup) {
+      workspace.innerHTML = renderOnboarding({
+        step, providers: next.providers, selected: draftProviders ?? setup.selected, confirmed: setup.confirmed, auth,
+      }, { escape, icon });
+    } else {
+      workspace.innerHTML = active ? '<p class="provider-loading">Opening the official provider…</p>'
+        : next.screen === 'archive' ? archivePage() : next.screen === 'privacy' ? privacy() : home();
+    }
     workspace.scrollTop = 0;
+    authRegion = auth ? $('#setup-auth-view') : null;
+    if (authRegion) boundsObserver.observe(authRegion);
+    if (setup) {
+      const checklistControl = previousAuth && !auth && (
+        workspace.querySelector(`[data-action="setup-connect"][data-provider="${CSS.escape(previousAuth.provider)}"]`) ||
+        workspace.querySelector('[data-action="setup-connect"], [data-action="setup-finish"]:enabled')
+      );
+      (checklistControl || $('#setup-title')).focus({ preventScroll: true });
+    } else if (leavingSetup) {
+      (workspace.querySelector('[data-action="new"]') || workspace).focus();
+    }
   }
+  if (auth) updateAuthStatus(workspace, auth);
   sidebar();
   const p = active && provider(active.provider);
   $('#toolbar-title').textContent = active ? p.name : next.screen === 'archive' ? 'Local transcript' : 'Just Chat';
@@ -204,7 +249,6 @@ function render(next) {
   if (!message) shownNotice = '';
   if (message && message !== shownNotice) { shownNotice = message; toast(message, Boolean(next.error)); }
   measureProvider();
-  onboarding.sync(state);
 }
 
 document.addEventListener('click', async event => {
@@ -233,10 +277,17 @@ document.addEventListener('click', async event => {
     } else if (action === 'return') {
       render(await invoke('screen', { screen: 'provider' }));
       window.justChat.focusProvider();
-    } else if (action === 'replay-onboarding') {
-      selectedRecord = null;
-      render(await invoke('screen', { screen: 'home' }));
-      if (state.screen === 'home') onboarding.show();
+    } else if (action === 'setup-welcome') {
+      reviewingWelcome = true;
+      render(state);
+    } else if (action === 'setup-choose') {
+      const returningToDraft = reviewingWelcome;
+      reviewingWelcome = false;
+      render(returningToDraft ? state : await invoke(action));
+    } else if (action === 'setup-select') {
+      render(await invoke(action, { providers: checkedProviders() }));
+    } else if (action === 'setup-connect') {
+      render(await invoke(action, { provider: target.dataset.provider }));
     } else if (action === 'home' || action === 'privacy') {
       selectedRecord = null;
       render(await invoke('screen', { screen: action }));
@@ -248,7 +299,7 @@ document.addEventListener('click', async event => {
     } else if (action === 'resume') {
       render(await invoke('resume', { id: selectedRecord.id }));
       window.justChat.focusProvider();
-    } else if (action === 'paste-link') {
+    } else if (action === 'paste-link' || action === 'setup-paste-link') {
       setOptions(false);
       signInForm.hidden = false;
       $('#claude-link').focus();
@@ -269,7 +320,16 @@ document.addEventListener('click', async event => {
   } catch {} finally { busy = false; }
 });
 
+function checkedProviders() {
+  return Array.from(workspace.querySelectorAll('input[name="setup-provider"]:checked'), input => input.value);
+}
+
 document.addEventListener('change', async event => {
+  if (event.target.matches('input[name="setup-provider"]')) {
+    draftProviders = checkedProviders();
+    workspace.querySelector('[data-action="setup-select"]').disabled = !draftProviders.length;
+    return;
+  }
   if (!event.target.matches('input[name="appearance"]')) return;
   try {
     await invoke('appearance', { mode: event.target.value });
@@ -287,8 +347,13 @@ signInForm.addEventListener('submit', async event => {
   submit.disabled = true;
   $('#claude-link-error').textContent = '';
   try {
-    await window.justChat.invoke('claude-sign-in', { id: state.current.id, url: $('#claude-link').value });
+    const setup = state.screen === 'setup';
+    const next = await window.justChat.invoke(setup ? 'setup-link' : 'claude-sign-in', {
+      id: setup ? state.auth.id : state.current.id, url: $('#claude-link').value,
+    });
+    if (setup && next?.screen) render(next);
     closeSignIn();
+    if (setup) workspace.querySelector('[data-action="setup-paste-link"]')?.focus();
   } catch (error) {
     $('#claude-link-error').textContent = error.message.replace(/^Error invoking remote method '[^']+': Error: /, '');
     $('#claude-link').select();
@@ -300,10 +365,15 @@ signInForm.addEventListener('submit', async event => {
 function cancelSignIn() {
   if (busy) return;
   closeSignIn();
-  $('[data-action="paste-link"]')?.focus();
+  $(state.screen === 'setup' ? '[data-action="setup-paste-link"]' : '[data-action="paste-link"]')?.focus();
 }
 $('#cancel-sign-in').addEventListener('click', cancelSignIn);
-signInForm.addEventListener('keydown', event => { if (event.key === 'Escape') cancelSignIn(); });
+signInForm.addEventListener('keydown', event => {
+  if (event.key === 'Escape') { event.preventDefault(); cancelSignIn(); }
+});
+workspace.addEventListener('focusin', event => {
+  if (event.target === authRegion) window.justChat.focusProvider();
+});
 $('#rename-form').addEventListener('submit', async event => {
   event.preventDefault();
   try {
@@ -321,10 +391,14 @@ $('#rename-cancel').addEventListener('click', () => $('#rename-dialog').close())
 $('#search').addEventListener('input', event => { search = event.target.value; sidebar(); });
 $('#dismiss-notice').addEventListener('click', () => {
   $('#shell-notice').hidden = true;
-  $('#history-toggle').focus();
+  (state.screen === 'setup' ? $('#setup-title') : $('#history-toggle')).focus();
 });
 function shortcut(command) {
   if ($('dialog:modal')) return;
+  if (state?.screen === 'setup') {
+    if (command === 'toolbar') (workspace.querySelector('[data-action="setup-close"]') || $('#setup-title')).focus();
+    return;
+  }
   if (command === 'search') setHistory(true);
   if (command === 'toolbar') $('#history-toggle').focus();
   if (command === 'new') {
@@ -333,10 +407,13 @@ function shortcut(command) {
   }
 }
 document.addEventListener('keydown', event => {
-  if ($('dialog:modal')) return;
-  if (event.key === 'F6' && state?.screen === 'provider') {
+  if (event.defaultPrevented || $('dialog:modal')) return;
+  if (event.key === 'F6' && (state?.screen === 'provider' || (state?.screen === 'setup' && state.auth))) {
     event.preventDefault();
     window.justChat.focusProvider();
+  } else if (event.key === 'Escape' && state?.screen === 'setup') {
+    const back = workspace.querySelector('.setup-back');
+    if (back) { event.preventDefault(); back.click(); }
   } else if (event.key === 'Escape' && $('#history').contains(event.target)) {
     setHistory(false);
   } else if (event.key === 'Escape' && !$('#chat-options').hidden) {
