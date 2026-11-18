@@ -84,7 +84,8 @@ function setHistory(open) {
 }
 
 function home() {
-  return renderHome(state.providers);
+  const selected = state.setup?.selected;
+  return renderHome(selected ? state.providers.filter(provider => selected.includes(provider.id)) : state.providers);
 }
 
 function privacy() {

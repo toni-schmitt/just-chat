@@ -12,29 +12,27 @@ body {
   display: flex;
   align-items: center;
   flex: none;
-  gap: 4px;
-  min-height: 52px;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--border, #dddfd8);
-  background: var(--surface, #ffffff);
+  gap: 8px;
+  min-height: 56px;
+  padding: 10px 24px;
+  background: var(--still-surface);
   -webkit-app-region: drag;
 }
 
 html[data-platform="darwin"] .shell-bar { padding-left: 85px; }
 
+.shell-mark { flex: none; }
 #toolbar-title {
   flex: 1;
   min-width: 0;
-  margin: 0 10px;
-  padding-left: 14px;
-  border-left: 1px solid var(--border, #dddfd8);
+  margin: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 22px;
-  letter-spacing: -.02em;
+  letter-spacing: -.035em;
 }
 
 .shell-actions, .panel-controls, .shell-tool, .history-search, #shell-notice {
@@ -62,6 +60,8 @@ html[data-platform="darwin"] .shell-bar { padding-left: 85px; }
 .shell-tool svg, .history-search svg { width: 16px; height: 16px; }
 .shell-tool:hover, .shell-tool[aria-expanded="true"] { background: var(--hover, #e9eae5); }
 .shell-settings, .history-folder, #archive-options { color: var(--muted, #60645f); }
+#history-toggle { color: var(--muted); font-size: 13px; }
+#search-shortcut { font: 11px ui-monospace, monospace; }
 .shell-primary, .shell-primary:hover {
   background: var(--accent, #555c85);
   color: var(--accent-text, #ffffff);
@@ -111,7 +111,6 @@ html[data-platform="darwin"] .shell-bar { padding-left: 85px; }
   font-size: 12px;
 }
 .history-search input::placeholder { color: var(--muted, #60645f); }
-.history-search kbd { border: 0; padding: 0; font: inherit; font-size: 10px; color: inherit; white-space: nowrap; }
 .history-heading {
   display: flex;
   align-items: baseline;
@@ -180,8 +179,10 @@ html[data-platform="darwin"] .shell-bar { padding-left: 85px; }
 .transcript-provider { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 550; }
 .transcript-provider span { color: var(--accent, #555c85); font-size: 19px; }
 .transcript-heading h2 {
-  font: 500 clamp(25px, 3vw, 38px)/1.18 Georgia, serif;
-  letter-spacing: -.035em;
+  font-size: clamp(28px, 3.5vw, 45px);
+  font-weight: 500;
+  line-height: 1.15;
+  letter-spacing: -.055em;
   overflow-wrap: anywhere;
   margin: 14px 0 10px;
 }
