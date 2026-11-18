@@ -10,6 +10,7 @@ import { installedStoragePaths, projectStoragePaths } from './storage.js';
 import { readAppearance, saveAppearance } from './appearance.js';
 
 const sourceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const appIcon = path.join(sourceRoot, 'assets', 'icon.png');
 const developmentRoot = app.isPackaged ? null
   : path.resolve(process.env.JUST_CHAT_PROJECT_DIR || path.join(sourceRoot, '.local'));
 const smoke = process.argv.includes('--smoke-test') && !app.isPackaged;
@@ -387,6 +388,7 @@ function windowBackground() {
 
 async function createWindow() {
   win = new BrowserWindow({ width: 1320, height: 900, minWidth: 980, minHeight: 660, title: 'Just Chat',
+    icon: appIcon,
     backgroundColor: windowBackground(),
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 15, y: 18 } } : {}),
     webPreferences: { preload: path.join(sourceRoot, 'desktop/preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true },
@@ -406,6 +408,7 @@ async function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  if (!app.isPackaged && process.platform === 'darwin') app.dock.setIcon(appIcon);
   nativeTheme.themeSource = await readAppearance(userData);
   nativeTheme.on('updated', () => {
     if (win && !win.isDestroyed()) win.setBackgroundColor(windowBackground());

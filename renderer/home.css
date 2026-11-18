@@ -12,6 +12,15 @@
   width: min(100%, 35rem);
 }
 
+.stillpoint-mark {
+  display: block;
+  width: 72px;
+  height: 58px;
+  margin-bottom: 12px;
+  background-color: light-dark(#475772, #b7c9e4);
+  mask: url("../assets/stillpoint.svg") center / contain no-repeat;
+}
+
 #launcher-title {
   margin: 0 0 clamp(1.5rem, 4vh, 2.5rem);
   font: normal clamp(2rem, 5cqi, 2.875rem)/1.12 Georgia, "Times New Roman", serif;

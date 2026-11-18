@@ -14,6 +14,7 @@ export function renderHome(providers) {
 
   return `<section class="launcher" aria-labelledby="launcher-title">
     <div class="launcher-content">
+      <span class="stillpoint-mark" aria-hidden="true"></span>
       <h2 id="launcher-title">Choose a provider</h2>
       ${choices ? `<ul class="launcher-list">${choices}</ul>` : '<p class="launcher-empty">No providers available.</p>'}
     </div>
