@@ -461,7 +461,7 @@ async function checkComposerControlsAndLimits(provider,guest,shell,until,capture
     : provider==='chatgpt'
       ? { modelTestId:'model-switcher-dropdown-button', models:['ChatGPT 5.2','GPT-5 mini'], effortKind:'menu', efforts:['Instant','Thinking','Pro'], effortStart:'Instant', effortPick:'Thinking' }
       : provider==='gemini'
-        ? { modelTestAttr:'data-test-id', modelTestId:'bard-mode-menu-button', models:['2.5 Flash','2.5 Pro'], upgradeLabel:'Upgrade to Google AI Pro', effortKind:'toggle', effortStart:'Deep Think', angularMenu:true }
+        ? { modelTestAttr:'data-test-id', modelTestId:'bard-mode-menu-button', models:['Auto','Everyday help'], upgradeLabel:'Upgrade to Google AI Pro', effortKind:'toggle', effortStart:'Deep Think', angularMenu:true }
         : { modelTestId:'model-selector', models:['Mistral Large','Mistral Small'], effortKind:'toggle', effortStart:'Think' };
   await guest.executeJavaScript(`(()=>{
     document.querySelector('#jc-controls-fixture')?.remove();

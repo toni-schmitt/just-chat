@@ -36,12 +36,12 @@ export function fixture(provider, signingIn = false) {
       paint();
       </script></body></html>`;
   }
-  const privateLabel = provider === 'claude' ? 'Incognito chat' : provider === 'gemini' ? 'Temporary chat' : 'Temporary Chat';
-  const indicator = provider === 'mistral'
-    ? '<a id="private-label" href="/work" aria-label="Exit temporary chat">Exit</a>'
+  const privateLabel = provider === 'claude' ? 'Incognito chat' : 'Temporary Chat';
+  const headerHTML = provider === 'mistral'
+    ? '<header><a id="private-label" href="/work" aria-label="Exit temporary chat">Exit</a></header>'
     : provider === 'gemini'
-      ? `<span id="private-label" data-test-id="temporary-chat-label">${privateLabel}</span>`
-      : `<span id="private-label">${privateLabel}</span>`;
+      ? `<bard-sidenav><button id="sidebar-temp" data-test-id="temp-chat-button" aria-pressed="true" aria-label="Temporary chat">Temporary chat</button></bard-sidenav><top-bar-actions><div class="top-bar-actions"><div class="center-section"><span id="private-label">${privateLabel}</span></div></div></top-bar-actions>`
+      : `<header><span id="private-label">${privateLabel}</span></header>`;
   const content = provider === 'chatgpt'
     ? '<textarea id="prompt-textarea"></textarea>'
     : provider === 'gemini'
@@ -50,17 +50,27 @@ export function fixture(provider, signingIn = false) {
   const sendButton = provider === 'gemini'
     ? '<button class="send-button" aria-label="Send message">Send</button>'
     : '<button aria-label="Send message">Send</button>';
-  return `<!doctype html><html><head><title>Provider fixture — not a live account</title></head><body><header>${indicator}</header><main><div id="messages"></div>${content}${sendButton}</main><script>
+  return `<!doctype html><html><head><title>Provider fixture — not a live account</title></head><body>${headerHTML}<main><div id="messages"></div>${content}${sendButton}</main><script>
     const isGemini = ${JSON.stringify(provider === 'gemini')};
+    if (isGemini) {
+      fetch('/_/BardChatUi/data/batchexecute?rpcids=aPya6c&source-path=%2Fapp', {
+        method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: 'f.req=' + encodeURIComponent(JSON.stringify([[['aPya6c', '[]', null, 'generic']]])),
+      }).catch(() => {});
+    }
     const box = document.querySelector('textarea,[contenteditable]');
     document.querySelector('[aria-label="Send message"]').onclick = () => {
       const root = document.querySelector('#messages');
       const userText = box.value ?? box.innerText;
       const user = document.createElement(isGemini ? 'user-query' : 'div');
       if (isGemini) {
-        const sr = document.createElement('span'); sr.className = 'cdk-visually-hidden'; sr.textContent = 'You said';
-        const body = document.createElement('div'); body.className = 'query-text'; body.textContent = userText;
-        user.append(sr, body);
+        // Mirror live Gemini recording transition: sidebar temp-chat-button becomes unpressed on send while top-bar-actions stays active.
+        document.querySelector('#sidebar-temp')?.setAttribute('aria-pressed', 'false');
+        const body = document.createElement('div'); body.className = 'query-text';
+        const sr = document.createElement('h5'); sr.className = 'cdk-visually-hidden'; sr.textContent = 'You said ' + userText;
+        const line = document.createElement('p'); line.className = 'query-text-line'; line.textContent = userText;
+        body.append(sr, line);
+        user.append(body);
       } else {
         user.dataset.messageAuthorRole = 'user';
         user.textContent = userText;

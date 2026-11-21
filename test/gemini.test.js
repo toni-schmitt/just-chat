@@ -9,7 +9,7 @@ import { hasAccountControl } from '../desktop/setup.js';
 
 function geminiPage(html, pathname = '/app') {
   const { document, window } = parseHTML(`<html><body>${html}</body></html>`);
-  const win = { ...window, location: { pathname, origin: 'https://gemini.google.com' } };
+  const win = { ...window, Event: window.Event, CustomEvent: window.CustomEvent, location: { pathname, origin: 'https://gemini.google.com' } };
   return { document, window: win, adapter: createAdapter('gemini', document, win) };
 }
 
@@ -96,10 +96,25 @@ test('Gemini Temporary Chat verifies active native controls and labels and resis
   }
 
   // Re-locks immediately when toggled off
-  const { document, adapter } = geminiPage('<nav><button data-test-id="temp-chat-button" aria-pressed="true">Temporary chat</button></nav>');
-  assert.equal(adapter.privateState().verified, true);
-  document.querySelector('button').setAttribute('aria-pressed', 'false');
-  assert.equal(adapter.privateState().verified, false);
+  {
+    const { document, adapter } = geminiPage('<nav><button data-test-id="temp-chat-button" aria-pressed="true">Temporary chat</button></nav>');
+    assert.equal(adapter.privateState().verified, true);
+    document.querySelector('button').setAttribute('aria-pressed', 'false');
+    assert.equal(adapter.privateState().verified, false);
+  }
+
+  // Recording transition: after sending in Temporary Chat, sidebar temp-chat-button becomes unpressed
+  // while top-bar-actions .center-section shows "Temporary Chat"; leaving removes the top-bar label and re-locks.
+  {
+    const { document, adapter } = geminiPage(`
+      <bard-sidenav><button id="temp" data-test-id="temp-chat-button" aria-pressed="true" aria-label="Temporary chat">Temporary chat</button></bard-sidenav>
+      <top-bar-actions><div class="top-bar-actions"><div class="center-section"><span id="title">Temporary Chat</span></div></div></top-bar-actions>`);
+    assert.equal(adapter.privateState().verified, true);
+    document.querySelector('#temp').setAttribute('aria-pressed', 'false');
+    assert.equal(adapter.privateState().verified, true);
+    document.querySelector('#title').remove();
+    assert.equal(adapter.privateState().verified, false);
+  }
 });
 
 test('Gemini enablePrivate clicks visible temporary chat button or expands collapsed nav menu once', () => {
@@ -158,6 +173,25 @@ test('Gemini enablePrivate clicks visible temporary chat button or expands colla
     assert.equal(adapter.enablePrivate(), false);
     assert.equal(menuClicks, 2);
   }
+
+  // 2026 side-nav-sparkle-button ("Open sidebar") opens collapsed sidebar, but does not click when "Close sidebar" is visible
+  {
+    const { document, adapter } = geminiPage(`
+      <button id="open" data-test-id="side-nav-sparkle-button" aria-label="Open sidebar"></button>
+      <button id="close" aria-label="Close sidebar" hidden></button>`);
+    let openClicks = 0;
+    document.querySelector('#open').onclick = () => { openClicks++; document.querySelector('#close').removeAttribute('hidden'); };
+    assert.equal(adapter.enablePrivate(), false);
+    assert.equal(openClicks, 1);
+    // Already open: replacing #open does not click while Close sidebar is visible
+    const open2 = document.createElement('button');
+    open2.setAttribute('data-test-id', 'side-nav-sparkle-button');
+    open2.setAttribute('aria-label', 'Open sidebar');
+    open2.onclick = () => openClicks++;
+    document.querySelector('#open').replaceWith(open2);
+    assert.equal(adapter.enablePrivate(), false);
+    assert.equal(openClicks, 1);
+  }
 });
 
 test('Gemini RPC network guard blocks unverified sends and non-temporary payloads while allowing read-only RPCs', () => {
@@ -170,10 +204,13 @@ test('Gemini RPC network guard blocks unverified sends and non-temporary payload
   const validStreamBody = formBody([null, JSON.stringify([['Hello Gemini'], ['en'], ['', '', '']])]);
   const readOnlyBatchBody = formBody([[['ESY5D', '[]', null, 'generic']]]);
 
-  // Read-only GET and boot/config batchexecute work before verification and during sign-in
+  // Read-only GET and boot/config batchexecute (including aPya6c) work before verification and during sign-in
   assert.equal(requestDecision(gemini, { url: 'https://gemini.google.com/app', method: 'GET' }, false).cancel, false);
   assert.equal(requestDecision(gemini, { url: batchConfigURL, method: 'POST', uploadData: readOnlyBatchBody }, false).cancel, false);
   assert.equal(requestDecision(gemini, { url: batchConfigURL, method: 'POST', uploadData: readOnlyBatchBody }, false, { signingIn: true }).cancel, false);
+  const bootApyaURL = 'https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=aPya6c&source-path=%2Fapp';
+  const bootApyaBody = formBody([[['aPya6c', '[]', null, 'generic']]]);
+  assert.equal(requestDecision(gemini, { url: bootApyaURL, method: 'POST', uploadData: bootApyaBody }, false).cancel, false);
 
   // Unverified StreamGenerate (standard and /u/N/) and chat batchexecute are blocked
   assert.equal(requestDecision(gemini, { url: streamURL, method: 'POST', uploadData: validStreamBody }, false).cancel, true);
@@ -232,8 +269,10 @@ test('Gemini adapter extracts clean messages, composer, send/save events, genera
     <main>
       <div class="conversation-container">
         <user-query>
-          <span class="cdk-visually-hidden">You said</span>
-          <div class="query-text">Show me Sailfish gestures</div>
+          <div class="query-text">
+            <h5 class="cdk-visually-hidden screen-reader-user-query-label"><span>You said</span> Show me Sailfish gestures</h5>
+            <p class="query-text-line"><span>Show me Sailfish gestures</span></p>
+          </div>
           <button aria-label="Edit prompt">Edit</button>
         </user-query>
         <model-response>
@@ -300,6 +339,13 @@ test('Gemini adapter extracts clean messages, composer, send/save events, genera
   document.querySelector('model-response').setAttribute('aria-busy', 'true');
   assert.equal(adapter.generating(), true);
   document.querySelector('model-response').removeAttribute('aria-busy');
+  assert.equal(adapter.generating(), false);
+
+  const pendingResp = document.createElement('pending-response');
+  pendingResp.innerHTML = '<thinking-dots-animation></thinking-dots-animation>';
+  document.querySelector('.conversation-container').append(pendingResp);
+  assert.equal(adapter.generating(), true);
+  pendingResp.remove();
   assert.equal(adapter.generating(), false);
 
   // Widget document allowlist for Gemini
@@ -407,6 +453,48 @@ test('Gemini composerControls reads and switches Angular Material mode picker an
     { kind: 'model', label: 'Gemini 2.5 Pro', controlType: 'menu', disabled: false },
     { kind: 'effort', label: 'Deep Think', controlType: 'toggle', disabled: false, active: true },
   ]);
+
+  // 2026 live gem-menu mode picker (Auto / Everyday help / Deeper analysis) opened via pointerup
+  {
+    const { document: d2, window: w2, adapter: a2 } = geminiPage(`
+      <top-bar-actions><div class="center-section"><span>Temporary Chat</span></div></top-bar-actions>
+      <input-area-v2>
+        <bard-mode-switcher>
+          <button id="m2" data-test-id="bard-mode-menu-button" aria-label="Open mode picker, currently Auto" aria-haspopup="true" aria-expanded="false" aria-controls="ng-menu-live-1">
+            <span>Auto</span><gem-icon><mat-icon aria-hidden="true">keyboard_arrow_down</mat-icon></gem-icon>
+          </button>
+        </bard-mode-switcher>
+      </input-area-v2>`);
+    w2.PointerEvent = w2.CustomEvent;
+    const m2 = d2.querySelector('#m2');
+    let cur = 'Auto';
+    let gm = null;
+    m2.addEventListener('pointerup', () => {
+      if (gm) { gm.remove(); gm = null; m2.setAttribute('aria-expanded', 'false'); return; }
+      m2.setAttribute('aria-expanded', 'true');
+      gm = d2.createElement('gem-menu');
+      gm.id = 'ng-menu-live-1';
+      gm.setAttribute('role', 'menu');
+      gm.innerHTML = `
+        <gem-menu-item role="menuitemradio" aria-checked="${cur === 'Auto'}"><gem-menu-item-content><div class="label-container"><span class="label">Auto</span><div class="sublabel">Adapts to your needs</div></div></gem-menu-item-content></gem-menu-item>
+        <gem-menu-item role="menuitemradio" aria-checked="${cur === 'Everyday help'}"><gem-menu-item-content><div class="label-container"><span class="label">Everyday help</span><div class="sublabel">4 Hydrogen</div></div></gem-menu-item-content></gem-menu-item>
+        <gem-menu-item role="menuitemradio" aria-checked="${cur === 'Deeper analysis'}"><gem-menu-item-content><div class="label-container"><span class="label">Deeper analysis</span><div class="sublabel">4 Neon</div></div></gem-menu-item-content></gem-menu-item>
+        <gem-menu-item role="menuitem"><span class="label">Upgrade to Google AI Pro</span></gem-menu-item>`;
+      gm.querySelectorAll('gem-menu-item[role="menuitemradio"]').forEach(opt => {
+        opt.onclick = () => {
+          cur = opt.querySelector('.label').textContent.trim();
+          m2.innerHTML = `<span>${cur}</span><gem-icon><mat-icon aria-hidden="true">keyboard_arrow_down</mat-icon></gem-icon>`;
+          gm?.remove(); gm = null; m2.setAttribute('aria-expanded', 'false');
+        };
+      });
+      d2.body.append(gm);
+    });
+    assert.deepEqual(a2.composerControls(), [{ kind: 'model', label: 'Auto', controlType: 'menu', disabled: false }]);
+    const liveOpts = await a2.readControlOptions('model');
+    assert.deepEqual(liveOpts.map(o => o.label), ['Auto', 'Everyday help', 'Deeper analysis']);
+    await a2.selectControl('model', 'Everyday help');
+    assert.deepEqual(a2.composerControls(), [{ kind: 'model', label: 'Everyday help', controlType: 'menu', disabled: false }]);
+  }
 });
 
 test('Gemini usageLimit detects quota and snackbar banners while ignoring Temporary chat notices and replies inside wrappers', () => {

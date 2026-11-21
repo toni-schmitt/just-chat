@@ -74,9 +74,15 @@ export function createAdapter(provider, doc, win) {
     }
     if (provider === 'gemini') {
       const geminiTempControlLabel = /^(?:(?:turn on|turn off|start|enable|disable|exit|leave|close|toggle|new)\s+(?:a\s+)?)?temporary(?:\s+chat|\s+mode)?$/i;
+      const isOffControl = el => el.getAttribute('aria-pressed') === 'false'
+        || el.getAttribute('aria-checked') === 'false'
+        || el.getAttribute('aria-selected') === 'false'
+        || el.getAttribute('data-state') === 'off'
+        || el.getAttribute('data-active') === 'false';
       const controls = all('button, [role="switch"], [role="checkbox"], [role="button"]').filter(control =>
         chrome(control) && !control.closest('a[href], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"]'));
       let explicitOff = false;
+      let sidebarExplicitOff = false;
       for (const control of controls) {
         const aria = (control.getAttribute('aria-label') || '').trim();
         const title = (control.getAttribute('title') || '').trim();
@@ -84,12 +90,9 @@ export function createAdapter(provider, doc, win) {
         const isTempControl = control.matches('[data-test-id="temp-chat-button"], [data-testid="temp-chat-button"]')
           || [aria, title, txt].some(label => label && geminiTempControlLabel.test(label));
         if (!isTempControl) continue;
-        if (control.getAttribute('aria-pressed') === 'false'
-          || control.getAttribute('aria-checked') === 'false'
-          || control.getAttribute('aria-selected') === 'false'
-          || control.getAttribute('data-state') === 'off'
-          || control.getAttribute('data-active') === 'false') {
-          explicitOff = true;
+        if (isOffControl(control)) {
+          if (control.closest('bard-sidenav, side-navigation-content, nav, [role="navigation"]')) sidebarExplicitOff = true;
+          else explicitOff = true;
           continue;
         }
         if (control.getAttribute('aria-pressed') === 'true'
@@ -105,7 +108,20 @@ export function createAdapter(provider, doc, win) {
         }
       }
       if (explicitOff) return { verified: false, evidence: 'Temporary chat toggle is off' };
-      const labels = all('header *, [role="banner"] *, top-bar-actions *, [data-test-id="temporary-chat-label"], [data-testid="temporary-chat-label"], [data-test-id="temp-chat-indicator"], [data-test-id="temp-chat-header"], temp-chat-header, temporary-chat-indicator');
+      // Dedicated active-only top-bar indicators remain visible during an active
+      // Temporary Chat even after the sidebar "Temporary chat" launcher becomes unpressed.
+      const activeTopBarLabels = all('top-bar-actions *, [data-test-id="temporary-chat-label"], [data-testid="temporary-chat-label"], [data-test-id="temp-chat-indicator"], [data-test-id="temp-chat-header"], temp-chat-header, temporary-chat-indicator');
+      for (const label of activeTopBarLabels) {
+        if (!chrome(label) || !/^temporary chat$/i.test(text(label))) continue;
+        if (label.closest('a[href], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"]')) continue;
+        const interactive = label.closest('button, [role="button"], [role="switch"], [role="checkbox"]');
+        if (interactive) {
+          if (!label.closest('top-bar-actions .center-section') || isOffControl(interactive)) continue;
+        }
+        return { verified: true, evidence: text(label) };
+      }
+      if (sidebarExplicitOff) return { verified: false, evidence: 'Temporary chat toggle is off' };
+      const labels = all('header *, [role="banner"] *');
       for (const label of labels) {
         if (chrome(label) && /^temporary chat$/i.test(text(label)) && !label.closest('button, a, [role="button"], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"]')) {
           return { verified: true, evidence: text(label) };
@@ -166,10 +182,11 @@ export function createAdapter(provider, doc, win) {
           || /^temporary(?: chat)?$/i.test(label);
       });
       if (target) { target.click(); return true; }
-      const menu = controls.find(control =>
+      const sidebarOpen = all('button[aria-label="Close sidebar"], [aria-label="Close sidebar"]').some(chrome);
+      const menu = !sidebarOpen && controls.find(control =>
         !control.disabled && control.getAttribute('aria-disabled') !== 'true' && !openedGeminiMenus.has(control) && (
-          control.matches('[data-test-id="side-nav-menu-button"][aria-expanded="false"], [data-testid="side-nav-menu-button"][aria-expanded="false"]')
-          || (/^(?:main menu|expand menu|open menu|open navigation)$/i.test((control.getAttribute('aria-label') || control.getAttribute('title') || '').trim())
+          control.matches('[data-test-id="side-nav-menu-button"][aria-expanded="false"], [data-testid="side-nav-menu-button"][aria-expanded="false"], [data-test-id="side-nav-sparkle-button"], side-nav-sparkle-button button')
+          || (/^(?:main menu|expand menu|open menu|open navigation|open sidebar)$/i.test((control.getAttribute('aria-label') || control.getAttribute('title') || '').trim())
             && control.getAttribute('aria-expanded') !== 'true')
         ));
       if (menu) { openedGeminiMenus.add(menu); menu.click(); }
@@ -376,7 +393,19 @@ export function createAdapter(provider, doc, win) {
       const role = author === 'user' || node.matches('[data-testid="user-message"], [data-testid="user-message-content"], [data-user-message-bubble], .bg-user-message, .font-user-message, user-query, [data-test-id="user-query"]') ? 'user' : 'assistant';
       if (author && !['user', 'assistant'].includes(author)) return null;
       if (role === 'user') {
-        const content = text(node.querySelector('[data-testid="message-content"], .whitespace-pre-wrap, .rich-text-editor[contenteditable="false"], .query-text, [data-test-id="user-query-content"]') || node);
+        let content = '';
+        if (provider === 'gemini') {
+          const queryLines = [...node.querySelectorAll('.query-text-line')].filter(visible).map(text).filter(Boolean);
+          if (queryLines.length) content = queryLines.join('\n');
+          else {
+            const container = node.querySelector('.query-text, [data-test-id="user-query-content"]') || node;
+            const clone = container.cloneNode(true);
+            for (const sr of clone.querySelectorAll('.cdk-visually-hidden')) sr.remove();
+            content = text(clone);
+          }
+        } else {
+          content = text(node.querySelector('[data-testid="message-content"], .whitespace-pre-wrap, .rich-text-editor[contenteditable="false"], .query-text, [data-test-id="user-query-content"]') || node);
+        }
         return content ? (withKeys ? { role, content, turnKey:turnKey(node, role) } : { role, content }) : null;
       }
       const turn = node.closest('article[data-testid^="conversation-turn"], [data-turn="assistant"], [data-turn-id], [data-talvt-turn-state]');
@@ -477,12 +506,12 @@ export function createAdapter(provider, doc, win) {
     return matches[0];
   }
 
-  const unsafeMenuAction = /\b(?:upgrade|subscribe|subscription|billing|pricing|get (?:google ai (?:pro|ultra)|plus|pro|max|team|business)|try gemini advanced|go pro|learn more|manage|settings|account|log out|sign out|delete|remove|save(?: chat| conversation)?|keep(?: this)? chat|turn off|disable|exit|view usage|usage details|help|support|feedback|report|share|more models|legacy models)\b/i;
+  const unsafeMenuAction = /(?:^help$|\b(?:upgrade|subscribe|subscription|billing|pricing|get (?:google ai (?:pro|ultra)|plus|pro|max|team|business)|try gemini advanced|go pro|learn more|manage|settings|account|log out|sign out|delete|remove|save(?: chat| conversation)?|keep(?: this)? chat|turn off|disable|exit|view usage|usage details|get help|help center|help & support|support|feedback|report|share|more models|legacy models)\b)/i;
   const controlIgnore = /\b(?:incognito|temporary|new chat|send|stop|attach|upload|voice|dictate|microphone|record|history|sidebar|menu|profile|account|settings|sign in|log in|sign out|log out|share|copy|feedback|upgrade|subscribe)\b/i;
   const modelNamePattern = provider === 'claude' ? /^(?:claude\s+)?(?:opus|sonnet|haiku)\b/i
     : provider === 'chatgpt' ? /^(?:chatgpt|gpt-\d|o[134](?:\b|-)|instant|thinking|pro)\b/i
     : provider === 'mistral' ? /^(?:mistral|magistral|devstral|codestral|ministral|pixtral|le chat|vibe)\b/i
-    : /^(?:gemini\b|\d+(?:\.\d+)?\s*(?:flash|pro|ultra)\b|flash\b|pro\b|ultra\b)/i;
+    : /^(?:gemini\b|\d+(?:\.\d+)?\s*(?:flash|pro|ultra)\b|flash\b|pro\b|ultra\b|auto\b|fast\b|thinking\b|everyday help\b|deeper analysis\b|code\b)/i;
   const effortNamePattern = /^(?:low|medium|high|max|minimal|none|off|standard|extended|light|heavy|fast|balanced|thorough|think|thinking|extended thinking|deep think|reasoning|auto|instant)\b/i;
   const controlIconIgnore = 'mat-icon, svg, [aria-hidden="true"], [hidden], .cdk-visually-hidden';
   function extractControlText(node) {
@@ -490,10 +519,12 @@ export function createAdapter(provider, doc, win) {
     const walk = n => {
       if (n.nodeType === 3) { chunks.push(n.data); return; }
       if (n.nodeType !== 1 || n.matches(controlIconIgnore)) return;
+      const isBlock = /^(?:div|p|li|br)$/.test(n.localName);
+      if (isBlock && chunks.length && !/\n$/.test(chunks.at(-1) || '')) chunks.push('\n');
       const before = chunks.length;
       for (const child of n.childNodes) walk(child);
       if (chunks.length > before) {
-        if (/^(?:div|p|li|br)$/.test(n.localName)) chunks.push('\n');
+        if (isBlock) chunks.push('\n');
         else if (!/\s$/.test(chunks.at(-1) || '')) chunks.push(' ');
       }
     };
@@ -593,21 +624,23 @@ export function createAdapter(provider, doc, win) {
     const effortEl = findEffortTrigger(triggers, modelEl);
     return [describeControl('model', modelEl), describeControl('effort', effortEl)].filter(Boolean);
   }
-  const popupSelector = '[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-floating-ui-portal], .mat-mdc-menu-panel, .mat-menu-panel, .mat-mdc-select-panel';
+  const popupSelector = '[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-floating-ui-portal], .mat-mdc-menu-panel, .mat-menu-panel, .mat-mdc-select-panel, gem-menu';
   function queryPopups() {
     const found = [...doc.querySelectorAll(popupSelector)];
     try { for (const el of doc.querySelectorAll('[popover]:popover-open')) if (!found.includes(el)) found.push(el); } catch {}
     return found;
   }
-  const menuItemSelector = '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="radio"], .mat-mdc-menu-item, [mat-menu-item], mat-option, button';
+  const menuItemSelector = '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="radio"], .mat-mdc-menu-item, [mat-menu-item], mat-option, gem-menu-item, button';
   function openTrigger(el) {
     el.click();
   }
   function pointerOpenTrigger(el) {
     try {
+      el.focus?.({ preventScroll: true });
       if (typeof win.PointerEvent === 'function') el.dispatchEvent(new win.PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }));
-      el.dispatchEvent(new win.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
-      el.dispatchEvent(new win.MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }));
+      if (typeof win.MouseEvent === 'function') el.dispatchEvent(new win.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+      if (typeof win.PointerEvent === 'function') el.dispatchEvent(new win.PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }));
+      if (typeof win.MouseEvent === 'function') el.dispatchEvent(new win.MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }));
     } catch {}
     el.click();
   }
@@ -619,10 +652,10 @@ export function createAdapter(provider, doc, win) {
     }
     const popups = queryPopups().filter(el => visible(el) && !before.has(el) && !el.contains(trigger));
     if (popups.length) return popups;
-    const stray = [...doc.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], .mat-mdc-menu-item, [mat-menu-item], mat-option')]
+    const stray = [...doc.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], .mat-mdc-menu-item, [mat-menu-item], mat-option, gem-menu-item')]
       .filter(el => visible(el) && !el.contains(trigger));
     for (const item of stray) {
-      const box = item.closest('[role="menu"], [role="listbox"], [role="dialog"], .mat-mdc-menu-panel, .mat-menu-panel, .mat-mdc-select-panel') || item.parentElement;
+      const box = item.closest('[role="menu"], [role="listbox"], [role="dialog"], .mat-mdc-menu-panel, .mat-menu-panel, .mat-mdc-select-panel, gem-menu') || item.parentElement;
       if (box && !before.has(box) && !box.contains(trigger) && !popups.includes(box)) popups.push(box);
     }
     return popups;
@@ -651,7 +684,8 @@ export function createAdapter(provider, doc, win) {
         if (lines.length <= 1) {
           let container = el;
           let kids = [...container.children].filter(c => !c.matches(controlIconIgnore));
-          while (kids.length === 1 && kids[0].childElementCount >= 2) {
+          let depth = 0;
+          while (kids.length === 1 && kids[0].childElementCount >= 1 && ++depth < 6) {
             container = kids[0];
             kids = [...container.children].filter(c => !c.matches(controlIconIgnore));
           }
@@ -763,6 +797,7 @@ export function createAdapter(provider, doc, win) {
       match.el.click();
       for (let attempt = 0; attempt < 12; attempt++) {
         await new Promise(resolve => setTimeout(resolve, 40));
+        if (attempt === 2 && match.el.isConnected && popups.some(p => p.isConnected && visible(p))) pointerOpenTrigger(match.el);
         const next = findControlTrigger(kind);
         if (!next || cleanUI(controlLabel(next)).toLowerCase() !== cleanUI(currentLabel).toLowerCase()) break;
       }
@@ -774,7 +809,7 @@ export function createAdapter(provider, doc, win) {
 
   function generating(status=claudeStatus()) {
     return Boolean(status) || all('[data-is-streaming="true"]').some(node => node.closest(messageSelector) || node.querySelector(messageSelector)) ||
-      (provider === 'gemini' && all('model-response[aria-busy="true"], model-response .response-container[aria-busy="true"], model-response [data-test-id="loading-spinner"], model-response .avatar_spinner_animation, model-response mat-spinner').length > 0) ||
+      (provider === 'gemini' && all('pending-response, thinking-dots-animation, model-response[aria-busy="true"], model-response .response-container[aria-busy="true"], model-response [data-test-id="loading-spinner"], model-response .avatar_spinner_animation, model-response mat-spinner, model-response mat-progress-spinner, pending-response mat-progress-spinner').length > 0) ||
       all('button,[role="button"]').some(node => chrome(node) && !node.disabled && node.getAttribute('aria-disabled') !== 'true' &&
       [node.getAttribute('data-testid'), node.getAttribute('data-test-id'), node.getAttribute('aria-label'), node.title, text(node)]
         .some(label => /^(stop generating|stop response|stop streaming|stop-button|stop generation|stop)$/i.test((label || '').trim())));

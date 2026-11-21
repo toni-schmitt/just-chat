@@ -11,7 +11,7 @@ const SAVED_FLAG_TRUE_KEYS = new Set([
 const CHAT_OBJECT_KEYS = new Set([
   'prompt', 'messages', 'query', 'user_message', 'message',
 ]);
-const GEMINI_WRITE_RPC_IDS = /^(?:XqA3Ic|aPya6c|cOYIDe|StreamGenerate|Generate(?:Content)?|SendMessage|CreateConversation|ContinueConversation)$/i;
+const GEMINI_WRITE_RPC_IDS = /^(?:XqA3Ic|StreamGenerate|Generate(?:Content)?|SendMessage|CreateConversation|ContinueConversation)$/i;
 
 function scanStructuredValue(value, flags, depth = 0) {
   if (!value || typeof value !== 'object' || depth > 24 || ++flags.steps > 256) return;

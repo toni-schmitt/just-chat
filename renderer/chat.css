@@ -40,6 +40,8 @@ button.chat-link:not(.chat-copy):hover { text-decoration:underline; }
 #chat-status { font-size:13px; margin:0 0 6px; color:var(--muted); }
 #chat-status:empty { display:none; }
 #chat-status[data-tone="limit"] { display:flex; align-items:center; gap:8px; padding:8px 12px; margin:0 0 8px; border-radius:10px; background:var(--warning-bg); color:var(--warning); border:1px solid color-mix(in srgb,var(--warning) 28%,transparent); font-weight:500; line-height:1.4; }
+#edit-missing { margin-bottom:6px; }
+#edit-missing:not([hidden]) + #recover-chat { margin-inline-start:12px; }
 #recover-chat { margin-bottom:6px; }
 .chat-composer { display:flex; align-items:flex-end; gap:12px; padding:12px; background:var(--surface); border:1px solid var(--border); border-radius:17px; }
 .chat-composer:has(.composer-controls:not([hidden])) { flex-direction:column; align-items:stretch; gap:8px; padding:12px 12px 10px; }
