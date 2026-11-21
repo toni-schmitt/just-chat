@@ -4,12 +4,12 @@ export function isWidgetDocument(url, provider, title = '') {
   try {
     const parsed = new URL(url);
     if (url==='about:srcdoc' || /^data:text\/html[;,]/i.test(url)) return true;
-    const hosts = { chatgpt:['chatgpt.com'], claude:['claude.ai'], mistral:['chat.mistral.ai'] };
+    const hosts = { chatgpt:['chatgpt.com'], claude:['claude.ai'], mistral:['chat.mistral.ai'], gemini:['gemini.google.com'] };
     if (parsed.protocol==='blob:') return hosts[provider]?.includes(new URL(parsed.origin).hostname) || parsed.origin==='null';
     if (parsed.protocol!=='https:') return false;
     if (provider==='claude') return !parsed.username && !parsed.password && !parsed.port &&
       /^[a-f0-9]{32}\.claudemcpcontent\.com$/i.test(parsed.hostname) && /^visualize:/i.test(title);
-    const zones = {chatgpt:['web-sandbox.oaiusercontent.com'],claude:[],mistral:[]};
+    const zones = {chatgpt:['web-sandbox.oaiusercontent.com'],claude:[],mistral:[],gemini:['scf.usercontent.goog']};
     return zones[provider]?.some(zone=>parsed.hostname===zone || parsed.hostname.endsWith('.'+zone)) || false;
   } catch { return false; }
 }

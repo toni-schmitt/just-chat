@@ -26,6 +26,15 @@ export const PROVIDERS = Object.freeze({
     retention: 'Temporary chats stay out of your Mistral history. Mistral doesn’t train on them, but may keep data when the law requires it.',
     policy: 'https://docs.mistral.ai/vibe',
   },
+  gemini: {
+    id: 'gemini', name: 'Gemini',
+    signInURL: 'https://gemini.google.com/app',
+    url: 'https://gemini.google.com/app', hosts: ['gemini.google.com'],
+    privateName: 'Temporary',
+    instruction: 'Sign in, open the menu, and select Temporary chat. Wait for the Temporary chat label.',
+    retention: 'Temporary chats stay out of your Gemini history and Google doesn’t train on them. Google keeps a copy for about two months for safety. Your organization may keep them longer.',
+    policy: 'https://support.google.com/gemini/answer/13594961',
+  },
 });
 
 export function providerFor(id) {
@@ -55,7 +64,8 @@ export function isAuthURL(input) {
   try {
     const url = new URL(input);
     return url.protocol === 'https:' && [
-      'accounts.google.com', 'appleid.apple.com', 'auth.openai.com',
+      'accounts.google.com', 'accounts.youtube.com', 'consent.google.com', 'gds.google.com',
+      'appleid.apple.com', 'auth.openai.com',
       'auth0.openai.com', 'console.anthropic.com', 'auth.mistral.ai', 'v2.auth.mistral.ai',
       'login.microsoftonline.com',
     ].includes(url.hostname);

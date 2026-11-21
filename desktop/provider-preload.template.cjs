@@ -1,6 +1,6 @@
 const { ipcRenderer, webFrame } = require('electron');
 const provider = process.argv.find(arg => arg.startsWith('--just-chat-provider='))?.split('=')[1];
-const allowed = { claude: ['claude.ai'], chatgpt: ['chatgpt.com'], mistral: ['chat.mistral.ai'] };
+const allowed = { claude: ['claude.ai'], chatgpt: ['chatgpt.com'], mistral: ['chat.mistral.ai'], gemini: ['gemini.google.com'] };
 if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.includes(location.hostname)) {
   const adapter = createAdapter(provider, document, window);
   let lastSnapshot = '';
@@ -18,14 +18,16 @@ if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.
   widgetIds.fileCard=node=>node.ownerDocument===document && adapter.fileCard(node);
   widgetIds.fileCardInfo=node=>node.ownerDocument===document && adapter.fileCardInfo(node);
   widgetIds.standardProse=node=>node.ownerDocument===document &&
-    node.matches('.markdown,.prose,.standard-markdown,.progressive-markdown,[data-markdown-text-style],[data-testid="message-content"]');
+    node.matches('.markdown,.markdown-main-panel,.prose,.standard-markdown,.progressive-markdown,[data-markdown-text-style],[data-testid="message-content"],message-content');
   let fileAttempt, filePane;
-  const paneSelector='dialog[open],[role="dialog"],aside,[role="complementary"],[data-testid*="preview"],[data-testid*="artifact"],[data-testid*="file-view"]';
+  const paneSelector='dialog[open],[role="dialog"],aside,[role="complementary"],[data-testid*="preview"],[data-testid*="artifact"],[data-testid*="file-view"],extended-response-panel,immersive-panel,code-immersive-panel';
   function htmlFileFrame(pane) {
     return [...pane.querySelectorAll('iframe')].find(frame=>{
       const url=URL.parse(frame.src);
       return frame.hasAttribute('srcdoc') || /^data:text\/html[;,]/i.test(frame.src) ||
-        provider==='claude' && url?.origin==='https://www.claudeusercontent.com';
+        provider==='claude' && url?.origin==='https://www.claudeusercontent.com' ||
+        provider==='gemini' && url?.protocol==='https:' && !url.username && !url.password && !url.port &&
+          /(?:^|\.)(?:scf\.usercontent\.goog|googleusercontent\.com)$/i.test(url.hostname);
     });
   }
   function previewPanes(title) {
@@ -369,7 +371,7 @@ if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.
       }, 160);
     });
     observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true, attributes: true,
-      attributeFilter: ['aria-pressed', 'aria-checked', 'aria-disabled', 'disabled', 'data-state', 'data-is-streaming', 'hidden', 'data-cds', 'data-cds-row-title'] });
+      attributeFilter: ['aria-pressed', 'aria-checked', 'aria-selected', 'aria-current', 'aria-label', 'aria-busy', 'aria-disabled', 'disabled', 'data-state', 'data-is-streaming', 'hidden', 'data-cds', 'data-cds-row-title'] });
     let ticks=0;
     setInterval(() => {
       if (!triedEnable && (provider==='mistral' || adapter.composer())) { triedEnable = adapter.enablePrivate(); }

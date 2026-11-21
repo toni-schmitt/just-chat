@@ -95,6 +95,36 @@ test('all providers omit raw reply action bars, feedback buttons, reasoning disc
     assert.equal(msg.hasLiveResult, true);
     assert.doesNotMatch(msg.content, /Thought for 1s|Rewrite|10:51pm|More options/);
   }
+
+  // Gemini: model-thoughts + message-actions + screen-reader prefix
+  {
+    const { document, adapter } = create('gemini', `
+      <model-response>
+        <span id="gem-sr" class="cdk-visually-hidden">Gemini said</span>
+        <model-thoughts id="gem-thoughts">
+          <button aria-expanded="false">Show thinking</button>
+          <div class="thoughts-content">Internal reasoning trace</div>
+        </model-thoughts>
+        <message-content>
+          <div class="markdown markdown-main-panel"><p>Swipe from the top edge to close an app.</p></div>
+        </message-content>
+        <message-actions id="gem-actions">
+          <button aria-label="Good response">Good</button>
+          <button aria-label="Bad response">Bad</button>
+          <button aria-label="Share &amp; export">Share</button>
+          <button aria-label="Modify response">Modify</button>
+          <button aria-label="Copy">Copy</button>
+        </message-actions>
+      </model-response>`);
+    const root = document.querySelector('model-response');
+    const omit = adapter.activityRoots(root);
+    assert.ok(omit.has(document.querySelector('#gem-thoughts')));
+    assert.ok(omit.has(document.querySelector('#gem-actions')));
+    assert.ok(omit.has(document.querySelector('#gem-sr')));
+    const [msg] = adapter.messages();
+    assert.equal(msg.content, 'Swipe from the top edge to close an app.');
+    assert.equal(msg.hasLiveResult, undefined);
+  }
 });
 
 test('currentActivity extracts clean live task labels for ChatGPT and Mistral without timers or duplicates', () => {
@@ -111,6 +141,13 @@ test('currentActivity extracts clean live task labels for ChatGPT and Mistral wi
       <button aria-expanded="false">Thinking 14s</button>
     </div>`);
   assert.equal(mistral.adapter.currentActivity(), 'Thinking');
+
+  const gemini = create('gemini', `
+    <user-query><div class="query-text">Explain gestures</div></user-query>
+    <model-response>
+      <model-thoughts><button aria-expanded="false">Show thinking</button></model-thoughts>
+    </model-response>`);
+  assert.equal(gemini.adapter.currentActivity(), 'Thinking');
 });
 
 test('fileCardInfo classifies HTML, SVG, and interactive artifact cards across providers without hijacking external links', () => {
@@ -132,6 +169,15 @@ test('fileCardInfo classifies HTML, SVG, and interactive artifact cards across p
 
   const mistral = create('mistral', `<a id="m-dl" download="guide.html" href="blob:https://chat.mistral.ai/1">Open guide.html</a>`);
   assert.deepEqual(mistral.adapter.fileCardInfo(mistral.document.querySelector('#m-dl')), { title: 'Open guide.html', subtitle: 'Interactive HTML' });
+
+  const gemini = create('gemini', `
+    <immersive-entry-chip id="g-wrap"><button id="g-html">Gesture map\nCode · HTML</button></immersive-entry-chip>
+    <button id="g-canvas" data-test-id="immersive-entry-chip">Phone simulator\nCanvas · Interactive</button>
+    <a id="g-ext" href="https://other.example/map.html">External map.html</a>`);
+  assert.equal(gemini.adapter.fileCardInfo(gemini.document.querySelector('#g-wrap')), null);
+  assert.deepEqual(gemini.adapter.fileCardInfo(gemini.document.querySelector('#g-html')), { title: 'Gesture map', subtitle: 'HTML preview' });
+  assert.deepEqual(gemini.adapter.fileCardInfo(gemini.document.querySelector('#g-canvas')), { title: 'Phone simulator', subtitle: 'Interactive preview' });
+  assert.equal(gemini.adapter.fileCardInfo(gemini.document.querySelector('#g-ext')), null);
 });
 
 test('usageLimit detects provider quota banners with reset times and ignores transcript text or privacy notices', () => {

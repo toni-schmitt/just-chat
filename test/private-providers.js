@@ -133,7 +133,7 @@ async function submit(shell, text) {
 export async function verifyPrivateSessions(context) {
   const { dispatch, state } = context;
   const requested = process.argv.filter(arg => arg.startsWith('--provider=')).map(arg => arg.slice(11));
-  const providers = requested.length ? requested : ['claude', 'chatgpt', 'mistral'];
+  const providers = requested.length ? requested : ['claude', 'chatgpt', 'mistral', 'gemini'];
   if (process.argv.includes('--controls')) {
     let ok = 0;
     for (const provider of providers) {
@@ -210,7 +210,7 @@ export async function verifyPrivateSessions(context) {
       if (chat?.verified) {
         const diagnostics = await context.current().contents.executeJavaScript(`(() => {
           const table = document.querySelector('main table');
-          return { tablePresent: !!table, responseBodies: document.querySelectorAll('[data-message-author-role=assistant],[data-response-body],[data-dil-response],.font-claude-message').length,
+          return { tablePresent: !!table, responseBodies: document.querySelectorAll('[data-message-author-role=assistant],[data-response-body],[data-dil-response],.font-claude-message,model-response').length,
             alerts: [...document.querySelectorAll('[role=alert]')].filter(n=>n.checkVisibility() && n.innerText)
               .map(n=>n.innerText.replace(/https?[^ ]+/g,'[link]').slice(0,180)),
             preview: document.querySelector('[data-just-chat-result]')?.innerText.slice(-180),

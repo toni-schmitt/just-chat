@@ -354,6 +354,14 @@ async function providerSession(provider) {
           const output=url.searchParams.has('wrapped') ? '<div><iframe sandbox="allow-scripts" src="data:text/html,'+encodeURIComponent(guide)+'"></iframe></div>' : guide;
           return new Response(output,{headers:{'content-type':'text/html'}});
         }
+        if (provider.id==='gemini' && url.origin==='https://fixture.scf.usercontent.goog' && url.pathname==='/fixture-gemini-canvas') {
+          return new Response('<button onclick="if(event.isTrusted)this.textContent=456">Try Gemini canvas</button>',
+            {headers:{'content-type':'text/html'}});
+        }
+        if (provider.id==='gemini' && url.origin==='https://fixture.scf.usercontent.goog' && url.pathname==='/fixture-gemini-widget') {
+          return new Response('<svg id="gem-phone" viewBox="0 0 120 190" width="120"><rect width="120" height="190" rx="18" fill="teal"/></svg><button id="gemini-context" onclick="this.textContent=&quot;Lock screen&quot;">In app</button>',
+            {headers:{'content-type':'text/html'}});
+        }
         return new Response(fixture(provider.id, auth?.provider === provider.id), { headers: { 'content-type': 'text/html' } });
       });
     }
@@ -450,7 +458,7 @@ async function openProvider(providerId, existingId) {
   function syncConversationRoute(url) {
     let pathname = '';
     try { pathname = new URL(url).pathname; } catch { return; }
-    const nativeKey = pathname.match(/\/(?:chat|c)\/([a-z0-9-]{16,})/i)?.[1] || 'new';
+    const nativeKey = pathname.match(/\/(?:chat|c|app)\/([a-z0-9-]{16,})/i)?.[1] || 'new';
     if (target.nativeKey && target.nativeKey !== 'new' && target.nativeKey !== nativeKey) {
       // A new conversation in the official UI must not overwrite its predecessor.
       target.submittedText = ''; target.accountChanged = false; target.usageLimit = ''; target.controls = [];

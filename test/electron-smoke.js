@@ -6,28 +6,65 @@ import { readAppearance } from '../desktop/appearance.js';
 import { composerProgress } from './claude-sailfish.js';
 
 export function fixture(provider, signingIn = false) {
-  if (signingIn) return `<!doctype html><html><head><title>Provider sign-in fixture</title></head><body>
-    <button id="fixture-account"></button><script>
-    const account = document.querySelector('#fixture-account');
-    function paint() {
-      const signedIn = localStorage.getItem('fixture.session') === 'signed-in';
-      account.textContent = signedIn ? 'Log out' : 'Log in';
-    }
-    account.onclick = () => {localStorage.setItem('fixture.session', 'signed-in'); paint()};
-    paint();
-    </script></body></html>`;
-  const privateLabel = provider === 'claude' ? 'Incognito chat' : 'Temporary Chat';
+  if (signingIn) {
+    if (provider === 'gemini') return `<!doctype html><html><head><title>Provider sign-in fixture</title></head><body>
+      <a id="fixture-account" role="button"></a><script>
+      const account = document.querySelector('#fixture-account');
+      function paint() {
+        const signedIn = localStorage.getItem('fixture.session') === 'signed-in';
+        if (signedIn) {
+          account.href = 'https://accounts.google.com/SignOutOptions';
+          account.setAttribute('aria-label', 'Google Account: Fixture User (fixture@example.com)');
+          account.textContent = 'F';
+        } else {
+          account.removeAttribute('href');
+          account.removeAttribute('aria-label');
+          account.textContent = 'Sign in';
+        }
+      }
+      account.onclick = e => { e.preventDefault(); localStorage.setItem('fixture.session', 'signed-in'); paint(); };
+      paint();
+      </script></body></html>`;
+    return `<!doctype html><html><head><title>Provider sign-in fixture</title></head><body>
+      <button id="fixture-account"></button><script>
+      const account = document.querySelector('#fixture-account');
+      function paint() {
+        const signedIn = localStorage.getItem('fixture.session') === 'signed-in';
+        account.textContent = signedIn ? 'Log out' : 'Log in';
+      }
+      account.onclick = () => {localStorage.setItem('fixture.session', 'signed-in'); paint()};
+      paint();
+      </script></body></html>`;
+  }
+  const privateLabel = provider === 'claude' ? 'Incognito chat' : provider === 'gemini' ? 'Temporary chat' : 'Temporary Chat';
   const indicator = provider === 'mistral'
     ? '<a id="private-label" href="/work" aria-label="Exit temporary chat">Exit</a>'
-    : `<span id="private-label">${privateLabel}</span>`;
-  const content = provider === 'chatgpt' ? '<textarea id="prompt-textarea"></textarea>' : '<div contenteditable="true" role="textbox"></div>';
-  return `<!doctype html><html><head><title>Provider fixture — not a live account</title></head><body><header>${indicator}</header><main><div id="messages"></div>${content}<button aria-label="Send message">Send</button></main><script>
+    : provider === 'gemini'
+      ? `<span id="private-label" data-test-id="temporary-chat-label">${privateLabel}</span>`
+      : `<span id="private-label">${privateLabel}</span>`;
+  const content = provider === 'chatgpt'
+    ? '<textarea id="prompt-textarea"></textarea>'
+    : provider === 'gemini'
+      ? '<rich-textarea><div class="ql-editor" contenteditable="true" role="textbox" aria-label="Enter a prompt here"></div></rich-textarea>'
+      : '<div contenteditable="true" role="textbox"></div>';
+  const sendButton = provider === 'gemini'
+    ? '<button class="send-button" aria-label="Send message">Send</button>'
+    : '<button aria-label="Send message">Send</button>';
+  return `<!doctype html><html><head><title>Provider fixture — not a live account</title></head><body><header>${indicator}</header><main><div id="messages"></div>${content}${sendButton}</main><script>
+    const isGemini = ${JSON.stringify(provider === 'gemini')};
     const box = document.querySelector('textarea,[contenteditable]');
     document.querySelector('[aria-label="Send message"]').onclick = () => {
       const root = document.querySelector('#messages');
-      const user = document.createElement('div');
-      user.dataset.messageAuthorRole = 'user';
-      user.textContent = box.value ?? box.innerText;
+      const userText = box.value ?? box.innerText;
+      const user = document.createElement(isGemini ? 'user-query' : 'div');
+      if (isGemini) {
+        const sr = document.createElement('span'); sr.className = 'cdk-visually-hidden'; sr.textContent = 'You said';
+        const body = document.createElement('div'); body.className = 'query-text'; body.textContent = userText;
+        user.append(sr, body);
+      } else {
+        user.dataset.messageAuthorRole = 'user';
+        user.textContent = userText;
+      }
       setTimeout(deliver, window.fixtureDelay ?? 320);
       function deliver() {
       root.append(user);
@@ -40,13 +77,18 @@ export function fixture(provider, signingIn = false) {
         document.body.append(alert); return;
       }
       if ('value' in box) box.value = ''; else box.textContent = '';
-      const answer = document.createElement('div');
-      answer.dataset.messageAuthorRole = 'assistant';
-      answer.innerHTML = '<div class="markdown" style="background:#101010;color:white"><p>Choose a starting screen.</p><table><tr><th>Gesture</th><td>Left edge</td></tr></table><pre><code class="language-js">let enabled = true;</code></pre><a href="https://example.com/gestures">Reference</a></div><iframe title="Gesture settings"></iframe>';
+      const answer = document.createElement(isGemini ? 'model-response' : 'div');
+      if (isGemini) {
+        answer.innerHTML = '<span class="cdk-visually-hidden">Gemini said</span><message-content><div class="markdown markdown-main-panel" style="background:#101010;color:white"><p>Choose a starting screen.</p><table><tr><th>Gesture</th><td>Left edge</td></tr></table><pre><code class="language-js">let enabled = true;</code></pre><a href="https://example.com/gestures">Reference</a></div></message-content><iframe title="Gesture settings"></iframe><message-actions><button aria-label="Good response">Good</button><button aria-label="Copy">Copy</button></message-actions>';
+      } else {
+        answer.dataset.messageAuthorRole = 'assistant';
+        answer.innerHTML = '<div class="markdown" style="background:#101010;color:white"><p>Choose a starting screen.</p><table><tr><th>Gesture</th><td>Left edge</td></tr></table><pre><code class="language-js">let enabled = true;</code></pre><a href="https://example.com/gestures">Reference</a></div><iframe title="Gesture settings"></iframe>';
+      }
       root.append(answer);
       answer.querySelector('iframe').srcdoc = '<svg width=16 height=12><circle cx=6 cy=6 r=4 /></svg><button id="gesture" aria-pressed="true" style="background:color(srgb .93 .93 .93);color:#111" onclick="this.textContent=&quot;Right edge&quot;">Left edge</button>';
       const stop = document.createElement('button');
-      stop.setAttribute('aria-label', 'Stop generating'); document.body.append(stop);
+      if (isGemini) stop.className = 'send-button stop';
+      stop.setAttribute('aria-label', isGemini ? 'Stop response' : 'Stop generating'); document.body.append(stop);
       setTimeout(() => { answer.querySelector('p').firstChild.data += ' Select a gesture.'; stop.remove(); }, 900);
       }
 
@@ -99,7 +141,7 @@ async function checkAppearance(win, contents, dispatch, capture) {
       await until(async () => await background() === colors[scheme], `${scheme} shell colors`);
       await until(() => contents.executeJavaScript(`(() => {
         const icons = [...document.querySelectorAll('#settings-providers .provider-icon')];
-        return icons.length === 3 && icons.every(icon => icon.complete && icon.naturalWidth > 0);
+        return icons.length === 4 && icons.every(icon => icon.complete && icon.naturalWidth > 0);
       })()`), `provider icons loaded in ${mode} mode`);
       if (mode !== 'system') await capture(`providers-${mode}.png`);
     }
@@ -211,10 +253,10 @@ export async function runSmoke({ win, hiddenCheck, shellContents, shellView, arc
 
   await dispatch('screen', { screen: 'privacy' });
   await until(() => shell('Boolean(document.querySelector(".privacy-page #settings-providers"))'), 'providers section within Settings');
-  assert.equal(await shell('document.querySelectorAll("#settings-providers .setup-row").length'), 3);
+  assert.equal(await shell('document.querySelectorAll("#settings-providers .setup-row").length'), 4);
   assert.ok(await shell('document.querySelector(".privacy-page .appearance-card") && document.querySelector(".privacy-page .privacy-details")'));
   await capture('providers.png');
-  for (const provider of ['claude', 'chatgpt', 'mistral']) {
+  for (const provider of ['claude', 'chatgpt', 'mistral', 'gemini']) {
     if (!connected(provider)) await confirmProvider(provider);
   }
   await click('[data-action="provider-sign-out"][data-provider="chatgpt"]');
@@ -231,19 +273,19 @@ export async function runSmoke({ win, hiddenCheck, shellContents, shellView, arc
   assert.equal(state().setup.step, 'complete');
   assert.equal(state().records.length, before);
   await dispatch('screen', { screen: 'home' });
-  await until(() => shell('document.querySelectorAll("[data-action=new][data-provider]").length === 3'), 'connected providers on Stillpoint home');
+  await until(() => shell('document.querySelectorAll("[data-action=new][data-provider]").length === 4'), 'connected providers on Stillpoint home');
   assert.equal(win.isFullScreen(), false, 'finishing setup preserves windowed mode');
   const loaded = new Promise(resolve => shellContents.once('did-finish-load', resolve));
   shellContents.reload(); await loaded;
-  await until(() => shell('document.querySelectorAll("[data-action=new][data-provider]").length === 3'), 'home after reload');
+  await until(() => shell('document.querySelectorAll("[data-action=new][data-provider]").length === 4'), 'home after reload');
   results.push('Setup unlocks chats after one sign-in. Provider settings connect, sign out and reconnect accounts without creating or deleting conversations.');
   await evaluate('Promise.race([new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))), new Promise(resolve => setTimeout(resolve, 400))])');
   await capture('home.png');
-  results.push('Desktop home renders with three native-mode provider choices.');
+  results.push('Desktop home renders with four native-mode provider choices.');
   await checkAppearance(win, shellContents, dispatch, capture);
   results.push('Appearance controls persist all three modes, update native chrome, and follow emulated system scheme changes.');
 
-  for (const provider of ['claude', 'chatgpt', 'mistral']) {
+  for (const provider of ['claude', 'chatgpt', 'mistral', 'gemini']) {
     if (provider === 'claude') {
       await dispatch('new', { provider });
     } else {
@@ -686,7 +728,7 @@ export async function runLiveCheck({ win, dispatch, current, state, developmentR
   const output = path.join(developmentRoot, 'tooling', 'verification');
   await mkdir(output, { recursive: true });
   const results = [];
-  for (const provider of ['claude', 'chatgpt', 'mistral']) {
+  for (const provider of ['claude', 'chatgpt', 'mistral', 'gemini']) {
     await dispatch('new', { provider });
     const contents = current().contents;
     // Wait for sign-in controls or the app shell, without entering any prompt.
