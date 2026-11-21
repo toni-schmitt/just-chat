@@ -84,6 +84,8 @@ test('messages, dialogs, hidden labels, and menu items cannot spoof native priva
     '<div data-message-author-role="assistant"><h1>Temporary Chat</h1></div>',
     '<article data-testid="conversation-turn-1"><header>Temporary Chat</header></article>',
     '<div role="dialog"><h1>Temporary Chat</h1></div>',
+    '<dialog open><h1>Temporary Chat</h1></dialog>',
+    '<div aria-modal="true"><h1>Temporary Chat</h1></div>',
     '<header hidden><span>Temporary Chat</span></header>',
     '<header><button>Temporary Chat</button></header>',
     '<nav><span role="menuitem">Temporary Chat</span></nav>',

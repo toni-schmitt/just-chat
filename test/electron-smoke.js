@@ -400,6 +400,13 @@ export async function runSmoke({ win, hiddenCheck, shellContents, shellView, arc
     await current().contents.executeJavaScript("document.querySelector('#messages').replaceChildren(); history.pushState({}, '', '/new')");
     await until(() => state().current.id !== id, `${provider} native new-chat boundary`);
     assert.equal((await archive.get(id)).messages.length, 4);
+    if (provider !== 'mistral') {
+      const secondId = state().current.id;
+      await current().contents.executeJavaScript("history.pushState({}, '', '/chat/22222222-2222-4222-8222-222222222222')");
+      await until(() => current().nativeKey === '22222222-2222-4222-8222-222222222222', `${provider} tracks native conversation key`);
+      await current().contents.executeJavaScript("location.assign('/chat/33333333-3333-4333-8333-333333333333')");
+      await until(() => state().current.id !== secondId && state().current.verified, `${provider} full-page conversation navigation creates a new local record`);
+    }
     results.push(`${provider}: isolated renderer, verified private label, transcript capture, re-lock, fresh-session resume, and archive merge passed.`);
   }
   await dispatch('new', { provider: 'chatgpt' });

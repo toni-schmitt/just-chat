@@ -160,15 +160,15 @@ function updateWidget(slot, view) {
           if (state.current?.sessionId !== view.sessionId) return;
           // A remounted result gets fresh control handles; wait for its own layout.
           let live = state.current;
-          if (live.resultKey !== key || live.panelVersion !== packet.version) {
-            const label = element.innerText, deadline = Date.now()+3500;
+          if (live.panel !== 'inline' || live.resultKey !== key || live.panelVersion !== packet.version) {
+            const label = element.textContent, deadline = Date.now()+3500;
             const mounted = await window.justChat.invoke('panel',{ id:live.id, mode:'inline',key });
             live = mounted.current;
             if (live?.sessionId !== view.sessionId || live.resultKey !== key) return;
             while (host.layoutPacket?.version !== live.panelVersion && host.isConnected && Date.now() < deadline) {
               await new Promise(resolve=>setTimeout(resolve,24));
             }
-            if (host.layoutPacket?.version !== live.panelVersion || element.innerText !== label) return;
+            if (host.layoutPacket?.version !== live.panelVersion || element.textContent !== label) return;
             control = host.controlHandles?.get(element);
             if (!control) return;
           }

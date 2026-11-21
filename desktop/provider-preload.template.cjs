@@ -55,15 +55,18 @@ if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.
       const deadline=performance.now()+8000;
       do {
         if(fileAttempt!==attempt || resultKey!==key) return;
-        const pane=previewPanes(title).find(p=>!before.has(p) || title && p.innerText.includes(title));
+        const candidates=previewPanes(title);
+        const pane=(title && candidates.find(p=>p.innerText.includes(title))) || candidates.find(p=>!before.has(p));
         if(pane) {
           const modal=pane.matches(':modal');
           const frame=htmlFileFrame(pane);
           filePane={pane,frame,modal,popover:pane.getAttribute('popover')};
           pane.setAttribute('data-just-chat-file','');
           frame.setAttribute('data-just-chat-file-frame','');
+          const frameUrl=frame.hasAttribute('srcdoc') ? 'about:srcdoc' : frame.src;
+          const frameToken=webFrame.getFrameForSelector('[data-just-chat-file-frame]')?.frameToken || null;
           if(!modal) { pane.setAttribute('popover','manual'); pane.showPopover(); }
-          ipcRenderer.send('provider:file-ready',key,title || '');
+          ipcRenderer.send('provider:file-ready',key,title || '',frameToken,frameUrl);
           return;
         }
         await new Promise(resolve=>setTimeout(resolve,70));
@@ -132,6 +135,11 @@ if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.
     }
     return entry;
   }
+  function validFrameLayout(parsed) {
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.styles) || parsed.styles.length > 2000 ||
+        !parsed.tree || typeof parsed.tree !== 'object') return false;
+    return parsed.styles.every(row => Array.isArray(row) && row.length === widgetStyles.length && row.every(v => typeof v === 'string'));
+  }
   window.addEventListener('message',event=>{
     const data=event.data;
     if (!resultNode || !data || typeof data!=='object' || (!data.jcProbe && !data.jcWidget)) return;
@@ -142,9 +150,15 @@ if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.
     } else if (entry.token && data.jcWidget===entry.token && data.rebind===true) {
       entry.reload();
     } else if (entry.token && data.jcWidget===entry.token && data.unavailable===true) {
-      entry.unavailable=true; entry.layout=null; scheduleLayout();
+      entry.unavailable=true; entry.layout=null; entry.handles.clear(); scheduleLayout();
     } else if (entry.token && data.jcWidget===entry.token && typeof data.layout==='string' && data.layout.length<=1600000) {
-      try { entry.layout=JSON.parse(data.layout); entry.unavailable=false; clearTimeout(entry.retry); scheduleLayout(); } catch {}
+      let parsed;
+      try { parsed=JSON.parse(data.layout); } catch { parsed=null; }
+      if (validFrameLayout(parsed)) {
+        entry.layout=parsed; entry.unavailable=false; clearTimeout(entry.retry); scheduleLayout();
+      } else {
+        entry.unavailable=true; entry.layout=null; entry.handles.clear(); clearTimeout(entry.retry); scheduleLayout();
+      }
     }
   });
   ipcRenderer.on('provider:frame-bound',(_event,{slot,key,token})=>{
@@ -337,6 +351,7 @@ if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.
     } catch (error) { ipcRenderer.send('provider:reply', request.id, error.message); }
   });
   ipcRenderer.on('provider:close-result', stopResult);
+  ipcRenderer.on('provider:file-cancel', () => { fileAttempt = null; });
   ipcRenderer.on('provider:check', () => { lastState = ''; lastSnapshot = ''; adapter.enablePrivate(); report(); });
   ipcRenderer.on('provider:flush', () => { report(); ipcRenderer.send('provider:flushed'); });
   window.addEventListener('DOMContentLoaded', () => {

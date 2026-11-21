@@ -216,14 +216,22 @@ export function collectWidget(root, ids, embedded) {
       const frame=embedded?.(node);
       if (!frame) { missingFrames++; return originalPart(node.title); }
       if (!frame.layout) { pending=true; return null; }
+      const fl = frame.layout;
+      if (!fl || typeof fl !== 'object' || !Array.isArray(fl.styles) || fl.styles.length > 2000 ||
+          !fl.tree || typeof fl.tree !== 'object' ||
+          !fl.styles.every(row => Array.isArray(row) && row.length === widgetStyles.length && row.every(v => typeof v === 'string'))) {
+        missingFrames++; return originalPart(node.title);
+      }
       paintedFrames++;
       hasVisual=true;
-      if (frame.layout.partial) partial=true;
+      if (fl.partial) partial=true;
       const offset=styles.length;
-      styles.push(...frame.layout.styles);
+      const styleCount=fl.styles.length;
+      styles.push(...fl.styles);
       function adopt(item,level=0) {
         if (typeof item==='string') return item;
-        if(!item || !Array.isArray(item.children) || ++count>2500 || level+depth>60) throw new RangeError();
+        if(!item || typeof item!=='object' || !Array.isArray(item.children) || !item.attrs || typeof item.attrs!=='object' ||
+            !Number.isInteger(item.style) || item.style<0 || item.style>=styleCount || ++count>2500 || level+depth>60) throw new RangeError();
         let control=0;
         if(item.control) {
           if(!frame.handles.has(item.control)) frame.handles.set(item.control,ids.next++);
@@ -231,7 +239,7 @@ export function collectWidget(root, ids, embedded) {
         }
         return {...item,style:item.style+offset,control,children:item.children.map(child=>adopt(child,level+1))};
       }
-      return {...adopt(frame.layout.tree),embedded:true};
+      return {...adopt(fl.tree),embedded:true};
     }
     if (node.matches(unsupported) || node.matches('select[multiple]') || (name === 'input' && !['checkbox','radio','range','text','search','number','button'].includes(node.type))) return originalPart(node.getAttribute('aria-label') || node.title);
     let href = name === 'a' ? node.href : name === 'use' ? node.getAttribute('href') || node.getAttribute('xlink:href') : undefined;

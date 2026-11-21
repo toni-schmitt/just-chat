@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseHTML } from 'linkedom';
 import { createAdapter } from '../desktop/dom-adapter.js';
+import { collectWidget } from '../desktop/widget-layout.js';
 
 function create(provider, html, pathname = '/') {
   const { document, window } = parseHTML(`<html><body>${html}</body></html>`);
@@ -180,7 +181,9 @@ test('composerControls reads and switches model and effort controls across provi
       menuEl.innerHTML = `
         <button role="menuitemradio" aria-checked="true"><span>Opus 5.5</span><span>Most capable</span></button>
         <button role="menuitemradio" aria-checked="false"><span>Sonnet 4.6</span><span>Fast everyday work</span></button>
-        <button role="menuitem">Upgrade</button>`;
+        <button role="menuitem">Upgrade to Pro</button>
+        <button role="menuitem">Manage subscription</button>
+        <button type="button">Compare plans</button>`;
       menuEl.querySelectorAll('[role="menuitemradio"]').forEach(opt => {
         opt.onclick = () => { mBtn.textContent = opt.firstElementChild.textContent; menuEl?.remove(); menuEl = null; mBtn.setAttribute('aria-expanded', 'false'); };
       });
@@ -207,6 +210,9 @@ test('composerControls reads and switches model and effort controls across provi
     const options = await adapter.readControlOptions('model');
     assert.deepEqual(options.map(o => o.label), ['Opus 5.5', 'Sonnet 4.6']);
     assert.equal(options[0].selected, true);
+    await assert.rejects(() => adapter.selectControl('model', 'Sonnet'), /isn’t available/);
+    await assert.rejects(() => adapter.selectControl('model', 'Upgrade to Pro'), /isn’t available/);
+    await assert.rejects(() => adapter.selectControl('model', 'Compare plans'), /isn’t available/);
     await adapter.selectControl('model', 'Sonnet 4.6');
     await adapter.selectControl('effort', 'High');
     assert.deepEqual(adapter.composerControls().map(c => c.label), ['Sonnet 4.6', 'High']);
@@ -238,4 +244,55 @@ test('composerControls reads and switches model and effort controls across provi
       { kind: 'effort', label: 'Think', controlType: 'toggle', disabled: false, active: true },
     ]);
   }
+});
+
+test('send aborts without clicking when a usage limit is present and generating detects outer streaming wrappers', async () => {
+  let clicks = 0;
+  const { document, adapter } = create('claude', `
+    <header><h1>Incognito chat</h1></header>
+    <div id="banner">You’ve hit your limit for Claude messages. Resets Nov 25 at 5:00 AM.</div>
+    <form>
+      <textarea placeholder="Message"></textarea>
+      <button aria-label="Send message">Send</button>
+    </form>`);
+  document.querySelector('button').onclick = () => { clicks++; };
+  await assert.rejects(() => adapter.send('Hello', Date.now() + 5000), /hit your limit for Claude messages/);
+  assert.equal(clicks, 0, 'send must never click the provider button when limited');
+
+  // Limit appearing mid-send while the provider Send button is still disabled must abort without clicking once enabled.
+  let midClicks = 0;
+  const mid = create('claude', `
+    <header><h1>Incognito chat</h1></header>
+    <form><fieldset>
+      <textarea placeholder="Message"></textarea>
+      <button aria-label="Send message" disabled>Send</button>
+    </fieldset></form>`);
+  const midBtn = mid.document.querySelector('button');
+  midBtn.onclick = () => { midClicks++; };
+  setTimeout(() => {
+    const banner = mid.document.createElement('div');
+    banner.textContent = 'You’ve hit your limit for Claude messages. Resets Nov 25 at 5:00 AM.';
+    mid.document.body.append(banner);
+    midBtn.disabled = false;
+  }, 80);
+  await assert.rejects(() => mid.adapter.send('Mid-flight', Date.now() + 5000), /hit your limit for Claude messages/);
+  assert.equal(midClicks, 0, 'in-flight send aborts before clicking when a usage limit arrives');
+
+  const streaming = create('chatgpt', `
+    <div data-is-streaming="true"><div data-message-author-role="assistant"><div class="markdown"><p>Streaming chunk…</p></div></div></div>`);
+  assert.equal(streaming.adapter.generating(), true, 'detects data-is-streaming on outer turn wrapper');
+});
+
+test('collectWidget rejects malformed bound frame layouts cleanly instead of throwing', () => {
+  const { document, window } = parseHTML('<html><body><div id="root"><iframe title="Bad frame" src="about:srcdoc"></iframe><button>Keep</button></div></body></html>');
+  window.getComputedStyle = () => ({ display: 'block', visibility: 'visible', getPropertyValue: () => '' });
+  const root = document.querySelector('#root');
+  root.getBoundingClientRect = () => ({ width: 640, height: 120 });
+  const ids = new WeakMap(); ids.next = 1; ids.images = new WeakMap();
+  const result = collectWidget(root, ids, () => ({ layout: { styles: null, tree: {} }, handles: new Map() }));
+  assert.equal(result.layout.partial, true);
+  assert.ok(JSON.stringify(result.layout.tree).includes('Bad frame'));
+  // Invalid style index inside an otherwise shaped frame layout also falls back cleanly instead of throwing
+  const badStyle = collectWidget(root, ids, () => ({ layout: { styles: [], tree: { tag: 'div', attrs: {}, style: 99, children: [] } }, handles: new Map() }));
+  assert.equal(badStyle, null);
 });

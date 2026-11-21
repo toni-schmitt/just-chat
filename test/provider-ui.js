@@ -52,8 +52,14 @@ export async function checkFileAndDiagram(provider,guest,shell,until,current,cap
     await clickAt(guest,target,[{url:frame.url,point:local}]);
     await until(()=>frame.executeJavaScript("document.querySelector('button').textContent==='123'"),
       'pointer input reaches the visible cross-origin file preview',2500);
+    const prevVersion=await read("document.querySelector('.inline-result .widget-content')?.layoutPacket?.version ?? -1");
     await read("document.querySelector('#close-panel').click()");
-    await until(()=>read(`Boolean(${root}?.querySelector('#file-card'))`),'back returns to the live conversation');
+    await until(()=>read(`Boolean(${root}?.querySelector('#file-card')) && (document.querySelector('.inline-result[data-live] .widget-content')?.layoutPacket?.version ?? -1) > ${prevVersion}`),'back returns to the live conversation');
+    assert.ok(await guest.executeJavaScript("!document.querySelector('aside iframe')"));
+    await read(`${root}.querySelector('#file-card').click()`);
+    await until(()=>read("document.querySelector('webview[data-mounted=file]')?.checkVisibility({opacityProperty:true})"),'Claude file reopens before off-origin check');
+    await guest.executeJavaScript("document.querySelector('[data-just-chat-file-frame]').src='https://other.example/evil'");
+    await until(()=>read("!document.querySelector('webview[data-mounted=file]') && document.querySelector('#notice-text')?.textContent.includes('allowed address')"),'off-origin hosted file navigation closes the preview');
     assert.ok(await guest.executeJavaScript("!document.querySelector('aside iframe')"));
   } else if(provider==='mistral') {
     await guest.executeJavaScript(`(()=>{
@@ -116,6 +122,13 @@ export async function checkFileAndDiagram(provider,guest,shell,until,current,cap
       document.querySelector('[data-just-chat-result=inline]').append(card);
     })()`);
     await until(()=>read(`${root}?.querySelector('#download-card')?.matches('button.answer-file')`),provider+' has a local file button');
+    if (provider==='chatgpt') {
+      // Simulate an interrupted download and confirm the card unlocks for retry with actionable text.
+      guest.session.once('will-download', (_event, item) => item.cancel());
+      await read(`${root}.querySelector('#download-card').click()`);
+      await until(()=>read("!document.querySelector('.inline-result[data-live] .widget-content')?.hasAttribute('data-opening-file') && document.querySelector('#notice-text')?.textContent.includes('Click the file card to try again.')"),
+        'failed download clears opening state and offers retry');
+    }
     await read(`${root}.querySelector('#download-card').click()`);
     await until(()=>current().panel==='file' && current().filePreview?.view.getVisible(),provider+' downloaded HTML opens in Just Chat');
     const preview=current().filePreview.view.webContents;
@@ -317,18 +330,25 @@ async function checkUnifiedElements(provider,guest,shell,until,root,capture,disp
   await until(()=>read(`${root}.querySelector('#u-code-wrap .jc-copy-btn').textContent.includes('Copied')`),
     provider+' native code Copy button copies and confirms');
 
-  // Unified activity row check for ChatGPT and Mistral (Claude has its dedicated lifecycle check below)
+  // Unified activity row + multi-chunk streaming with >2s pause for ChatGPT and Mistral
   if (provider!=='claude') {
     await guest.executeJavaScript(`(()=>{
       const answer=document.querySelector('[data-just-chat-result=inline]');
       const thinking=document.createElement('div'); thinking.id='u-live-think'; thinking.dataset.testid='thinking-status';
       thinking.textContent='Analyzing gesture zones';
-      const stop=document.createElement('button'); stop.id='u-live-stop'; stop.setAttribute('aria-label','Stop generating');
-      answer.prepend(thinking); document.body.append(stop);
+      const streamWrap=document.createElement('div'); streamWrap.id='u-stream-wrap'; streamWrap.setAttribute('data-is-streaming','true');
+      streamWrap.innerHTML='<div data-message-author-role="assistant"><div class="markdown"><p>Chunk one…</p></div></div>';
+      answer.prepend(thinking,streamWrap);
     })()`);
-    await until(()=>read(`document.querySelector('.reply-activity .current-task')?.textContent==='Analyzing gesture zones' && !document.querySelector('.typing-row').hidden && !${root}?.querySelector('#u-live-think')`),
-      provider+' shows unified activity row and shared indicator while omitting raw thinking block');
-    await guest.executeJavaScript(`document.querySelector('#u-live-think')?.remove(); document.querySelector('#u-live-stop')?.remove();`);
+    await until(()=>read(`document.querySelector('.reply-activity .current-task')?.textContent==='Analyzing gesture zones' && !document.querySelector('.typing-row').hidden && document.querySelector('.send-chat').disabled && !${root}?.querySelector('#u-live-think')`),
+      provider+' shows unified activity row and shared indicator on outer streaming wrapper while omitting raw thinking block');
+    const firstClock=await read("document.querySelector('.reply-timer').textContent");
+    await new Promise(resolve=>setTimeout(resolve,2100));
+    assert.equal(await read("!document.querySelector('.typing-row').hidden && document.querySelector('.send-chat').disabled"),true,
+      provider+' keeps shared progress active and send locked across a >2s streaming pause');
+    assert.notEqual(await read("document.querySelector('.reply-timer').textContent"),firstClock,
+      provider+' advances the shared reply timer during a streaming pause');
+    await guest.executeJavaScript(`document.querySelector('#u-live-think')?.remove(); document.querySelector('#u-stream-wrap')?.remove();`);
     await until(()=>read(`document.querySelector('.reply-activity .current-task')?.textContent==='Reply complete' && document.querySelector('.typing-row').hidden`),
       provider+' finishes unified activity row and hides shared indicator');
   }
@@ -401,12 +421,12 @@ async function checkComposerControlsAndLimits(provider,guest,shell,until,capture
       closePop();
       mBtn.setAttribute('aria-expanded','true');
       const pop=document.createElement('div'); pop.setAttribute('role','menu'); pop.dataset.owner='model';
-      for (const name of [...spec.models,'Upgrade']) {
+      for (const name of [...spec.models,'Upgrade to Pro']) {
         const item=document.createElement('button');
-        item.setAttribute('role',name==='Upgrade'?'menuitem':'menuitemradio');
-        if (name!=='Upgrade') item.setAttribute('aria-checked',String(mBtn.textContent===name));
-        item.innerHTML=name==='Upgrade'?'Upgrade':'<div>'+name+'</div><div>Fast private replies</div>';
-        item.onclick=()=>{ if(name!=='Upgrade') mBtn.textContent=name; closePop(); };
+        item.setAttribute('role',name==='Upgrade to Pro'?'menuitem':'menuitemradio');
+        if (name!=='Upgrade to Pro') item.setAttribute('aria-checked',String(mBtn.textContent===name));
+        item.innerHTML=name==='Upgrade to Pro'?'Upgrade to Pro':'<div>'+name+'</div><div>Fast private replies</div>';
+        item.onclick=()=>{ if(name!=='Upgrade to Pro') mBtn.textContent=name; closePop(); };
         pop.append(item);
       }
       openPop=pop; document.body.append(pop);
@@ -480,8 +500,11 @@ async function checkComposerControlsAndLimits(provider,guest,shell,until,capture
     assert.equal(await guest.executeJavaScript("document.querySelector('#jc-fix-effort').textContent"),spec.effortPick);
   }
 
-  // Usage limit detection: banner shows immediately with warning tone and never leaves waiting spinner running
+  // Usage limit detection: banner shows immediately with warning tone, blocks send without clicking provider Send, and preserves draft
   await guest.executeJavaScript(`(()=>{
+    window.__jcLimitSendClicks=0;
+    const sendBtn=document.querySelector('button[aria-label*="Send" i],[data-testid="send-button"]');
+    if (sendBtn) sendBtn.addEventListener('click',()=>{ window.__jcLimitSendClicks++; });
     const b=document.createElement('div'); b.id='jc-limit-fixture';
     b.innerHTML='<span>You’ve hit your limit for ${provider} messages.</span> <span>Resets Nov 25 at 5:00 AM.</span> <a href="/usage">View your usage details.</a>';
     document.body.append(b);
@@ -494,9 +517,29 @@ async function checkComposerControlsAndLimits(provider,guest,shell,until,capture
     await capture('composer-controls-light.png');
     await dispatch('appearance',{mode:'system'});
   }
+  const savedDraft=await read("document.querySelector('#chat-draft').value");
+  await read(`(()=>{ const d=document.querySelector('#chat-draft'); d.value='Blocked by quota'; d.dispatchEvent(new Event('input')); d.form.requestSubmit(); })()`);
+  await until(()=>read(`document.querySelector('#chat-draft').value==='Blocked by quota' && document.querySelector('.typing-row').hidden && document.querySelector('#chat-status').dataset.tone==='limit'`),
+    provider+' restores draft and keeps spinner hidden when send hits usage limit');
+  assert.equal(await guest.executeJavaScript("window.__jcLimitSendClicks"),0,
+    provider+' does not click provider Send button while usage limit is active');
+  await read(`(()=>{ const d=document.querySelector('#chat-draft'); d.value=${JSON.stringify(savedDraft)}; d.dispatchEvent(new Event('input')); })()`);
   await guest.executeJavaScript(`document.querySelector('#jc-controls-fixture')?.remove(); document.querySelector('#jc-limit-fixture')?.remove();`);
   await until(()=>read(`document.querySelector('.composer-controls').hidden && document.querySelector('#chat-status').dataset.tone===''`),
     provider+' cleans up composer controls and usage limit fixture');
+
+  // Missing-composer recovery on a verified session after replies exist
+  if (provider==='claude') {
+    await read(`(()=>{ const d=document.querySelector('#chat-draft'); d.value='Keep during recovery'; d.dispatchEvent(new Event('input')); })()`);
+    await guest.executeJavaScript(`(()=>{ const c=document.querySelector('[contenteditable="true"],textarea'); if(c) { window.__jcHiddenComposer=c; c.hidden=true; } })()`);
+    await until(()=>read(`!document.querySelector('#recover-chat').hidden && document.querySelector('#chat-status').textContent.includes('message box') && document.querySelector('.send-chat').disabled`),
+      'claude reveals Open provider setup when composer disappears after a reply', 5000);
+    assert.equal(await read("document.querySelector('#chat-draft').value"),'Keep during recovery','missing composer recovery preserves typed draft');
+    await guest.executeJavaScript(`if (window.__jcHiddenComposer) { window.__jcHiddenComposer.hidden=false; delete window.__jcHiddenComposer; }`);
+    await until(()=>read(`document.querySelector('#recover-chat').hidden && !document.querySelector('.send-chat').disabled`),
+      'claude hides Open provider setup once composer returns');
+    await read(`(()=>{ const d=document.querySelector('#chat-draft'); d.value=${JSON.stringify(savedDraft)}; d.dispatchEvent(new Event('input')); })()`);
+  }
 }
 
 async function checkClaudeVisualization(guest,shell,until,root,capture) {

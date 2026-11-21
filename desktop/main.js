@@ -1,4 +1,4 @@
-import { app, BaseWindow, WebContentsView, webContents, ipcMain, session, shell, dialog, Menu, nativeTheme } from 'electron';
+import { app, BaseWindow, WebContentsView, webContents, webFrameMain, ipcMain, session, shell, dialog, Menu, nativeTheme } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { writeFile, readFile, rm } from 'node:fs/promises';
@@ -85,8 +85,11 @@ const authPopups = new Set();
 const localPage = new URL('../renderer/index.html', import.meta.url).href;
 
 function publicState() {
+  const lastMsg = current?.record.messages.at(-1);
   const needsResend = current?.accountChanged && current.submittedText &&
-    (current.delivery || current.record.messages.at(-1)?.role === 'user');
+    (current.delivery || lastMsg?.role === 'user');
+  const limitUnanswered = current?.verified && current.usageLimit && !current.generating && !current.delivery
+    && current.submittedText && lastMsg?.role === 'user' && lastMsg.content === current.submittedText;
   return {
     providers: Object.values(PROVIDERS), records, screen, notice, error: lastError,
     archivePath: archive.directory,
@@ -106,7 +109,7 @@ function publicState() {
       usageLimit: current.verified ? (current.usageLimit || '') : '',
       controls: current.verified ? (current.controls || []) : [],
       checkingAfterSend: Boolean(current.verificationTimer && !current.verified),
-      missingMessage: needsResend ? current.submittedText : current.delivery?.missing ? current.delivery.text : '',
+      missingMessage: (needsResend || limitUnanswered) ? current.submittedText : current.delivery?.missing ? current.delivery.text : '',
       deliveryIssue: current.deliveryIssue || (needsResend ? 'Your ChatGPT account changed. Send your message again.' : ''),
       savedAt: current.savedAt, count: current.record.messages.length,
       resumed: current.baseline.length > 0, baselineCount:current.baseline.length, contextReady: current.contextReady,
@@ -210,6 +213,8 @@ function previewDownload(event, item, contents) {
     directory = mkdtempSync(path.join(app.getPath('temp'), 'just-chat-html-'));
   } catch (error) {
     event.preventDefault();
+    target.fileOpening = false;
+    if (!target.contents.isDestroyed()) target.contents.send('provider:file-cancel');
     fail(error);
     return;
   }
@@ -226,13 +231,16 @@ function previewDownload(event, item, contents) {
     download.cancel = () => {};
     try {
       if (!stillOpen()) return;
-      if (status !== 'completed' || item.getReceivedBytes() > maxBytes) throw new Error('The provider did not confirm the action.');
+      if (status !== 'completed' || item.getReceivedBytes() > maxBytes) throw new Error('Couldn’t open that file. Click the file card to try again.');
       const body = await readFile(filename);
       if (!stillOpen()) return;
       const preview = createDownloadedPreview(win, body);
       target.filePreview = preview;
       await preview.ready;
       if (!stillOpen()) return;
+      target.fileDownload = null;
+      target.fileOpening = false;
+      if (!target.contents.isDestroyed()) target.contents.send('provider:file-cancel');
       target.panel = 'file';
       target.fileTitle = title.slice(0, 120);
       publish();
@@ -240,12 +248,18 @@ function previewDownload(event, item, contents) {
       if (stillOpen()) {
         target.filePreview?.close();
         target.filePreview = null;
+        target.fileDownload = null;
+        target.fileOpening = false;
+        if (!target.contents.isDestroyed()) target.contents.send('provider:file-cancel');
         fail(error);
       }
     } finally {
       if (stillOpen()) {
+        const wasOpening = target.fileOpening;
         target.fileDownload = null;
         target.fileOpening = false;
+        if (!target.contents.isDestroyed()) target.contents.send('provider:file-cancel');
+        if (wasOpening) publish();
       }
       await rm(directory, { recursive: true, force: true }).catch(() => {});
     }
@@ -267,8 +281,10 @@ function getSession(provider) {
       const signingIn = (auth && details.webContentsId === auth.view.webContents.id) || authPopups.has(details.webContentsId);
       let result = requestDecision(provider, details, canSend && target.verified, { signingIn });
       // The first turn can replace a provider's header during an in-page navigation.
-      // Hold the original request until the same document supplies fresh evidence.
-      if (result.cancel && canSend && (target.sending || Date.now() - target.sentAt < 10000) && !target.verified && !requestDecision(provider, details, true).cancel) {
+      // Hold the original request only for the verified document that initiated send.
+      if (result.cancel && canSend && target.documentVersion === target.sentDocumentVersion
+        && (target.sending || Boolean(target.verificationTimer)) && Date.now() - target.sentAt < 10000
+        && !target.verified && !requestDecision(provider, details, true).cancel) {
         const documentVersion = target.documentVersion;
         const recordId = target.record.id;
         try {
@@ -403,7 +419,7 @@ async function openProvider(providerId, existingId) {
   const ses = await providerSession(provider);
   const contents = await attachProviderGuest(provider, ses);
   current = {
-    contents, record, documentVersion: 0, sessionId: randomUUID(), panel: '', panelVersion: 0, liveKeys: {}, sending: false, generating: false, usageLimit: '', controls: [], baseline: structuredClone(record.messages), verified: false,
+    contents, record, documentVersion: 0, sentDocumentVersion: -1, sessionId: randomUUID(), panel: '', panelVersion: 0, liveKeys: {}, sending: false, generating: false, usageLimit: '', controls: [], baseline: structuredClone(record.messages), verified: false,
     evidence: 'Waiting for the provider', loading: true, savedAt: null,
     pending: Promise.resolve(), contextReady: false, sessionMessages: [], prefix: existingId ? resumePrefix(record) : '',
   };
@@ -431,9 +447,9 @@ async function openProvider(providerId, existingId) {
     target.liveKeys = {}; target.generating = false;
     target.verified = false; target.evidence = 'Checking native private mode'; publish();
   });
-  contents.on('did-navigate-in-page', (_event,_url,isMainFrame) => {
-    if (current !== target || !isMainFrame) return;
-    const pathname = new URL(contents.getURL()).pathname;
+  function syncConversationRoute(url) {
+    let pathname = '';
+    try { pathname = new URL(url).pathname; } catch { return; }
     const nativeKey = pathname.match(/\/(?:chat|c)\/([a-z0-9-]{16,})/i)?.[1] || 'new';
     if (target.nativeKey && target.nativeKey !== 'new' && target.nativeKey !== nativeKey) {
       // A new conversation in the official UI must not overwrite its predecessor.
@@ -443,8 +459,35 @@ async function openProvider(providerId, existingId) {
       target.baseline = []; target.sessionMessages = []; target.turnKeys = []; target.prefix = ''; target.contextReady = false; target.savedAt = null;
     }
     target.nativeKey = nativeKey;
+  }
+  contents.on('did-navigate', (_event, url) => {
+    if (current !== target) return;
+    syncConversationRoute(url);
+    publish();
+  });
+  contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+    if (current !== target || !isMainFrame) return;
+    syncConversationRoute(url || contents.getURL());
     contents.send('provider:check');
     publish();
+  });
+  contents.on('will-frame-navigate', details => {
+    if (current !== target || details.isMainFrame || target.panel !== 'file' || target.filePreview || target.fileFrameTreeNodeId == null) return;
+    if (details.frame?.frameTreeNodeId === target.fileFrameTreeNodeId && !isAllowedHostedFileURL(provider.id, details.url)) {
+      details.preventDefault();
+      closePanel(target);
+      notify('The file preview left its allowed address and was closed.');
+    }
+  });
+  contents.on('did-frame-navigate', (_event, url, _code, _status, isMainFrame, frameProcessId, frameRoutingId) => {
+    if (current !== target || isMainFrame || target.panel !== 'file' || target.filePreview || target.fileFrameTreeNodeId == null) return;
+    const navFrame = webFrameMain.fromId(frameProcessId, frameRoutingId);
+    if (navFrame && navFrame.frameTreeNodeId !== target.fileFrameTreeNodeId) return;
+    const frame = navFrame || contents.mainFrame.framesInSubtree.find(f => f.frameTreeNodeId === target.fileFrameTreeNodeId);
+    if (!frame || frame.detached || !isAllowedHostedFileURL(provider.id, frame.url || url)) {
+      closePanel(target);
+      notify('The file preview left its allowed address and was closed.');
+    }
   });
   contents.on('did-finish-load', () => {
     if (current !== target) return;
@@ -518,7 +561,7 @@ function closePanel(target) {
   const result = Boolean(target.resultKey);
   target.panelVersion++;
   target.resultKey = ''; target.resultHeight = 0;
-  target.panel = ''; target.fileOpening=false; target.fileTitle='';
+  target.panel = ''; target.fileOpening=false; target.fileTitle=''; target.fileFrameTreeNodeId=null;
   const download = target.fileDownload;
   target.fileDownload = null;
   download?.cancel();
@@ -593,9 +636,35 @@ ipcMain.on('provider:file-opening',(event,key)=>{
     publish();
   }
 });
-ipcMain.on('provider:file-ready',(event,key,title)=>{
+function isAllowedHostedFileURL(providerId, raw, { allowInitialBlank = false } = {}) {
+  try {
+    if (allowInitialBlank && (!raw || raw === 'about:blank')) return true;
+    if (raw === 'about:srcdoc' || /^data:text\/html[;,]/i.test(raw)) return true;
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'blob:') {
+      return parsed.origin === 'null' || providerFor(providerId).hosts.includes(new URL(parsed.origin).hostname);
+    }
+    return providerId === 'claude' && parsed.protocol === 'https:' && parsed.hostname === 'www.claudeusercontent.com'
+      && !parsed.username && !parsed.password && !parsed.port;
+  } catch { return false; }
+}
+ipcMain.on('provider:file-ready',(event,key,title,frameToken,frameUrl)=>{
   if (!isCurrentSender(event) || !current.fileOpening || current.fileDownload || current.resultKey!==key || typeof title!=='string') return;
-  current.fileOpening=false; current.panel='file'; current.fileTitle=title.slice(0,120); publish();
+  const providerId = current.record.provider;
+  const subframes = current.contents.mainFrame.framesInSubtree.filter(f => f !== current.contents.mainFrame && !f.detached);
+  let frame = typeof frameToken === 'string' && frameToken
+    ? subframes.find(f => f.frameToken === frameToken)
+    : null;
+  if (!frame && typeof frameUrl === 'string' && isAllowedHostedFileURL(providerId, frameUrl)) {
+    frame = subframes.find(f => f.url === frameUrl && isAllowedHostedFileURL(providerId, f.url));
+  }
+  const declaredOk = typeof frameUrl === 'string' && isAllowedHostedFileURL(providerId, frameUrl);
+  if (!frame || !declaredOk || !isAllowedHostedFileURL(providerId, frame.url, { allowInitialBlank: true })) {
+    closePanel(current);
+    notify('Couldn’t open that file. Click the file card to try again.');
+    return;
+  }
+  current.fileOpening=false; current.fileFrameTreeNodeId=frame.frameTreeNodeId; current.panel='file'; current.fileTitle=title.slice(0,120); publish();
 });
 ipcMain.on('provider:file-ended',(event,key)=>{
   if (!isCurrentSender(event) || !current.fileOpening || current.fileDownload || current.resultKey!==key) return;
@@ -603,7 +672,7 @@ ipcMain.on('provider:file-ended',(event,key)=>{
   if (!current.verified) {
     closePanel(current);
     publish();
-  } else notify('The provider did not confirm the action.');
+  } else notify('Couldn’t open that file. Click the file card to try again.');
 });
 // Embedded documents and media keep their native event handlers. Reveal the
 // guest once its final response has painted. Chromium can acknowledge a new
@@ -627,12 +696,13 @@ ipcMain.on('provider:state', (event, value) => {
   if (typeof value.composerReady === 'boolean') current.composerReady = value.composerReady;
   if (typeof value.generating === 'boolean') current.generating = value.generating;
   current.activity = typeof value.activity==='string' ? value.activity.slice(0,180) : '';
+  const prevLimit = current.usageLimit;
   current.usageLimit = current.verified && typeof value.usageLimit === 'string' ? value.usageLimit.trim().slice(0, 200) : '';
+  if (prevLimit && !current.usageLimit && current.deliveryIssue === prevLimit) current.deliveryIssue = '';
   current.controls = current.verified ? sanitizeControls(value.controls) : [];
-  if (current.usageLimit && !current.generating && current.delivery) {
+  if (current.usageLimit && !current.generating && current.delivery?.commandDone) {
     clearTimeout(current.delivery.timer);
     current.delivery.missing = true;
-    current.delivery.onEcho?.();
     current.sending = false;
     current.deliveryIssue ||= current.usageLimit;
   }
@@ -885,10 +955,12 @@ async function dispatch(action, payload = {}) {
       target.lastSubmittedStart = delivery.retry?.index ?? delivery.start;
       target.delivery = delivery;
       target.sentAt = Date.now();
+      target.sentDocumentVersion = target.documentVersion;
       target.submittedText = payload.text; target.accountChanged = false;
       target.sending = true; target.deliveryIssue = ''; publish();
       try {
         await providerCommand(target, 'send', payload.text);
+        delivery.commandDone = true;
       } catch (error) {
         if (target.delivery !== delivery && !target.deliveryIssue) return publicState();
         if (error.message !== 'The private chat didn’t respond.') {
@@ -898,14 +970,22 @@ async function dispatch(action, payload = {}) {
           publish();
           throw error;
         }
+        delivery.commandDone = true;
       }
       if (target.delivery === delivery) {
-        delivery.timer = setTimeout(() => {
-          if (current !== target || target.delivery !== delivery) return;
+        if (target.usageLimit && !target.generating) {
           delivery.missing = true;
           target.sending = false;
+          target.deliveryIssue ||= target.usageLimit;
           publish();
-        }, 12000);
+        } else {
+          delivery.timer = setTimeout(() => {
+            if (current !== target || target.delivery !== delivery) return;
+            delivery.missing = true;
+            target.sending = false;
+            publish();
+          }, 12000);
+        }
       }
       return publicState();
     }

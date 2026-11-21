@@ -84,7 +84,7 @@ export async function verifyClaudeSailfish({ shellContents:shell, current, state
       };
     })()`);
     const chat=state().current;
-    if (chat.verified) assert.equal(view.setup,false,'Provider setup appeared during a verified conversation.');
+    if (chat.verified && chat.composerReady) assert.equal(view.setup,false,'Provider setup appeared during a verified conversation.');
     assert.equal(view.source,false,'Provider activity leaked into the projected reply.');
     if (view.active) {
       const {visible,placed,single,animated,elapsed}=view.progress;

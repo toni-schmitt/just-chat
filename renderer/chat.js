@@ -123,12 +123,12 @@ export function chatPage() {
 // Drafts belong to the active provider session, including trips to Settings or History.
 export function createChat(invoke) {
   let draft = '', prepared = false, currentId, sessionId, pending = false, chat, provider, mounted;
-  let rendered = [], timer, lastTurn = '', quietAt = 0, waitingAt = 0, wasGenerating = false;
+  let rendered = [], timer, lastTurn = '', quietAt = 0, waitingAt = 0, composerMissingAt = 0, wasGenerating = false;
   let restored = '', failedText = '', editedMissing = '', writing = false;
   let echo, echoIndex;
   const activities = new Map();
   let activeActivity, replyClock;
-  let openMenu = null, controlBusy = false, menuSeq = 0, controlsSig = '';
+  let openMenu = null, controlBusy = false, menuSeq = 0, controlsSig = '', pendingControlFocus = '';
   const optionsCache = new Map();
 
   function stopReplyClock() {
@@ -248,6 +248,8 @@ export function createChat(invoke) {
     menu.style.bottom = Math.max(48, Math.round(bRect.bottom - tRect.top + 8)) + 'px';
   }
   function paintMenuOptions(menu, kind, options, loading = false) {
+    const activeEl = menu.contains(document.activeElement) ? document.activeElement.closest('.composer-option') : null;
+    const focusedLabel = activeEl?.dataset.optionLabel || '';
     menu.replaceChildren();
     if (loading && !options.length) {
       menu.append(element('div', 'composer-menu-empty', 'Loading options…'));
@@ -257,9 +259,11 @@ export function createChat(invoke) {
       menu.append(element('div', 'composer-menu-empty', 'No other options available'));
       return;
     }
+    let restoreTarget = null;
     for (const option of options) {
       const btn = element('button', 'composer-option');
       btn.type = 'button';
+      btn.dataset.optionLabel = option.label;
       btn.setAttribute('role', 'menuitemradio');
       btn.setAttribute('aria-checked', String(Boolean(option.selected)));
       btn.disabled = Boolean(option.disabled);
@@ -273,12 +277,15 @@ export function createChat(invoke) {
         check.innerHTML = checkIconSVG;
         btn.append(check);
       }
-      btn.onclick = () => { void chooseControl(kind, option.label); };
+      btn.onclick = () => { void chooseControl(kind, option.label, true); };
+      if (focusedLabel && option.label === focusedLabel && !btn.disabled) restoreTarget = btn;
       menu.append(btn);
     }
+    if (focusedLabel) (restoreTarget || menu.querySelector('.composer-option:not(:disabled)'))?.focus();
   }
-  async function chooseControl(kind, label) {
+  async function chooseControl(kind, label, restoreTriggerFocus = false) {
     const id = currentId, session = sessionId;
+    if (restoreTriggerFocus) pendingControlFocus = kind;
     closeControlMenu();
     controlBusy = true;
     controlsSig = '';
@@ -291,6 +298,10 @@ export function createChat(invoke) {
         controlBusy = false;
         controlsSig = '';
         if (chat && provider) update(chat, provider);
+        if (pendingControlFocus === kind) {
+          pendingControlFocus = '';
+          mounted?.querySelector(`.composer-pill[data-control-kind="${kind}"]:not(:disabled)`)?.focus();
+        }
       }
     }
   }
@@ -371,8 +382,8 @@ export function createChat(invoke) {
     if (sessionId !== chat.sessionId) {
       root.querySelector('.chat-thread').replaceChildren(); rendered = []; scroll.scrollTop = 0;
       sessionId = chat.sessionId; currentId = chat.id; draft = ''; pending = false; prepared = false;
-      lastTurn = ''; quietAt = waitingAt = 0; wasGenerating = false; echo=null; editedMissing = restored = failedText = '';
-      closeControlMenu(); optionsCache.clear(); controlBusy = false; controlsSig = '';
+      lastTurn = ''; quietAt = waitingAt = composerMissingAt = 0; wasGenerating = false; echo=null; editedMissing = restored = failedText = '';
+      closeControlMenu(); optionsCache.clear(); controlBusy = false; controlsSig = ''; pendingControlFocus = '';
       stopReplyClock();
       stopActivity(false);
       activities.clear();
@@ -392,6 +403,7 @@ export function createChat(invoke) {
         const menu = mounted.querySelector('.composer-menu');
         if (event.key === 'Escape') { event.preventDefault(); closeControlMenu(true); return; }
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          if (!menu?.contains(document.activeElement) && document.activeElement !== openMenu.button) return;
           const items = [...(menu?.querySelectorAll('.composer-option:not(:disabled)') || [])];
           if (!items.length) return;
           event.preventDefault();
@@ -534,7 +546,6 @@ export function createChat(invoke) {
     root.querySelector('.live-panel').hidden = !separate;
     root.querySelector('#panel-title').textContent = chat.panel === 'recovery' ? provider.name + ' setup' : chat.fileTitle || 'Original answer';
     const checkingSend=!chat.verified && (pending || chat.sending || chat.checkingAfterSend) && !chat.deliveryIssue && !chat.missingMessage;
-    root.querySelector('#recover-chat').hidden = chat.loading || chat.verified || checkingSend || separate;
     const empty = thread.querySelector('.chat-empty');
     if (empty) empty.hidden = Boolean(pending || chat.sending || chat.missingMessage);
     const last = chat.messages.at(-1);
@@ -556,6 +567,11 @@ export function createChat(invoke) {
     const stalled = waiting && !chat.generating && !chat.sending && !pending && now >= waitingAt + 90000;
     const busy = (chat.verified || checkingSend) && !chat.deliveryIssue && !chat.missingMessage && !restored && !limited
       && (pending || chat.sending || chat.generating || (waiting && !stalled) || now < quietAt);
+    const missingComposerIdle = chat.verified && !chat.composerReady && !chat.loading && !busy && !checkingSend;
+    if (missingComposerIdle) composerMissingAt ||= now;
+    else composerMissingAt = 0;
+    const composerLost = Boolean(composerMissingAt && now >= composerMissingAt + 1500);
+    root.querySelector('#recover-chat').hidden = chat.loading || checkingSend || separate || (chat.verified && !composerLost);
     const typing = !separate && busy;
     const activity = updateActivity(thread, turns, displayed, busy);
     const dots = root.querySelector('.typing-row');
@@ -567,13 +583,14 @@ export function createChat(invoke) {
     writing = Boolean(typing);
     thread.classList.toggle('writing', writing);
     clearTimeout(timer);
-    const deadline = waiting && !stalled ? waitingAt + 90000 : quietAt;
-    if (deadline > now) timer = setTimeout(() => { if (mounted.isConnected) update(chat, provider); }, deadline - now + 1);
+    const deadlines = [waiting && !stalled ? waitingAt + 90000 : 0, quietAt, composerMissingAt && !composerLost ? composerMissingAt + 1500 : 0].filter(d => d > now);
+    if (deadlines.length) timer = setTimeout(() => { if (mounted.isConnected) update(chat, provider); }, Math.min(...deadlines) - now + 1);
     const missing = chat.missingMessage && chat.missingMessage !== editedMissing;
     root.querySelector('#edit-missing').hidden = !missing && !failedText;
-    const statusText = chat.deliveryIssue || restored || (missing ? 'Your message hasn’t appeared in this chat yet.'
-      : chat.usageLimit ? chat.usageLimit
+    const statusText = chat.deliveryIssue || restored || (chat.usageLimit ? chat.usageLimit
+      : missing ? 'Your message hasn’t appeared in this chat yet.'
       : chat.loading ? 'Opening private chat…' : !chat.verified && !checkingSend ? 'Turn on private mode to send a message.'
+      : composerLost ? 'Just Chat couldn’t find the message box. Open provider setup to check.'
       : chat.needsContext ? 'Add your saved messages to continue.' : !chat.composerReady && !displayed.length ? 'Opening the message box…'
       : stalled ? 'No reply yet.' : '');
     const statusEl = root.querySelector('#chat-status');
