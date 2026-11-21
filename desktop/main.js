@@ -103,6 +103,8 @@ function publicState() {
       panelVersion: current.panelVersion, resultKey: current.resultKey, resultHeight: current.resultHeight,
       composerReady: current.composerReady, generating: current.generating, sending: current.sending,
       activity: current.verified && current.generating ? current.activity : '',
+      usageLimit: current.verified ? (current.usageLimit || '') : '',
+      controls: current.verified ? (current.controls || []) : [],
       checkingAfterSend: Boolean(current.verificationTimer && !current.verified),
       missingMessage: needsResend ? current.submittedText : current.delivery?.missing ? current.delivery.text : '',
       deliveryIssue: current.deliveryIssue || (needsResend ? 'Your ChatGPT account changed. Send your message again.' : ''),
@@ -401,7 +403,7 @@ async function openProvider(providerId, existingId) {
   const ses = await providerSession(provider);
   const contents = await attachProviderGuest(provider, ses);
   current = {
-    contents, record, documentVersion: 0, sessionId: randomUUID(), panel: '', panelVersion: 0, liveKeys: {}, sending: false, generating: false, baseline: structuredClone(record.messages), verified: false,
+    contents, record, documentVersion: 0, sessionId: randomUUID(), panel: '', panelVersion: 0, liveKeys: {}, sending: false, generating: false, usageLimit: '', controls: [], baseline: structuredClone(record.messages), verified: false,
     evidence: 'Waiting for the provider', loading: true, savedAt: null,
     pending: Promise.resolve(), contextReady: false, sessionMessages: [], prefix: existingId ? resumePrefix(record) : '',
   };
@@ -424,7 +426,7 @@ async function openProvider(providerId, existingId) {
         if(current===target && !target.verified) publish();
       },2000);
     }
-    if (!_inPlace) { target.documentVersion++; target.resultStyle = null; }
+    if (!_inPlace) { target.documentVersion++; target.resultStyle = null; target.usageLimit = ''; target.controls = []; }
     if (target.resultKey) closePanel(target);
     target.liveKeys = {}; target.generating = false;
     target.verified = false; target.evidence = 'Checking native private mode'; publish();
@@ -435,7 +437,7 @@ async function openProvider(providerId, existingId) {
     const nativeKey = pathname.match(/\/(?:chat|c)\/([a-z0-9-]{16,})/i)?.[1] || 'new';
     if (target.nativeKey && target.nativeKey !== 'new' && target.nativeKey !== nativeKey) {
       // A new conversation in the official UI must not overwrite its predecessor.
-      target.submittedText = ''; target.accountChanged = false;
+      target.submittedText = ''; target.accountChanged = false; target.usageLimit = ''; target.controls = [];
       target.record = newConversation(provider.id); target.sessionId = randomUUID();
       clearTimeout(target.delivery?.timer); target.delivery = null; target.sending = false; target.deliveryIssue = '';
       target.baseline = []; target.sessionMessages = []; target.turnKeys = []; target.prefix = ''; target.contextReady = false; target.savedAt = null;
@@ -526,18 +528,53 @@ function closePanel(target) {
   if (result && !target.contents.isDestroyed()) target.contents.send('provider:close-result');
 }
 
+function sanitizeControls(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const kind = item.kind === 'model' || item.kind === 'effort' ? item.kind : '';
+    const controlType = item.controlType === 'menu' || item.controlType === 'toggle' ? item.controlType : '';
+    const label = typeof item.label === 'string' ? item.label.trim().slice(0, 64) : '';
+    if (!kind || !controlType || !label || seen.has(kind)) continue;
+    seen.add(kind);
+    const clean = { kind, label, controlType, disabled: Boolean(item.disabled) };
+    if (controlType === 'toggle') clean.active = Boolean(item.active);
+    out.push(clean);
+  }
+  return out;
+}
+function sanitizeControlOptions(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const label = typeof item.label === 'string' ? item.label.trim().slice(0, 64) : '';
+    if (!label) continue;
+    out.push({
+      label,
+      description: typeof item.description === 'string' ? item.description.trim().slice(0, 90) : '',
+      selected: Boolean(item.selected),
+      disabled: Boolean(item.disabled),
+    });
+    if (out.length >= 24) break;
+  }
+  return out;
+}
+
 function providerCommand(target, action, value) {
   const id = randomUUID();
   return new Promise((resolve, reject) => {
     const delivery = action === 'send' ? target.delivery : null;
-    function finish(error) {
+    function finish(error, data) {
       if (delivery) delete delivery.onEcho;
       clearTimeout(timer);
       ipcMain.removeListener('provider:reply', onReply);
-      if (error) reject(new Error(String(error).slice(0, 300))); else resolve();
+      if (error) reject(new Error(String(error).slice(0, 300))); else resolve(data);
     }
-    function onReply(event, request, error) {
-      if (request === id && current === target && isCurrentSender(event)) finish(error);
+    function onReply(event, request, error, data) {
+      if (request === id && current === target && isCurrentSender(event)) finish(error, data);
     }
     const timer = setTimeout(() => finish(action === 'send' ? 'The private chat didn’t respond.' : 'The provider did not confirm the action.'), action === 'verify' ? 1500 : 10000);
     if (delivery) delivery.onEcho = () => finish();
@@ -590,6 +627,15 @@ ipcMain.on('provider:state', (event, value) => {
   if (typeof value.composerReady === 'boolean') current.composerReady = value.composerReady;
   if (typeof value.generating === 'boolean') current.generating = value.generating;
   current.activity = typeof value.activity==='string' ? value.activity.slice(0,180) : '';
+  current.usageLimit = current.verified && typeof value.usageLimit === 'string' ? value.usageLimit.trim().slice(0, 200) : '';
+  current.controls = current.verified ? sanitizeControls(value.controls) : [];
+  if (current.usageLimit && !current.generating && current.delivery) {
+    clearTimeout(current.delivery.timer);
+    current.delivery.missing = true;
+    current.delivery.onEcho?.();
+    current.sending = false;
+    current.deliveryIssue ||= current.usageLimit;
+  }
   if ((!current.verified && current.resultKey && !current.fileOpening && current.panel!=='file') || (current.verified && current.composerReady && current.panel === 'recovery')) {
     closePanel(current); setVisible();
   }
@@ -872,6 +918,21 @@ async function dispatch(action, payload = {}) {
       try { await providerCommand(target,'widget-control',{key:payload.key,control:payload.control,value:String(payload.value ?? '').slice(0,10000)}); }
       finally { target.activatingKey=null; }
       return;
+    }
+    case 'control-options': {
+      const target = current;
+      if (screen !== 'provider' || !target?.verified || target.record.id !== payload.id || target.generating || target.sending
+        || !['model', 'effort'].includes(payload.kind)) throw new Error('Controls aren’t available right now.');
+      const reply = await providerCommand(target, 'control-options', { kind: payload.kind });
+      return { options: sanitizeControlOptions(reply?.options) };
+    }
+    case 'control-select': {
+      const target = current;
+      if (screen !== 'provider' || !target?.verified || target.record.id !== payload.id || target.generating || target.sending
+        || !['model', 'effort'].includes(payload.kind)) throw new Error('Controls aren’t available right now.');
+      const label = typeof payload.label === 'string' ? payload.label.trim().slice(0, 120) : '';
+      await providerCommand(target, 'control-select', { kind: payload.kind, label });
+      return publicState();
     }
     case 'panel': {
       const target = current;

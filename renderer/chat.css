@@ -29,21 +29,47 @@
 .chat-table tbody tr:hover td { background:color-mix(in srgb,var(--subtle) 55%,transparent); }
 .answer-actions { display:flex; align-items:center; gap:12px; margin-top:10px; }
 .chat-link { font-size:12px; padding:3px 0; }
-.chat-copy { display:inline-flex; align-items:center; gap:5px; padding:3px 7px; border-radius:6px; color:var(--muted); transition:background-color 110ms ease,color 110ms ease; }
+.chat-copy { display:inline-flex; align-items:center; gap:5px; padding:3px 7px; border-radius:6px; color:var(--muted); transition:background-color 110ms ease; }
 .chat-copy:hover { background:var(--hover); color:var(--text); text-decoration:none; }
 .chat-icon { width:14px; height:14px; flex:none; }
 button.chat-link:not(.chat-copy):hover { text-decoration:underline; }
 .inline-result > button.chat-link { display:inline-flex; align-items:center; gap:6px; margin-top:8px; padding:6px 12px; border:1px solid var(--border); border-radius:8px; background:var(--surface); color:var(--still-ink); font-size:13px; font-weight:500; text-decoration:none; transition:background-color 120ms ease,border-color 120ms ease; }
 .inline-result > button.chat-link:hover { background:var(--hover); border-color:var(--field-border); text-decoration:none; }
 .live-result { background:var(--still-wash); color:var(--still-ink); padding:8px 12px; border-radius:8px; font-weight:550; }
-.chat-bottom { padding-block:8px 18px; }
+.chat-bottom { position:relative; padding-block:8px 18px; }
 #chat-status { font-size:13px; margin:0 0 6px; color:var(--muted); }
 #chat-status:empty { display:none; }
+#chat-status[data-tone="limit"] { display:flex; align-items:center; gap:8px; padding:8px 12px; margin:0 0 8px; border-radius:10px; background:var(--warning-bg); color:var(--warning); border:1px solid color-mix(in srgb,var(--warning) 28%,transparent); font-weight:500; line-height:1.4; }
 #recover-chat { margin-bottom:6px; }
 .chat-composer { display:flex; align-items:flex-end; gap:12px; padding:12px; background:var(--surface); border:1px solid var(--border); border-radius:17px; }
+.chat-composer:has(.composer-controls:not([hidden])) { flex-direction:column; align-items:stretch; gap:8px; padding:12px 12px 10px; }
 .chat-composer:focus-within { border-color:var(--still-ink); }
 .chat-composer textarea { font:inherit; line-height:1.5; color:inherit; background:none; border:none; outline:none; flex:1; min-width:0; resize:none; padding:2px 4px; field-sizing:content; max-height:160px; }
-.send-chat { width:36px; height:36px; border-radius:50%; background:var(--accent); color:var(--accent-text); font-size:21px; }
+.composer-bar { display:flex; align-items:center; gap:8px; }
+.chat-composer:has(.composer-controls:not([hidden])) .composer-bar { width:100%; }
+.composer-controls { order:1; display:flex; align-items:center; gap:6px; flex-wrap:wrap; min-width:0; margin-inline-end:auto; }
+.composer-controls[hidden] { display:none; }
+.composer-pill { display:inline-flex; align-items:center; gap:5px; height:28px; max-width:210px; padding:0 9px; border:1px solid transparent; border-radius:8px; background:transparent; color:var(--muted); font:500 12.5px/1 System,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; cursor:pointer; transition:background-color 110ms ease,border-color 110ms ease; }
+.composer-pill:hover:not(:disabled),.composer-pill[aria-expanded="true"] { background:var(--hover); color:var(--text); }
+.composer-pill[aria-pressed="true"] { background:var(--still-wash); color:var(--still-ink); border-color:color-mix(in srgb,var(--still-ink) 28%,transparent); }
+.composer-pill:disabled { opacity:.5; cursor:default; }
+.composer-pill:focus-visible { outline:2px solid var(--focus); outline-offset:1px; }
+.composer-pill-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.composer-pill-icon { display:inline-flex; align-items:center; flex:none; }
+.composer-chevron { width:13px; height:13px; transition:transform 120ms ease; }
+.composer-pill[aria-expanded="true"] .composer-chevron { transform:rotate(180deg); }
+.composer-menu { position:absolute; z-index:20; min-width:210px; max-width:min(320px,calc(100% - 40px)); max-height:280px; overflow:auto; padding:5px; border:1px solid var(--border); border-radius:12px; background:var(--surface); box-shadow:0 12px 32px var(--shadow),0 2px 6px var(--shadow); }
+.composer-menu[hidden] { display:none; }
+.composer-menu-empty { padding:9px 11px; font-size:12.5px; color:var(--muted); }
+.composer-option { display:flex; align-items:center; justify-content:space-between; gap:10px; width:100%; padding:7px 10px; border:0; border-radius:8px; background:transparent; color:var(--text); text-align:start; cursor:pointer; transition:background-color 90ms ease; }
+.composer-option:hover:not(:disabled),.composer-option:focus-visible { background:var(--hover); outline:none; }
+.composer-option[aria-checked="true"] { background:var(--subtle); }
+.composer-option:disabled { opacity:.45; cursor:default; }
+.composer-option-copy { display:flex; flex-direction:column; gap:2px; min-width:0; }
+.composer-option-label { font-size:13px; font-weight:500; line-height:1.3; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.composer-option-desc { font-size:11.5px; line-height:1.35; color:var(--muted); }
+.composer-option-check { flex:none; display:inline-flex; color:var(--still-ink); }
+.send-chat { order:2; flex:none; width:36px; height:36px; border-radius:50%; background:var(--accent); color:var(--accent-text); font-size:21px; }
 .chat-empty { text-align:center; margin-top:clamp(32px,15vh,150px); }
 .chat-empty img { width:62px; }
 .chat-empty h2 { font-weight:500; letter-spacing:-.04em; font-size:30px; }
@@ -80,7 +106,7 @@ button.chat-link:not(.chat-copy):hover { text-decoration:underline; }
 @keyframes reply-hover { 0%,100% { transform:translateY(1px); } 50% { transform:translateY(-8px); } }
 @media (prefers-reduced-motion:reduce) {
   .typing-orb { animation:none; }
-  .reply-activity summary i { transition:none; }
+  .reply-activity summary i,.composer-chevron { transition:none; }
 }
 .chat-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 .writing > .assistant:last-child .answer-actions { visibility:hidden; }

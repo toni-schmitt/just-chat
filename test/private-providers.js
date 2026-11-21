@@ -134,6 +134,29 @@ export async function verifyPrivateSessions(context) {
   const { dispatch, state } = context;
   const requested = process.argv.filter(arg => arg.startsWith('--provider=')).map(arg => arg.slice(11));
   const providers = requested.length ? requested : ['claude', 'chatgpt', 'mistral'];
+  if (process.argv.includes('--controls')) {
+    let ok = 0;
+    for (const provider of providers) {
+      try {
+        await dispatch('new', { provider });
+        await waitFor(() => state().current.verified && state().current.composerReady, 18000, 'Native private mode was not verified.');
+        await delay(1200);
+        const cur = state().current;
+        const details = { provider, controls: cur.controls, usageLimit: cur.usageLimit || '' };
+        details.menus = {};
+        for (const control of cur.controls || []) {
+          if (control.controlType !== 'menu') continue;
+          const res = await dispatch('control-options', { id: cur.id, kind: control.kind });
+          details.menus[control.kind] = res.options;
+        }
+        console.log('Controls check:', JSON.stringify(details));
+        ok++;
+      } catch (error) {
+        console.error(provider + ' controls check failed:', error.message);
+      }
+    }
+    return ok === providers.length;
+  }
   if (process.argv.includes('--sailfish-matrix')) {
     const { verifyMatrix } = await import('./sailfish-matrix.js');
     return verifyMatrix(context, submit, providers);

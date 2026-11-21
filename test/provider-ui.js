@@ -5,6 +5,7 @@ export async function checkFileAndDiagram(provider,guest,shell,until,current,cap
   const read=code=>shell.executeJavaScript(code);
   const root="document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot";
   await checkUnifiedElements(provider,guest,shell,until,root,capture,dispatch);
+  await checkComposerControlsAndLimits(provider,guest,shell,until,capture,dispatch);
   if(provider==='claude') {
     await checkClaudeVisualization(guest,shell,until,root,capture);
     await guest.executeJavaScript(`(()=>{
@@ -369,6 +370,133 @@ async function checkUnifiedElements(provider,guest,shell,until,root,capture,disp
   }
   await guest.executeJavaScript(`document.querySelector('#jc-unified-fixture')?.remove()`);
   await until(()=>read(`!${root}?.querySelector('#jc-unified-fixture')`),provider+' cleans up unified elements fixture');
+}
+
+async function checkComposerControlsAndLimits(provider,guest,shell,until,capture,dispatch) {
+  const read=code=>shell.executeJavaScript(code);
+  const spec = provider==='claude'
+    ? { modelTestId:'model-selector-dropdown', models:['Opus 5.5','Sonnet 4.6'], effortKind:'menu', efforts:['Low','Medium','High'], effortStart:'Medium', effortPick:'High' }
+    : provider==='chatgpt'
+      ? { modelTestId:'model-switcher-dropdown-button', models:['ChatGPT 5.2','GPT-5 mini'], effortKind:'menu', efforts:['Instant','Thinking','Pro'], effortStart:'Instant', effortPick:'Thinking' }
+      : { modelTestId:'model-selector', models:['Mistral Large','Mistral Small'], effortKind:'toggle', effortStart:'Think' };
+  await guest.executeJavaScript(`(()=>{
+    document.querySelector('#jc-controls-fixture')?.remove();
+    const spec=${JSON.stringify(spec)};
+    const box=document.createElement('div');
+    box.id='jc-controls-fixture';
+    const mBtn=document.createElement('button');
+    mBtn.id='jc-fix-model';
+    mBtn.dataset.testid=spec.modelTestId;
+    mBtn.setAttribute('aria-haspopup','menu');
+    mBtn.setAttribute('aria-expanded','false');
+    mBtn.textContent=spec.models[0];
+    let openPop=null;
+    function closePop() {
+      openPop?.remove(); openPop=null;
+      mBtn.setAttribute('aria-expanded','false');
+      eBtn.setAttribute('aria-expanded','false');
+    }
+    mBtn.onclick=()=>{
+      if (openPop && openPop.dataset.owner==='model') { closePop(); return; }
+      closePop();
+      mBtn.setAttribute('aria-expanded','true');
+      const pop=document.createElement('div'); pop.setAttribute('role','menu'); pop.dataset.owner='model';
+      for (const name of [...spec.models,'Upgrade']) {
+        const item=document.createElement('button');
+        item.setAttribute('role',name==='Upgrade'?'menuitem':'menuitemradio');
+        if (name!=='Upgrade') item.setAttribute('aria-checked',String(mBtn.textContent===name));
+        item.innerHTML=name==='Upgrade'?'Upgrade':'<div>'+name+'</div><div>Fast private replies</div>';
+        item.onclick=()=>{ if(name!=='Upgrade') mBtn.textContent=name; closePop(); };
+        pop.append(item);
+      }
+      openPop=pop; document.body.append(pop);
+    };
+    const eBtn=document.createElement('button');
+    eBtn.id='jc-fix-effort';
+    if (spec.effortKind==='toggle') {
+      eBtn.setAttribute('aria-pressed','false');
+      eBtn.textContent=spec.effortStart;
+      eBtn.onclick=()=>{ eBtn.setAttribute('aria-pressed',String(eBtn.getAttribute('aria-pressed')!=='true')); };
+    } else {
+      eBtn.setAttribute('aria-label','Thinking effort');
+      eBtn.setAttribute('aria-haspopup','menu');
+      eBtn.setAttribute('aria-expanded','false');
+      eBtn.textContent=spec.effortStart;
+      eBtn.onclick=()=>{
+        if (openPop && openPop.dataset.owner==='effort') { closePop(); return; }
+        closePop();
+        eBtn.setAttribute('aria-expanded','true');
+        const pop=document.createElement('div'); pop.setAttribute('role','menu'); pop.dataset.owner='effort';
+        for (const name of spec.efforts) {
+          const item=document.createElement('button');
+          item.setAttribute('role','menuitemradio');
+          item.setAttribute('aria-checked',String(eBtn.textContent===name));
+          item.textContent=name;
+          item.onclick=()=>{ eBtn.textContent=name; closePop(); };
+          pop.append(item);
+        }
+        openPop=pop; document.body.append(pop);
+      };
+    }
+    document.addEventListener('keydown',e=>{ if(e.key==='Escape') closePop(); });
+    box.append(mBtn,eBtn);
+    document.body.append(box);
+  })()`);
+
+  await until(()=>read(`document.querySelector('.composer-pill[data-control-kind="model"] .composer-pill-label')?.textContent===${JSON.stringify(spec.models[0])} &&
+    document.querySelector('.composer-pill[data-control-kind="effort"] .composer-pill-label')?.textContent===${JSON.stringify(spec.effortStart)}`),
+    provider+' shows native model and effort pills in the unified composer');
+  assert.equal(await read("document.querySelector('#chat-draft').form.querySelector('button').classList.contains('send-chat')"),true,
+    provider+' keeps send button first in composer form DOM');
+
+  // Open model menu, verify Upgrade is filtered out, and switch models
+  await read("document.querySelector('.composer-pill[data-control-kind=\"model\"]').click()");
+  await until(()=>read(`!document.querySelector('.composer-menu').hidden && document.querySelectorAll('.composer-option').length===${spec.models.length}`),
+    provider+' opens unified model menu without provider upgrade promos');
+  if (provider==='chatgpt' && dispatch) {
+    await dispatch('appearance',{mode:'dark'});
+    await until(()=>read("getComputedStyle(document.querySelector('.unified-chat')).backgroundColor==='rgb(36, 41, 37)'"),'dark appearance for composer controls');
+    await capture('composer-controls-dark.png');
+  }
+  await read(`[...document.querySelectorAll('.composer-option')].find(b=>b.textContent.includes(${JSON.stringify(spec.models[1])})).click()`);
+  await until(()=>read(`document.querySelector('.composer-pill[data-control-kind="model"] .composer-pill-label')?.textContent===${JSON.stringify(spec.models[1])}`),
+    provider+' updates unified model pill after selection');
+  assert.equal(await guest.executeJavaScript("document.querySelector('#jc-fix-model').textContent"),spec.models[1],
+    provider+' forwards model selection to the hidden provider page');
+
+  // Switch effort (toggle for Mistral, menu for Claude/ChatGPT)
+  if (spec.effortKind==='toggle') {
+    await read("document.querySelector('.composer-pill[data-control-kind=\"effort\"]').click()");
+    await until(()=>read("document.querySelector('.composer-pill[data-control-kind=\"effort\"]')?.getAttribute('aria-pressed')==='true'"),
+      provider+' toggles thinking effort pill');
+    assert.equal(await guest.executeJavaScript("document.querySelector('#jc-fix-effort').getAttribute('aria-pressed')"),'true');
+  } else {
+    await read("document.querySelector('.composer-pill[data-control-kind=\"effort\"]').click()");
+    await until(()=>read(`!document.querySelector('.composer-menu').hidden && document.querySelectorAll('.composer-option').length===${spec.efforts.length}`),
+      provider+' opens unified effort menu');
+    await read(`[...document.querySelectorAll('.composer-option')].find(b=>b.textContent.includes(${JSON.stringify(spec.effortPick)})).click()`);
+    await until(()=>read(`document.querySelector('.composer-pill[data-control-kind="effort"] .composer-pill-label')?.textContent===${JSON.stringify(spec.effortPick)}`),
+      provider+' updates unified effort pill after selection');
+    assert.equal(await guest.executeJavaScript("document.querySelector('#jc-fix-effort').textContent"),spec.effortPick);
+  }
+
+  // Usage limit detection: banner shows immediately with warning tone and never leaves waiting spinner running
+  await guest.executeJavaScript(`(()=>{
+    const b=document.createElement('div'); b.id='jc-limit-fixture';
+    b.innerHTML='<span>You’ve hit your limit for ${provider} messages.</span> <span>Resets Nov 25 at 5:00 AM.</span> <a href="/usage">View your usage details.</a>';
+    document.body.append(b);
+  })()`);
+  await until(()=>read(`document.querySelector('#chat-status').dataset.tone==='limit' && document.querySelector('#chat-status').textContent.includes('Resets Nov 25 at 5:00 AM.') && document.querySelector('.typing-row').hidden`),
+    provider+' surfaces provider usage limit immediately without waiting indefinitely');
+  if (provider==='chatgpt' && dispatch) {
+    await dispatch('appearance',{mode:'light'});
+    await until(()=>read("getComputedStyle(document.querySelector('.unified-chat')).backgroundColor==='rgb(255, 254, 250)'"),'light appearance for usage limit banner');
+    await capture('composer-controls-light.png');
+    await dispatch('appearance',{mode:'system'});
+  }
+  await guest.executeJavaScript(`document.querySelector('#jc-controls-fixture')?.remove(); document.querySelector('#jc-limit-fixture')?.remove();`);
+  await until(()=>read(`document.querySelector('.composer-controls').hidden && document.querySelector('#chat-status').dataset.tone===''`),
+    provider+' cleans up composer controls and usage limit fixture');
 }
 
 async function checkClaudeVisualization(guest,shell,until,root,capture) {

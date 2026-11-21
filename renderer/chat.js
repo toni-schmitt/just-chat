@@ -9,6 +9,8 @@ function element(tag, className, text) {
 
 const copyIconSVG = '<svg class="chat-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 const checkIconSVG = '<svg class="chat-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>';
+const chevronIconSVG = '<svg class="chat-icon composer-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>';
+const effortIconSVG = '<svg class="chat-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h8m4 0h4M4 17h3m4 0h9"/><circle cx="14" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>';
 
 function copyButton(label, value) {
   const button = element('button', 'chat-link chat-copy');
@@ -113,7 +115,8 @@ export function chatPage() {
     </div>
     <span class="chat-sr" id="reply-state" role="status"></span>
     <div class="chat-bottom"><p id="chat-status" role="status"></p><button type="button" class="chat-link" id="edit-missing" hidden>Edit message</button><button type="button" class="chat-link" id="recover-chat" hidden>Open provider setup</button>
-    <form class="chat-composer"><textarea id="chat-draft" rows="2" aria-label="Message"></textarea><button class="send-chat" type="submit" aria-label="Send message" title="Send message">↑</button></form></div>
+    <div class="composer-menu" role="menu" hidden></div>
+    <form class="chat-composer"><textarea id="chat-draft" rows="2" aria-label="Message"></textarea><div class="composer-bar"><button class="send-chat" type="submit" aria-label="Send message" title="Send message">↑</button><div class="composer-controls" hidden></div></div></form></div>
     </section>`;
 }
 
@@ -125,6 +128,8 @@ export function createChat(invoke) {
   let echo, echoIndex;
   const activities = new Map();
   let activeActivity, replyClock;
+  let openMenu = null, controlBusy = false, menuSeq = 0, controlsSig = '';
+  const optionsCache = new Map();
 
   function stopReplyClock() {
     clearInterval(replyClock);
@@ -213,11 +218,149 @@ export function createChat(invoke) {
     }
   }
   async function panel(mode, key) {
+    closeControlMenu();
     try {
       await invoke('panel', { id: currentId, mode, key });
       if (mode) mounted.querySelector('#close-panel').focus();
       else mounted.querySelector('textarea').focus();
     } catch {}
+  }
+
+  function closeControlMenu(restoreFocus = false) {
+    if (!openMenu) return;
+    const trigger = openMenu.button;
+    openMenu = null;
+    const menu = mounted?.querySelector('.composer-menu');
+    if (menu) { menu.hidden = true; menu.replaceChildren(); }
+    if (trigger?.isConnected) {
+      trigger.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) trigger.focus();
+    }
+  }
+  function positionControlMenu(menu, button) {
+    const bottom = mounted?.querySelector('.chat-bottom');
+    if (!bottom || !button?.isConnected) return;
+    const bRect = bottom.getBoundingClientRect();
+    const tRect = button.getBoundingClientRect();
+    const maxLeft = Math.max(0, bRect.width - 260);
+    const left = Math.min(maxLeft, Math.max(0, tRect.left - bRect.left));
+    menu.style.left = left + 'px';
+    menu.style.bottom = Math.max(48, Math.round(bRect.bottom - tRect.top + 8)) + 'px';
+  }
+  function paintMenuOptions(menu, kind, options, loading = false) {
+    menu.replaceChildren();
+    if (loading && !options.length) {
+      menu.append(element('div', 'composer-menu-empty', 'Loading options…'));
+      return;
+    }
+    if (!options.length) {
+      menu.append(element('div', 'composer-menu-empty', 'No other options available'));
+      return;
+    }
+    for (const option of options) {
+      const btn = element('button', 'composer-option');
+      btn.type = 'button';
+      btn.setAttribute('role', 'menuitemradio');
+      btn.setAttribute('aria-checked', String(Boolean(option.selected)));
+      btn.disabled = Boolean(option.disabled);
+      const copy = element('span', 'composer-option-copy');
+      copy.append(element('span', 'composer-option-label', option.label));
+      if (option.description) copy.append(element('span', 'composer-option-desc', option.description));
+      btn.append(copy);
+      if (option.selected) {
+        const check = element('span', 'composer-option-check');
+        check.setAttribute('aria-hidden', 'true');
+        check.innerHTML = checkIconSVG;
+        btn.append(check);
+      }
+      btn.onclick = () => { void chooseControl(kind, option.label); };
+      menu.append(btn);
+    }
+  }
+  async function chooseControl(kind, label) {
+    const id = currentId, session = sessionId;
+    closeControlMenu();
+    controlBusy = true;
+    controlsSig = '';
+    if (chat && provider) renderControls(mounted, Boolean(chat.panel && ['recovery','result','file'].includes(chat.panel)));
+    try {
+      await invoke('control-select', { id, kind, label });
+      if (session === sessionId) optionsCache.clear();
+    } catch {} finally {
+      if (session === sessionId) {
+        controlBusy = false;
+        controlsSig = '';
+        if (chat && provider) update(chat, provider);
+      }
+    }
+  }
+  async function toggleControlMenu(kind, button) {
+    if (openMenu?.kind === kind) { closeControlMenu(); return; }
+    closeControlMenu();
+    const menu = mounted?.querySelector('.composer-menu');
+    if (!menu) return;
+    const seq = ++menuSeq;
+    const id = currentId, session = sessionId;
+    openMenu = { kind, button, seq };
+    button.setAttribute('aria-expanded', 'true');
+    menu.setAttribute('aria-label', kind === 'model' ? 'Choose model' : 'Choose thinking effort');
+    const cached = optionsCache.get(kind) || [];
+    paintMenuOptions(menu, kind, cached, true);
+    menu.hidden = false;
+    positionControlMenu(menu, button);
+    try {
+      const result = await invoke('control-options', { id, kind });
+      if (session !== sessionId || openMenu?.seq !== seq) return;
+      const options = Array.isArray(result?.options) ? result.options : [];
+      optionsCache.set(kind, options);
+      paintMenuOptions(menu, kind, options, false);
+      positionControlMenu(menu, button);
+    } catch {
+      if (session === sessionId && openMenu?.seq === seq) closeControlMenu();
+    }
+  }
+  function renderControls(root, separate) {
+    const host = root.querySelector('.composer-controls');
+    if (!host) return;
+    const list = Array.isArray(chat.controls) && chat.verified && !separate ? chat.controls : [];
+    const locked = pending || writing || chat.sending || chat.generating || !chat.verified || controlBusy || separate;
+    if (locked || !list.some(item => item.kind === openMenu?.kind)) closeControlMenu();
+    const sig = JSON.stringify([list, locked, openMenu?.kind || '', controlBusy]);
+    if (sig === controlsSig) return;
+    controlsSig = sig;
+    host.hidden = !list.length;
+    host.replaceChildren();
+    for (const control of list) {
+      const btn = element('button', 'composer-pill');
+      btn.type = 'button';
+      btn.dataset.controlKind = control.kind;
+      btn.disabled = locked || Boolean(control.disabled);
+      const labelPrefix = control.kind === 'model' ? 'Model' : 'Thinking';
+      btn.setAttribute('aria-label', `${labelPrefix}: ${control.label}`);
+      btn.title = `${labelPrefix}: ${control.label}`;
+      if (control.kind === 'effort') {
+        const ico = element('span', 'composer-pill-icon');
+        ico.setAttribute('aria-hidden', 'true');
+        ico.innerHTML = effortIconSVG;
+        btn.append(ico);
+      }
+      btn.append(element('span', 'composer-pill-label', control.label));
+      if (control.controlType === 'toggle') {
+        btn.setAttribute('aria-pressed', String(Boolean(control.active)));
+        btn.onclick = () => { void chooseControl(control.kind, control.label); };
+      } else {
+        btn.setAttribute('aria-haspopup', 'menu');
+        const isOpen = openMenu?.kind === control.kind;
+        btn.setAttribute('aria-expanded', String(isOpen));
+        if (isOpen) openMenu.button = btn;
+        const chev = element('span', 'composer-pill-icon');
+        chev.setAttribute('aria-hidden', 'true');
+        chev.innerHTML = chevronIconSVG;
+        btn.append(chev);
+        btn.onclick = () => { void toggleControlMenu(control.kind, btn); };
+      }
+      host.append(btn);
+    }
   }
 
   function update(chatState, currentProvider) {
@@ -229,6 +372,7 @@ export function createChat(invoke) {
       root.querySelector('.chat-thread').replaceChildren(); rendered = []; scroll.scrollTop = 0;
       sessionId = chat.sessionId; currentId = chat.id; draft = ''; pending = false; prepared = false;
       lastTurn = ''; quietAt = waitingAt = 0; wasGenerating = false; echo=null; editedMissing = restored = failedText = '';
+      closeControlMenu(); optionsCache.clear(); controlBusy = false; controlsSig = '';
       stopReplyClock();
       stopActivity(false);
       activities.clear();
@@ -236,7 +380,27 @@ export function createChat(invoke) {
     if (chat.preparedPrefix && !prepared) { draft = chat.preparedPrefix + draft; prepared = true; }
     if (root !== mounted) {
       stopReplyClock();
-      mounted = root; rendered = [];
+      mounted = root; rendered = []; controlsSig = '';
+      document.addEventListener('pointerdown', event => {
+        if (!openMenu || !mounted?.isConnected) return;
+        const target = event.target;
+        if (mounted.querySelector('.composer-menu')?.contains(target) || target?.closest?.('.composer-pill')) return;
+        closeControlMenu();
+      });
+      document.addEventListener('keydown', event => {
+        if (!openMenu || !mounted?.isConnected) return;
+        const menu = mounted.querySelector('.composer-menu');
+        if (event.key === 'Escape') { event.preventDefault(); closeControlMenu(true); return; }
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          const items = [...(menu?.querySelectorAll('.composer-option:not(:disabled)') || [])];
+          if (!items.length) return;
+          event.preventDefault();
+          const idx = items.indexOf(document.activeElement);
+          const next = idx < 0 ? (event.key === 'ArrowDown' ? 0 : items.length - 1)
+            : (idx + (event.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
+          items[next].focus();
+        }
+      });
       input.oninput = () => { draft = input.value; restored = ''; syncSend(); };
       input.onkeydown = event => {
         if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); form.requestSubmit(); }
@@ -244,6 +408,7 @@ export function createChat(invoke) {
       form.onsubmit = async event => {
         event.preventDefault();
         if (form.querySelector('button').disabled) return;
+        closeControlMenu();
         const sent = draft, id = currentId, session = sessionId;
         echoIndex=chat.messages.length;
         echo=!(chat.missingMessage===sent && chat.messages.at(-1)?.content===sent) && {role:'user',content:sent};
@@ -385,9 +550,11 @@ export function createChat(invoke) {
     if (wasGenerating && !chat.generating) quietAt = provider.id === 'claude' && activeActivity ? now + 400 : 0;
     wasGenerating = chat.generating;
     // A saved user turn can be the last item before a resumed chat sends its first message.
-    const waiting = waitingAt && (!chat.resumed || chat.contextReady && !chat.preparedPrefix);
+    const limited = Boolean(chat.usageLimit) && !chat.generating;
+    if (limited) { waitingAt = 0; quietAt = 0; }
+    const waiting = !limited && waitingAt && (!chat.resumed || chat.contextReady && !chat.preparedPrefix);
     const stalled = waiting && !chat.generating && !chat.sending && !pending && now >= waitingAt + 90000;
-    const busy = (chat.verified || checkingSend) && !chat.deliveryIssue && !chat.missingMessage && !restored
+    const busy = (chat.verified || checkingSend) && !chat.deliveryIssue && !chat.missingMessage && !restored && !limited
       && (pending || chat.sending || chat.generating || (waiting && !stalled) || now < quietAt);
     const typing = !separate && busy;
     const activity = updateActivity(thread, turns, displayed, busy);
@@ -404,12 +571,17 @@ export function createChat(invoke) {
     if (deadline > now) timer = setTimeout(() => { if (mounted.isConnected) update(chat, provider); }, deadline - now + 1);
     const missing = chat.missingMessage && chat.missingMessage !== editedMissing;
     root.querySelector('#edit-missing').hidden = !missing && !failedText;
-    root.querySelector('#chat-status').textContent = chat.deliveryIssue || restored || (missing ? 'Your message hasn’t appeared in this chat yet.'
+    const statusText = chat.deliveryIssue || restored || (missing ? 'Your message hasn’t appeared in this chat yet.'
+      : chat.usageLimit ? chat.usageLimit
       : chat.loading ? 'Opening private chat…' : !chat.verified && !checkingSend ? 'Turn on private mode to send a message.'
       : chat.needsContext ? 'Add your saved messages to continue.' : !chat.composerReady && !displayed.length ? 'Opening the message box…'
       : stalled ? 'No reply yet.' : '');
+    const statusEl = root.querySelector('#chat-status');
+    statusEl.textContent = statusText;
+    statusEl.dataset.tone = chat.usageLimit && (statusText === chat.usageLimit || statusText === chat.deliveryIssue) ? 'limit' : '';
     input.placeholder = 'Message ' + provider.name + '…';
     if (input.value !== draft) input.value = draft;
+    renderControls(root, separate);
     syncSend();
     if (newestPrompt && !separate && !root.closest('[hidden]')) {
       const distance = (activity || newestPrompt).getBoundingClientRect().bottom - scroll.getBoundingClientRect().bottom;

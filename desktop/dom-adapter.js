@@ -339,6 +339,287 @@ export function createAdapter(provider, doc, win) {
       !node.closest('.markdown, .prose, [data-just-chat-result], [data-message-author-role="user"]') && /^your account changed[.!]?\s*send your message again[.!]?(?:\s+retry)?$/i.test(text(node)));
   }
 
+  const puaStrip = /[\uE000-\uF8FF\u{F0000}-\u{FFFFD}]/gu;
+  const cleanUI = raw => (raw || '').replace(puaStrip, '').replace(/\s+/g, ' ').trim();
+  const limitPattern = /\b(?:(?:hit|reached|exceeded)\s+(?:your|the|our|a)\s+(?:[\w\s'.-]{0,35}\s+)?(?:message|chat|usage|daily|hourly|weekly|monthly|session|rate|plan|free|model)?\s*(?:limit|cap|quota)s?|(?:message|usage|rate|session|weekly|daily|hourly)\s+(?:limit|cap|quota)\s+(?:reached|exceeded|hit)|limit for [\w\s.-]{1,30} messages|too many (?:requests|messages)|out of (?:free )?(?:messages|credits|quota)|usage limit|rate limit exceeded)\b/i;
+  const limitExclude = /\b(?:incognito sessions|temporary chats? (?:won't|will not|don't|do not|stay)|aren't used to train|privacy policy|cookie|manage cookies)\b/i;
+  function cleanLimitText(raw) {
+    let clean = cleanUI(raw)
+      .replace(/\s*(?:view your usage details|view usage|check usage|upgrade(?: plan| now| to [\w+ .-]+)?|get (?:plus|pro|max|more)|learn more|dismiss|close|got it|retry)\.?\s*$/gi, '')
+      .replace(/\s*(?:view your usage details|view usage|upgrade(?: plan| now| to [\w+ .-]+)?|learn more)\.?\s*$/gi, '')
+      .trim();
+    if (!clean) return '';
+    if (!/[.!?]$/.test(clean)) clean += '.';
+    return clean.slice(0, 180);
+  }
+  function usageLimit() {
+    const scope = doc.querySelectorAll('[role="alert"], [role="status"], [data-testid*="limit" i], [data-testid*="usage" i], [data-testid*="rate" i], [data-testid*="quota" i], [data-testid*="cap" i], [data-testid*="banner" i], [data-testid*="warning" i], p, span, div');
+    const matches = [];
+    for (const node of scope) {
+      if (node.childElementCount > 5) continue;
+      const raw = node.textContent || '';
+      if (raw.length < 16 || raw.length > 340 || !limitPattern.test(raw) || limitExclude.test(raw)) continue;
+      if (node.closest(`${messageSelector}, pre, code, table, svg, nav, [contenteditable="true"], textarea`)) continue;
+      if (!visible(node)) continue;
+      const cleaned = cleanLimitText(text(node));
+      if (cleaned && limitPattern.test(cleaned)) matches.push(cleaned);
+    }
+    if (!matches.length) return '';
+    const hasReset = s => /\b(?:resets?|try again|available again|until|in \d+)\b/i.test(s);
+    matches.sort((a, b) => Number(hasReset(b)) - Number(hasReset(a)) || a.length - b.length);
+    return matches[0];
+  }
+
+  const unsafeMenuAction = /^(?:upgrade|get (?:plus|pro|max|team|business)|go pro|learn more|manage|billing|settings|log out|sign out|delete|save(?: chat| conversation)?|keep(?: this)? chat|turn off (?:incognito|temporary)|exit (?:incognito|temporary)|view usage|help|about|more models|legacy models)$/i;
+  const controlIgnore = /\b(?:incognito|temporary|new chat|send|stop|attach|upload|voice|dictate|microphone|record|history|sidebar|menu|profile|account|settings|sign in|log in|sign out|log out|share|copy|feedback|upgrade|subscribe)\b/i;
+  const modelNamePattern = provider === 'claude' ? /^(?:claude\s+)?(?:opus|sonnet|haiku)\b/i
+    : provider === 'chatgpt' ? /^(?:chatgpt|gpt-\d|o[134](?:\b|-)|instant|thinking|pro)\b/i
+    : provider === 'mistral' ? /^(?:mistral|magistral|devstral|codestral|ministral|pixtral|le chat|vibe)\b/i
+    : /^(?:gemini|flash|pro|ultra)\b/i;
+  const effortNamePattern = /^(?:low|medium|high|max|minimal|none|off|standard|extended|light|heavy|fast|balanced|thorough|think|thinking|extended thinking|deep think|reasoning|auto|instant)\b/i;
+  function controlLabel(el) {
+    if (el.localName === 'select') {
+      const opts = [...(el.options || el.querySelectorAll('option'))];
+      const chosen = el.selectedOptions?.[0] || opts.find(o => o.selected) || opts.find(o => o.value === el.value) || opts[0];
+      return cleanUI(chosen?.textContent || el.value);
+    }
+    const direct = cleanUI(text(el));
+    if (direct && direct.length <= 48) return direct;
+    const aria = cleanUI(el.getAttribute('aria-label') || el.title || '');
+    return aria.replace(/^(?:select|switch|change|choose|toggle)\s+(?:model|thinking effort|effort|reasoning)\s*:?\s*/i, '').slice(0, 48);
+  }
+  function isToggleControl(el) {
+    if (el.localName === 'select') return false;
+    if (el.matches('[role="switch"], input[type="checkbox"]')) return true;
+    const hasPopup = el.hasAttribute('aria-haspopup') || el.getAttribute('role') === 'combobox';
+    return !hasPopup && (el.hasAttribute('aria-pressed') || el.hasAttribute('aria-checked'));
+  }
+  function isControlActive(el) {
+    return el.getAttribute('aria-pressed') === 'true' || el.getAttribute('aria-checked') === 'true'
+      || el.getAttribute('data-state') === 'on' || el.getAttribute('data-state') === 'checked' || el.checked === true;
+  }
+  function controlTriggers() {
+    return all('button, select, [role="button"], [role="combobox"], [role="switch"]').filter(el =>
+      chrome(el) && !el.closest('[role="menu"], [role="listbox"]'));
+  }
+  function findModelTrigger(triggers) {
+    const directSelectors = provider === 'claude'
+      ? '[data-testid="model-selector-dropdown"], [data-testid*="model-selector" i], [data-testid*="model-picker" i]'
+      : provider === 'chatgpt'
+        ? '[data-testid="model-switcher-dropdown-button"], [data-testid*="model-switcher" i], [data-testid*="model-selector" i]'
+        : '[data-testid*="model-selector" i], [data-testid*="model-picker" i], [data-testid*="model-switcher" i]';
+    const direct = triggers.find(el => el.matches(directSelectors));
+    if (direct) return direct;
+    const byAria = triggers.find(el => {
+      const aria = cleanUI(el.getAttribute('aria-label') || el.title || '');
+      return /\b(?:model selector|switch model|select model|change model|choose model|model picker|current model)\b/i.test(aria)
+        || (el.matches('select, [role="combobox"], [aria-haspopup]') && /\bmodel\b/i.test(aria));
+    });
+    if (byAria) return byAria;
+    return triggers.find(el => {
+      if (isToggleControl(el)) return false;
+      const lbl = controlLabel(el);
+      if (!lbl || lbl.length > 44 || controlIgnore.test(lbl)) return false;
+      const popupish = el.localName === 'select' || el.hasAttribute('aria-haspopup') || el.hasAttribute('aria-expanded') || el.getAttribute('role') === 'combobox' || Boolean(el.closest('form, fieldset, header'));
+      return popupish && modelNamePattern.test(lbl);
+    }) || null;
+  }
+  function findEffortTrigger(triggers, modelEl) {
+    const pool = triggers.filter(el => el !== modelEl);
+    const liveProgress = /^(?:thought|reasoned) for \d+|\b\d+\s*(?:m(?:\s*\d+s)?|s)\b/i;
+    const direct = pool.find(el => {
+      const tid = el.getAttribute('data-testid') || '';
+      const aria = cleanUI(el.getAttribute('aria-label') || el.title || '');
+      const lbl = controlLabel(el);
+      if (liveProgress.test(lbl) || liveProgress.test(aria)) return false;
+      return /(?:effort|thinking-effort|reasoning-effort|extended-thinking|think-toggle|thinking-toggle|reasoning-toggle|thinking-mode)/i.test(tid)
+        || /\b(?:thinking effort|reasoning effort|effort level|extended thinking|deep think|think mode|toggle thinking|toggle reasoning)\b/i.test(aria);
+    });
+    if (direct) return direct;
+    return pool.find(el => {
+      const lbl = controlLabel(el);
+      const aria = cleanUI(el.getAttribute('aria-label') || el.title || '');
+      if (!lbl || lbl.length > 32 || liveProgress.test(lbl) || liveProgress.test(aria) || controlIgnore.test(aria)) return false;
+      if (!effortNamePattern.test(lbl)) return false;
+      if (isToggleControl(el)) return /^(?:think|thinking|extended thinking|deep think|reasoning)\b/i.test(lbl + ' ' + aria);
+      return el.localName === 'select' || el.hasAttribute('aria-haspopup') || el.hasAttribute('aria-expanded') || el.getAttribute('role') === 'combobox' || Boolean(el.closest('form, fieldset'));
+    }) || null;
+  }
+  function findControlTrigger(kind) {
+    const triggers = controlTriggers();
+    const modelEl = findModelTrigger(triggers);
+    if (kind === 'model') return modelEl;
+    if (kind === 'effort') return findEffortTrigger(triggers, modelEl);
+    return null;
+  }
+  function describeControl(kind, el) {
+    if (!el) return null;
+    const label = controlLabel(el);
+    if (!label) return null;
+    const controlType = isToggleControl(el) ? 'toggle' : 'menu';
+    const disabled = Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true');
+    const item = { kind, label, controlType, disabled };
+    if (controlType === 'toggle') item.active = isControlActive(el);
+    return item;
+  }
+  function composerControls() {
+    const triggers = controlTriggers();
+    const modelEl = findModelTrigger(triggers);
+    const effortEl = findEffortTrigger(triggers, modelEl);
+    return [describeControl('model', modelEl), describeControl('effort', effortEl)].filter(Boolean);
+  }
+  const popupSelector = '[role="menu"], [role="listbox"], [role="dialog"], [data-radix-popper-content-wrapper], [data-floating-ui-portal]';
+  function queryPopups() {
+    const found = [...doc.querySelectorAll(popupSelector)];
+    try { for (const el of doc.querySelectorAll('[popover]:popover-open')) if (!found.includes(el)) found.push(el); } catch {}
+    return found;
+  }
+  const menuItemSelector = '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="radio"], button';
+  function openTrigger(el) {
+    el.click();
+  }
+  function pointerOpenTrigger(el) {
+    try {
+      if (typeof win.PointerEvent === 'function') el.dispatchEvent(new win.PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }));
+      el.dispatchEvent(new win.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+      el.dispatchEvent(new win.MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }));
+    } catch {}
+    el.click();
+  }
+  function findOpenPopups(trigger, before) {
+    const popups = queryPopups().filter(el => visible(el) && !before.has(el) && !el.contains(trigger));
+    const controlledId = trigger.getAttribute('aria-controls');
+    const controlled = controlledId && doc.getElementById(controlledId);
+    if (controlled && visible(controlled) && !popups.includes(controlled)) popups.push(controlled);
+    if (!popups.length) {
+      const stray = [...doc.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"]')]
+        .filter(el => visible(el) && !el.contains(trigger));
+      for (const item of stray) {
+        const box = item.parentElement;
+        if (box && !before.has(box) && !popups.includes(box)) popups.push(box);
+      }
+    }
+    return popups;
+  }
+  function extractMenuItems(popups, currentLabel) {
+    const seen = new Set();
+    const items = [];
+    const curNorm = cleanUI(currentLabel).toLowerCase();
+    for (const popup of popups) {
+      const nodes = [...popup.querySelectorAll(menuItemSelector)].filter(el =>
+        visible(el) && !el.parentElement?.closest(menuItemSelector) && !el.closest('[role="switch"]'));
+      for (const el of nodes) {
+        const raw = (el.innerText ?? el.textContent ?? '').replace(puaStrip, '');
+        let lines = raw.split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+        if (lines.length <= 1 && el.childElementCount >= 2) {
+          const parts = [...el.children].map(c => cleanUI(c.innerText ?? c.textContent ?? '')).filter(Boolean);
+          if (parts.length >= 2) lines = parts;
+        }
+        const label = (lines[0] || cleanUI(el.getAttribute('aria-label') || el.title || '')).slice(0, 64);
+        if (!label || unsafeMenuAction.test(label)) continue;
+        if (el.getAttribute('aria-haspopup') === 'menu' && !modelNamePattern.test(label) && !effortNamePattern.test(label)) continue;
+        const norm = label.toLowerCase();
+        if (seen.has(norm)) continue;
+        seen.add(norm);
+        const description = (lines[1] && lines[1].length <= 90 ? lines[1] : '').slice(0, 90);
+        const selected = el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-selected') === 'true'
+          || el.getAttribute('aria-current') === 'true' || el.getAttribute('data-state') === 'checked'
+          || el.getAttribute('data-state') === 'on'
+          || Boolean(el.querySelector('[data-testid*="check" i], [data-icon="check"]'))
+          || (curNorm && norm === curNorm);
+        const disabled = Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true');
+        items.push({ el, label, description, selected: Boolean(selected), disabled });
+        if (items.length >= 24) return items;
+      }
+    }
+    return items;
+  }
+  async function openControlMenu(trigger) {
+    const before = new Set(queryPopups());
+    openTrigger(trigger);
+    for (let attempt = 0; attempt < 15; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 40));
+      const popups = findOpenPopups(trigger, before);
+      if (popups.length) return popups;
+      if (attempt === 2 && trigger.getAttribute('aria-expanded') !== 'true') pointerOpenTrigger(trigger);
+    }
+    return [];
+  }
+  async function closeControlMenu(trigger, popups) {
+    try {
+      const esc = new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      (popups[0] || doc).dispatchEvent(esc);
+      doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    } catch {}
+    await new Promise(resolve => setTimeout(resolve, 50));
+    if (trigger.isConnected && trigger.getAttribute('aria-expanded') === 'true') {
+      trigger.click();
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+  }
+  async function readControlOptions(kind) {
+    if (!privateState().verified) throw new Error('Private mode is not verified.');
+    const trigger = findControlTrigger(kind);
+    if (!trigger) return [];
+    if (isToggleControl(trigger)) return [];
+    if (trigger.localName === 'select') {
+      return [...trigger.options].map(opt => ({
+        label: cleanUI(opt.textContent || opt.label || opt.value).slice(0, 64),
+        description: '',
+        selected: Boolean(opt.selected),
+        disabled: Boolean(opt.disabled),
+      })).filter(opt => opt.label && !unsafeMenuAction.test(opt.label)).slice(0, 24);
+    }
+    const currentLabel = controlLabel(trigger);
+    const popups = await openControlMenu(trigger);
+    try {
+      return extractMenuItems(popups, currentLabel).map(({ label, description, selected, disabled }) => ({ label, description, selected, disabled }));
+    } finally {
+      await closeControlMenu(trigger, popups);
+    }
+  }
+  async function selectControl(kind, targetLabel) {
+    if (!privateState().verified) throw new Error('Private mode is not verified.');
+    if (generating()) throw new Error('Wait for the current reply to finish.');
+    const trigger = findControlTrigger(kind);
+    if (!trigger || trigger.disabled || trigger.getAttribute('aria-disabled') === 'true') throw new Error('That option isn’t available right now.');
+    if (isToggleControl(trigger)) {
+      trigger.click();
+      await new Promise(resolve => setTimeout(resolve, 80));
+      return true;
+    }
+    const wanted = cleanUI(targetLabel).toLowerCase();
+    if (!wanted) throw new Error('Choose an option first.');
+    if (trigger.localName === 'select') {
+      const opts = [...(trigger.options || trigger.querySelectorAll('option'))];
+      const opt = opts.find(o => cleanUI(o.textContent || o.label || o.value).toLowerCase() === wanted);
+      if (!opt || opt.disabled) throw new Error('That option isn’t available right now.');
+      for (const o of opts) o.selected = o === opt;
+      try { trigger.value = opt.value; } catch {}
+      const EventCtor = win.Event || Event;
+      trigger.dispatchEvent(new EventCtor('input', { bubbles: true }));
+      trigger.dispatchEvent(new EventCtor('change', { bubbles: true }));
+      return true;
+    }
+    const currentLabel = controlLabel(trigger);
+    const popups = await openControlMenu(trigger);
+    try {
+      const items = extractMenuItems(popups, currentLabel);
+      const match = items.find(item => item.label.toLowerCase() === wanted)
+        || items.find(item => item.label.toLowerCase().includes(wanted));
+      if (!match || match.disabled || unsafeMenuAction.test(match.label)) throw new Error('That option isn’t available right now.');
+      match.el.click();
+      for (let attempt = 0; attempt < 12; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 40));
+        const next = findControlTrigger(kind);
+        if (!next || cleanUI(controlLabel(next)).toLowerCase() !== cleanUI(currentLabel).toLowerCase()) break;
+      }
+      return true;
+    } finally {
+      await closeControlMenu(trigger, popups);
+    }
+  }
+
   function generating(status=claudeStatus()) {
     return Boolean(status) || all('[data-is-streaming="true"]').some(node=>node.closest(messageSelector)) ||
       all('button,[role="button"]').some(node => chrome(node) && !node.disabled && node.getAttribute('aria-disabled') !== 'true' &&
@@ -360,9 +641,17 @@ export function createAdapter(provider, doc, win) {
       const candidates = controls();
       button = candidates.find(candidate => input?.closest('form')?.contains(candidate)) || (candidates.length === 1 && candidates[0]);
       if (button && input && normalized(input.value ?? text(input)) === normalized(value)) break;
+      if (!button && attempt >= 4) {
+        const limit = usageLimit();
+        if (limit) throw new Error(limit);
+      }
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    if (!button || !privateState().verified || generating() || !input || input !== composer() || normalized(input.value ?? text(input)) !== normalized(value)) throw new Error('The private chat isn’t ready. Try sending again.');
+    if (!button || !privateState().verified || generating() || !input || input !== composer() || normalized(input.value ?? text(input)) !== normalized(value)) {
+      const limit = usageLimit();
+      if (limit) throw new Error(limit);
+      throw new Error('The private chat isn’t ready. Try sending again.');
+    }
     if (Date.now() >= expiresAt) throw new Error('The message wasn’t sent. Try again.');
     button.click();
   }
@@ -404,5 +693,5 @@ export function createAdapter(provider, doc, win) {
     const label = button.getAttribute('aria-label') || text(button);
     return /^(save( chat| conversation)?( to history)?|keep( this)? chat|convert to real chat|turn off (temporary|incognito)( chat| mode)?)$/i.test(label);
   }
-  return { privateState, enablePrivate, deferAnnouncement, messages, fill, send, generating, accountChanged, showResult, closeResult, resultOpen, composer, fileCard, fileCardInfo, activityRoots, claudeStatus, claudeActivity, currentActivity, claudeStatusSelector, isSendEvent, isSaveEvent };
+  return { privateState, enablePrivate, deferAnnouncement, messages, fill, send, generating, accountChanged, usageLimit, composerControls, readControlOptions, selectControl, showResult, closeResult, resultOpen, composer, fileCard, fileCardInfo, activityRoots, claudeStatus, claudeActivity, currentActivity, claudeStatusSelector, isSendEvent, isSaveEvent };
 }

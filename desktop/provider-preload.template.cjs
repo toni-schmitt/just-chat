@@ -7,6 +7,7 @@ if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.
   let lastState = '';
   let triedEnable = false;
   let scheduled;
+  let controlBusy = false;
 
   const choiceStyles = new WeakMap();
   let resultKey = '';
@@ -219,6 +220,7 @@ if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.
     adapter.closeResult();
   }
   function report(readMessages=true) {
+    if (controlBusy) return;
     if (provider==='mistral') adapter.deferAnnouncement();
     const state = adapter.privateState();
     const activity=adapter.claudeStatus() || null;
@@ -228,6 +230,8 @@ if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.
       if (label) state.activity = label;
     }
     state.accountChanged = state.verified && adapter.accountChanged();
+    state.usageLimit = state.verified ? adapter.usageLimit() : '';
+    state.controls = state.verified ? adapter.composerControls() : [];
     state.composerReady = Boolean(adapter.composer());
     if (filePane && (!filePane.pane.isConnected || !filePane.pane.matches(':popover-open,:modal'))) {
       ipcRenderer.send('provider:result-closed', resultKey); stopResult();
@@ -314,6 +318,19 @@ if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.
           observer.observe(node);
           reportLayout();
         }
+      } else if (request.action === 'control-options') {
+        controlBusy = true;
+        let options;
+        try { options = await adapter.readControlOptions(request.value?.kind); }
+        finally { controlBusy = false; }
+        report(false);
+        ipcRenderer.send('provider:reply', request.id, '', { options });
+        return;
+      } else if (request.action === 'control-select') {
+        controlBusy = true;
+        try { await adapter.selectControl(request.value?.kind, request.value?.label); }
+        finally { controlBusy = false; }
+        lastState = '';
       } else throw new Error('Unknown provider action.');
       report();
       ipcRenderer.send('provider:reply', request.id, '');
@@ -337,7 +354,7 @@ if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.
       }, 160);
     });
     observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true, attributes: true,
-      attributeFilter: ['aria-pressed', 'aria-checked', 'data-state', 'data-is-streaming', 'hidden', 'data-cds', 'data-cds-row-title'] });
+      attributeFilter: ['aria-pressed', 'aria-checked', 'aria-disabled', 'disabled', 'data-state', 'data-is-streaming', 'hidden', 'data-cds', 'data-cds-row-title'] });
     let ticks=0;
     setInterval(() => {
       if (!triedEnable && (provider==='mistral' || adapter.composer())) { triedEnable = adapter.enablePrivate(); }
