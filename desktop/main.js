@@ -276,10 +276,29 @@ function getSession(provider) {
     ses.on('will-download', previewDownload);
     ses.webRequest.onBeforeRequest({ urls: provider.hosts.map(host => `https://${host}/*`) }, async (details, callback) => {
       const target = current;
-      const sameSession = target?.record.provider === provider.id && details.webContentsId === target.contents.id;
+      const mainFrameRequest = !details.frame || details.frame === target?.contents.mainFrame;
+      const sameSession = target?.record.provider === provider.id && details.webContentsId === target.contents.id && mainFrameRequest;
       const canSend = sameSession && (!target.baseline.length || target.contextReady);
       const signingIn = (auth && details.webContentsId === auth.view.webContents.id) || authPopups.has(details.webContentsId);
       let result = requestDecision(provider, details, canSend && target.verified, { signingIn });
+      // For Gemini, synchronously confirm live main-frame Temporary Chat state before
+      // releasing any generation/write RPC so a recent mode-off transition cannot slip through.
+      if (!result.cancel && provider.id === 'gemini' && canSend && target.verified && requestDecision(provider, details, false, { signingIn }).cancel) {
+        const documentVersion = target.documentVersion;
+        const recordId = target.record.id;
+        try {
+          await providerCommand(target, 'verify-now');
+          if (current !== target || target.record.id !== recordId || target.documentVersion !== documentVersion || !target.verified) {
+            result = { cancel: true, reason: 'Sending is blocked until native private mode is verified.' };
+          }
+        } catch {
+          if (current === target && target.record.id === recordId && target.documentVersion === documentVersion) {
+            target.verified = false;
+            publish();
+          }
+          result = { cancel: true, reason: 'Sending is blocked until native private mode is verified.' };
+        }
+      }
       // The first turn can replace a provider's header during an in-page navigation.
       // Hold the original request only for the verified document that initiated send.
       if (result.cancel && canSend && target.documentVersion === target.sentDocumentVersion
@@ -456,6 +475,7 @@ async function openProvider(providerId, existingId) {
     target.verified = false; target.evidence = 'Checking native private mode'; publish();
   });
   function syncConversationRoute(url) {
+    if (!isProviderURL(provider, url)) return;
     let pathname = '';
     try { pathname = new URL(url).pathname; } catch { return; }
     const nativeKey = pathname.match(/\/(?:chat|c|app)\/([a-z0-9-]{16,})/i)?.[1] || 'new';
@@ -627,7 +647,7 @@ function providerCommand(target, action, value) {
     function onReply(event, request, error, data) {
       if (request === id && current === target && isCurrentSender(event)) finish(error, data);
     }
-    const timer = setTimeout(() => finish(action === 'send' ? 'The private chat didn’t respond.' : 'The provider did not confirm the action.'), action === 'verify' ? 1500 : 10000);
+    const timer = setTimeout(() => finish(action === 'send' ? 'The private chat didn’t respond.' : 'The provider did not confirm the action.'), (action === 'verify' || action === 'verify-now') ? 1500 : 10000);
     if (delivery) delivery.onEcho = () => finish();
     ipcMain.on('provider:reply', onReply);
     target.contents.send('provider:command', { id, action, value, expiresAt: Date.now() + 3000 });
@@ -652,27 +672,44 @@ function isAllowedHostedFileURL(providerId, raw, { allowInitialBlank = false } =
     if (parsed.protocol === 'blob:') {
       return parsed.origin === 'null' || providerFor(providerId).hosts.includes(new URL(parsed.origin).hostname);
     }
-    return providerId === 'claude' && parsed.protocol === 'https:' && parsed.hostname === 'www.claudeusercontent.com'
-      && !parsed.username && !parsed.password && !parsed.port;
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return false;
+    if (providerId === 'claude') return parsed.hostname === 'www.claudeusercontent.com';
+    if (providerId === 'gemini') return /(?:^|\.)scf\.usercontent\.goog$/i.test(parsed.hostname);
+    return false;
   } catch { return false; }
 }
-ipcMain.on('provider:file-ready',(event,key,title,frameToken,frameUrl)=>{
-  if (!isCurrentSender(event) || !current.fileOpening || current.fileDownload || current.resultKey!==key || typeof title!=='string') return;
-  const providerId = current.record.provider;
-  const subframes = current.contents.mainFrame.framesInSubtree.filter(f => f !== current.contents.mainFrame && !f.detached);
-  let frame = typeof frameToken === 'string' && frameToken
-    ? subframes.find(f => f.frameToken === frameToken)
-    : null;
-  if (!frame && typeof frameUrl === 'string' && isAllowedHostedFileURL(providerId, frameUrl)) {
-    frame = subframes.find(f => f.url === frameUrl && isAllowedHostedFileURL(providerId, f.url));
-  }
+ipcMain.on('provider:file-ready', async (event, key, title, frameToken, frameUrl) => {
+  if (!isCurrentSender(event) || !current.fileOpening || current.fileDownload || current.resultKey !== key || typeof title !== 'string') return;
+  const target = current;
+  const providerId = target.record.provider;
   const declaredOk = typeof frameUrl === 'string' && isAllowedHostedFileURL(providerId, frameUrl);
-  if (!frame || !declaredOk || !isAllowedHostedFileURL(providerId, frame.url, { allowInitialBlank: true })) {
-    closePanel(current);
+  if (!declaredOk) {
+    closePanel(target);
     notify('Couldn’t open that file. Click the file card to try again.');
     return;
   }
-  current.fileOpening=false; current.fileFrameTreeNodeId=frame.frameTreeNodeId; current.panel='file'; current.fileTitle=title.slice(0,120); publish();
+  const findFrame = () => {
+    const subframes = target.contents.mainFrame.framesInSubtree.filter(f => f !== target.contents.mainFrame && !f.detached);
+    if (typeof frameToken === 'string' && frameToken) {
+      const exact = subframes.find(f => f.frameToken === frameToken);
+      if (exact) return exact;
+    }
+    return subframes.find(f => f.url === frameUrl && isAllowedHostedFileURL(providerId, f.url)) || null;
+  };
+  let frame = findFrame();
+  const deadline = Date.now() + 4000;
+  while (current === target && target.fileOpening && !target.fileDownload && target.resultKey === key
+    && (!frame || !frame.url || frame.url === 'about:blank') && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 60));
+    frame = findFrame();
+  }
+  if (current !== target || !target.fileOpening || target.fileDownload || target.resultKey !== key) return;
+  if (!frame || !isAllowedHostedFileURL(providerId, frame.url)) {
+    closePanel(target);
+    notify('Couldn’t open that file. Click the file card to try again.');
+    return;
+  }
+  target.fileOpening = false; target.fileFrameTreeNodeId = frame.frameTreeNodeId; target.panel = 'file'; target.fileTitle = title.slice(0, 120); publish();
 });
 ipcMain.on('provider:file-ended',(event,key)=>{
   if (!isCurrentSender(event) || !current.fileOpening || current.fileDownload || current.resultKey!==key) return;

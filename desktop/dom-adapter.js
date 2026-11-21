@@ -16,18 +16,32 @@ export function createAdapter(provider, doc, win) {
     const style = win.getComputedStyle?.(node);
     return !style || (style.display !== 'none' && style.visibility !== 'hidden');
   };
-  const chrome = node => !node.closest(`${messageSelector}, article[data-testid^="conversation-turn"], [contenteditable="true"], textarea, dialog, [role="dialog"], [aria-modal="true"]`);
+  const chrome = node => !node.closest(`${messageSelector}, article[data-testid^="conversation-turn"], [contenteditable="true"], textarea, dialog, [role="dialog"], [aria-modal="true"], [data-just-chat-result]`);
   const all = selector => [...doc.querySelectorAll(selector)].filter(visible);
-  const composer = () => all(provider === 'chatgpt'
-    ? '#prompt-textarea, textarea[data-testid="prompt-textarea"], textarea#pending-home-input, form .ProseMirror[contenteditable="true"]'
-    : provider === 'claude'
-      ? '[contenteditable="true"][role="textbox"], .ProseMirror[contenteditable="true"], [data-testid="chat-input"][contenteditable="true"], fieldset textarea[placeholder]'
-      : provider === 'gemini'
-        ? 'rich-textarea .ql-editor[contenteditable="true"], rich-textarea [contenteditable="true"][role="textbox"], rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"][role="textbox"], [contenteditable="true"][role="textbox"], textarea[placeholder]'
+  const firstMatching = selectors => {
+    for (const selector of selectors) {
+      const match = all(selector).find(node => !node.closest(`${messageSelector}, dialog, [role="dialog"], [aria-modal="true"], [data-just-chat-result]`));
+      if (match) return match;
+    }
+  };
+  const composer = () => provider === 'gemini'
+    ? firstMatching([
+      'input-area-v2 rich-textarea .ql-editor[contenteditable="true"]',
+      'input-area-v2 rich-textarea [contenteditable="true"]',
+      'rich-textarea .ql-editor[contenteditable="true"]',
+      'rich-textarea [contenteditable="true"][role="textbox"]',
+      'rich-textarea [contenteditable="true"]',
+      '.ql-editor[contenteditable="true"][role="textbox"]',
+      '[contenteditable="true"][role="textbox"]',
+    ])
+    : all(provider === 'chatgpt'
+      ? '#prompt-textarea, textarea[data-testid="prompt-textarea"], textarea#pending-home-input, form .ProseMirror[contenteditable="true"]'
+      : provider === 'claude'
+        ? '[contenteditable="true"][role="textbox"], .ProseMirror[contenteditable="true"], [data-testid="chat-input"][contenteditable="true"], fieldset textarea[placeholder]'
         : 'textarea[placeholder], [contenteditable="true"][role="textbox"], .ProseMirror[contenteditable="true"]')[0];
 
   const deferredAnnouncements = new WeakSet();
-  let openedGeminiMenu = false;
+  const openedGeminiMenus = new WeakSet();
   function announcementButton() {
     if (provider !== 'mistral' || !['/work/temporary-chat','/incognito'].includes(win.location?.pathname.replace(/\/$/,''))) return;
     for (const dialog of all('dialog[open],[role="dialog"],[aria-modal="true"]')) {
@@ -59,13 +73,25 @@ export function createAdapter(provider, doc, win) {
         : { verified: false, evidence: 'Waiting for Mistral’s Temporary Chat controls' };
     }
     if (provider === 'gemini') {
+      const geminiTempControlLabel = /^(?:(?:turn on|turn off|start|enable|disable|exit|leave|close|toggle|new)\s+(?:a\s+)?)?temporary(?:\s+chat|\s+mode)?$/i;
       const controls = all('button, [role="switch"], [role="checkbox"], [role="button"]').filter(control =>
-        chrome(control) && !control.closest('[role="menu"], [role="menuitem"]'));
+        chrome(control) && !control.closest('a[href], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"]'));
+      let explicitOff = false;
       for (const control of controls) {
         const aria = (control.getAttribute('aria-label') || '').trim();
-        const label = `${aria} ${control.getAttribute('title') || ''} ${text(control)}`.trim();
-        const isTempControl = /\btemporary\b/i.test(label) || control.matches('[data-test-id="temp-chat-button"], [data-testid="temp-chat-button"]');
+        const title = (control.getAttribute('title') || '').trim();
+        const txt = text(control);
+        const isTempControl = control.matches('[data-test-id="temp-chat-button"], [data-testid="temp-chat-button"]')
+          || [aria, title, txt].some(label => label && geminiTempControlLabel.test(label));
         if (!isTempControl) continue;
+        if (control.getAttribute('aria-pressed') === 'false'
+          || control.getAttribute('aria-checked') === 'false'
+          || control.getAttribute('aria-selected') === 'false'
+          || control.getAttribute('data-state') === 'off'
+          || control.getAttribute('data-active') === 'false') {
+          explicitOff = true;
+          continue;
+        }
         if (control.getAttribute('aria-pressed') === 'true'
           || control.getAttribute('aria-checked') === 'true'
           || control.getAttribute('aria-selected') === 'true'
@@ -78,15 +104,16 @@ export function createAdapter(provider, doc, win) {
           return { verified: true, evidence: 'Native temporary mode control' };
         }
       }
-      const labels = all('header *, nav *, [role="banner"] *, top-bar-actions *, h1, h2, [data-test-id="temporary-chat-label"], [data-testid="temporary-chat-label"], [data-test-id="temp-chat-indicator"], [data-test-id="temp-chat-header"], temp-chat-header, temporary-chat-indicator');
+      if (explicitOff) return { verified: false, evidence: 'Temporary chat toggle is off' };
+      const labels = all('header *, [role="banner"] *, top-bar-actions *, [data-test-id="temporary-chat-label"], [data-testid="temporary-chat-label"], [data-test-id="temp-chat-indicator"], [data-test-id="temp-chat-header"], temp-chat-header, temporary-chat-indicator');
       for (const label of labels) {
-        if (chrome(label) && /^temporary chat$/i.test(text(label)) && !label.closest('button, a, [role="button"], [role="menu"], [role="menuitem"]')) {
+        if (chrome(label) && /^temporary chat$/i.test(text(label)) && !label.closest('button, a, [role="button"], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"]')) {
           return { verified: true, evidence: text(label) };
         }
       }
       const banners = all('[data-test-id="temp-chat-banner"], [data-test-id="temporary-chat-banner"], temp-chat-banner, temporary-chat-banner');
       for (const banner of banners) {
-        if (chrome(banner) && /\btemporary chat/i.test(text(banner)) && !banner.closest('button, a, [role="button"], [role="menu"], [role="menuitem"]')) {
+        if (chrome(banner) && /\btemporary chat/i.test(text(banner)) && !banner.closest('button, a, [role="button"], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"]')) {
           return { verified: true, evidence: 'Temporary chat' };
         }
       }
@@ -121,7 +148,11 @@ export function createAdapter(provider, doc, win) {
     if (privateState().verified) return true;
     if (announcementButton()) return false;
     if (provider === 'gemini') {
-      const controls = all('button, [role="switch"], [role="menuitem"], [role="button"]').filter(chrome);
+      const signedOut = all('button, a, [role="button"]').some(control =>
+        chrome(control) && /^(?:sign in|log in|anmelden|einloggen|se connecter|iniciar sesión)$/i.test((control.getAttribute('aria-label') || text(control)).trim()));
+      if (signedOut) return false;
+      const controls = all('button, [role="switch"], [role="menuitem"], [role="button"]').filter(control =>
+        chrome(control) && !control.closest('a[href]'));
       const target = controls.find(control => {
         if (control.disabled || control.getAttribute('aria-disabled') === 'true') return false;
         const label = (control.getAttribute('aria-label') || control.getAttribute('title') || text(control)).trim();
@@ -135,15 +166,13 @@ export function createAdapter(provider, doc, win) {
           || /^temporary(?: chat)?$/i.test(label);
       });
       if (target) { target.click(); return true; }
-      if (!openedGeminiMenu) {
-        const menu = controls.find(control =>
-          !control.disabled && control.getAttribute('aria-disabled') !== 'true' && (
-            control.matches('[data-test-id="side-nav-menu-button"][aria-expanded="false"], [data-testid="side-nav-menu-button"][aria-expanded="false"]')
-            || (/^(?:main menu|expand menu|open menu|open navigation)$/i.test((control.getAttribute('aria-label') || control.getAttribute('title') || '').trim())
-              && control.getAttribute('aria-expanded') !== 'true')
-          ));
-        if (menu) { openedGeminiMenu = true; menu.click(); }
-      }
+      const menu = controls.find(control =>
+        !control.disabled && control.getAttribute('aria-disabled') !== 'true' && !openedGeminiMenus.has(control) && (
+          control.matches('[data-test-id="side-nav-menu-button"][aria-expanded="false"], [data-testid="side-nav-menu-button"][aria-expanded="false"]')
+          || (/^(?:main menu|expand menu|open menu|open navigation)$/i.test((control.getAttribute('aria-label') || control.getAttribute('title') || '').trim())
+            && control.getAttribute('aria-expanded') !== 'true')
+        ));
+      if (menu) { openedGeminiMenus.add(menu); menu.click(); }
       return false;
     }
     const word = provider === 'claude' ? 'incognito' : 'temporary';
@@ -178,7 +207,7 @@ export function createAdapter(provider, doc, win) {
   const proseSelector='.markdown,.markdown-main-panel,.prose,.standard-markdown,.progressive-markdown,[data-markdown-text-style],[data-testid="message-content"],message-content';
   const claudeStatusSelector=provider==='claude' ? '[data-cds="TurnStatus"]' : '';
   const puaGlyph=/^[\uE000-\uF8FF\u{F0000}-\u{FFFFD}]$/u;
-  const replyActionPattern=/^(?:copy (?:answer|response|message|text|markdown|to clipboard)|read aloud|listen|retry|regenerate|rewrite|redo(?: response)?|try again|switch model|change model|good response|bad response|thumbs? (?:up|down)|give (?:positive|negative) feedback|(?:not )?helpful|like|dislike|report(?: issue)?|share(?:\s*&\s*export| message| link)?|modify response|double-check response|export to docs|draft in gmail|show drafts|view other drafts|more (?:actions|options|menu)|edit(?: message| prompt)?|branch(?: in new chat)?|continue generating)\b/i;
+  const replyActionPattern=/^(?:(?:copy (?:answer|response|message|text|markdown|to clipboard)|read aloud|retry|regenerate|rewrite|try again|switch model|change model|good response|bad response|thumbs? (?:up|down)|give (?:positive|negative) feedback|(?:not )?helpful|like|dislike|report(?: issue)?|share(?:\s*&\s*export| message| link)?|more (?:actions|options|menu)|edit(?: message| prompt)?|branch(?: in new chat)?|continue generating)\b|(?:listen|redo(?: response)?|modify response|double-check response|export to docs|draft in gmail|show drafts|view other drafts)$)/i;
   const progressPattern=/^(?:(?:show|hide) (?:thinking|thoughts?)\b|thinking\b|thought for \d+|reasoned for \d+|reasoning\b|searching\b|searched \d+|analyzing\b|analyzed\b|(?:read|created|used|ran|running|creating|reading|publishing|writing|browsing|checking|viewing) (?:a |an |\d+ |the )?.*(?:file|tool|command|artifact|source|site|page|web|code))|\b\d+\s*(?:m(?:\s*\d+s)?|s)\s*[⌄⌃]?$/i;
   const diagramControlPattern=/^(?:code view|preview|expand preview|full\s?screen|zoom)/i;
   function claudeStatus() {
@@ -335,7 +364,7 @@ export function createAdapter(provider, doc, win) {
     const diagrams = candidates(root,'svg').some(svg => svg.getBoundingClientRect?.().width >= 80);
     return diagrams || candidates(root,'button, [role="button"]').some(button => {
       const label = (button.getAttribute('aria-label') || button.title || text(button)).trim();
-      return label && !/^(copy|read aloud|listen|good response|bad response|retry|regenerate|rewrite|redo|modify response|double-check response|export to docs|draft in gmail|show drafts|view other drafts|more actions|more options|more menu|share|edit|thumbs? (?:up|down)|give (?:positive|negative) feedback|switch model)\b/i.test(label);
+      return label && !/^(?:(?:copy|read aloud|good response|bad response|retry|regenerate|rewrite|more actions|more options|share|edit|thumbs? (?:up|down)|give (?:positive|negative) feedback|switch model)\b|(?:listen|redo(?: response)?|modify response|double-check response|export to docs|draft in gmail|show drafts|view other drafts|more menu)$)/i.test(label);
     });
   }
   function messages(withKeys = false) {
@@ -436,7 +465,8 @@ export function createAdapter(provider, doc, win) {
       if (node.childElementCount > 5) continue;
       const raw = node.textContent || '';
       if (raw.length < 16 || raw.length > 340 || !limitPattern.test(raw) || limitExclude.test(raw)) continue;
-      if (node.closest(`${messageSelector}, pre, code, table, svg, nav, [contenteditable="true"], textarea`)) continue;
+      if (node.closest(`${messageSelector}, pre, code, table, svg, nav, [contenteditable="true"], textarea, chat-history, .conversation-container, [data-test-id="chat-history-container"]`)
+        || node.querySelector?.(`${messageSelector}, [contenteditable="true"], textarea`)) continue;
       if (!visible(node)) continue;
       const cleaned = cleanLimitText(text(node));
       if (cleaned && limitPattern.test(cleaned)) matches.push(cleaned);
@@ -456,16 +486,19 @@ export function createAdapter(provider, doc, win) {
   const effortNamePattern = /^(?:low|medium|high|max|minimal|none|off|standard|extended|light|heavy|fast|balanced|thorough|think|thinking|extended thinking|deep think|reasoning|auto|instant)\b/i;
   const controlIconIgnore = 'mat-icon, svg, [aria-hidden="true"], [hidden], .cdk-visually-hidden';
   function extractControlText(node) {
-    if (!node.querySelector?.(controlIconIgnore)) return (node.innerText ?? node.textContent ?? '').replace(puaStrip, '');
     const chunks = [];
     const walk = n => {
       if (n.nodeType === 3) { chunks.push(n.data); return; }
       if (n.nodeType !== 1 || n.matches(controlIconIgnore)) return;
+      const before = chunks.length;
       for (const child of n.childNodes) walk(child);
-      if (/^(?:div|p|li|br)$/.test(n.localName)) chunks.push('\n');
+      if (chunks.length > before) {
+        if (/^(?:div|p|li|br)$/.test(n.localName)) chunks.push('\n');
+        else if (!/\s$/.test(chunks.at(-1) || '')) chunks.push(' ');
+      }
     };
     walk(node);
-    return chunks.join('');
+    return chunks.join('').replace(puaStrip, '');
   }
   function controlLabel(el) {
     if (el.localName === 'select') {
@@ -812,10 +845,21 @@ export function createAdapter(provider, doc, win) {
   }
 
   function isSaveEvent(event) {
-    const button = event.target?.closest?.('button, [role="menuitem"]');
-    if (!button) return false;
+    const button = event.target?.closest?.('button, [role="menuitem"], [role="switch"], [role="checkbox"], [role="button"]');
+    if (!button || button.closest('a[href]')) return false;
     const label = (button.getAttribute('aria-label') || button.getAttribute('title') || text(button)).trim();
-    return /^(?:save(?: chat| conversation)?(?: to history)?|keep(?: this)? chat|convert to real chat|(?:turn off|disable|exit|leave) (?:temporary|incognito)(?: chat| mode)?|(?:save to|turn on|enable) gemini apps activity)$/i.test(label);
+    if (/^(?:save(?: chat| conversation)?(?: to history)?|keep(?: this)? chat|convert to real chat|(?:turn off|disable|exit|leave|close) (?:temporary|incognito)(?: chat| mode)?|(?:save to|turn on|enable) gemini apps activity)$/i.test(label)) {
+      return true;
+    }
+    const isActiveTempToggle = (button.matches('[data-test-id="temp-chat-button"], [data-testid="temp-chat-button"]')
+      || /^(?:(?:toggle|start|enable)\s+)?(?:temporary|incognito)(?:\s+chat|\s+mode)?$/i.test(label))
+      && (button.getAttribute('aria-pressed') === 'true'
+        || button.getAttribute('aria-checked') === 'true'
+        || button.getAttribute('aria-selected') === 'true'
+        || ['true', 'page'].includes(button.getAttribute('aria-current'))
+        || button.getAttribute('data-state') === 'on'
+        || button.getAttribute('data-active') === 'true');
+    return isActiveTempToggle;
   }
   return { privateState, enablePrivate, deferAnnouncement, messages, fill, send, generating, accountChanged, usageLimit, composerControls, readControlOptions, selectControl, showResult, closeResult, resultOpen, composer, fileCard, fileCardInfo, activityRoots, claudeStatus, claudeActivity, currentActivity, claudeStatusSelector, isSendEvent, isSaveEvent };
 }

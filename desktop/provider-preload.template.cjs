@@ -5,6 +5,7 @@ if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.
   const adapter = createAdapter(provider, document, window);
   let lastSnapshot = '';
   let lastState = '';
+  let lastVerified = false;
   let triedEnable = false;
   let scheduled;
   let controlBusy = false;
@@ -27,7 +28,7 @@ if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.
       return frame.hasAttribute('srcdoc') || /^data:text\/html[;,]/i.test(frame.src) ||
         provider==='claude' && url?.origin==='https://www.claudeusercontent.com' ||
         provider==='gemini' && url?.protocol==='https:' && !url.username && !url.password && !url.port &&
-          /(?:^|\.)(?:scf\.usercontent\.goog|googleusercontent\.com)$/i.test(url.hostname);
+          /(?:^|\.)scf\.usercontent\.goog$/i.test(url.hostname);
     });
   }
   function previewPanes(title) {
@@ -65,8 +66,8 @@ if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.
           filePane={pane,frame,modal,popover:pane.getAttribute('popover')};
           pane.setAttribute('data-just-chat-file','');
           frame.setAttribute('data-just-chat-file-frame','');
-          const frameUrl=frame.hasAttribute('srcdoc') ? 'about:srcdoc' : frame.src;
-          const frameToken=webFrame.getFrameForSelector('[data-just-chat-file-frame]')?.frameToken || null;
+          const frameUrl=frame.hasAttribute('srcdoc') ? 'about:srcdoc' : (frame.src || '');
+          const frameToken=webFrame.getFrameForSelector('iframe[data-just-chat-file-frame]')?.frameToken || null;
           if(!modal) { pane.setAttribute('popover','manual'); pane.showPopover(); }
           ipcRenderer.send('provider:file-ready',key,title || '',frameToken,frameUrl);
           return;
@@ -257,6 +258,7 @@ if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.
       stopResult();
       ipcRenderer.send('provider:result-closed', key);
     }
+    lastVerified = Boolean(state.verified);
     const stateKey = JSON.stringify(state);
     if (lastState !== stateKey) {
       lastState = stateKey;
@@ -295,6 +297,9 @@ if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.
         for (let attempt = 0; attempt < 8 && !adapter.privateState().verified; attempt++) {
           await new Promise(resolve => setTimeout(resolve, 100));
         }
+        if (!adapter.privateState().verified) throw new Error('Private mode is not verified.');
+        lastState = '';
+      } else if (request.action === 'verify-now') {
         if (!adapter.privateState().verified) throw new Error('Private mode is not verified.');
         lastState = '';
       } else if (request.action === 'widget-control') {
@@ -362,6 +367,7 @@ if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.
     });
     let refreshMessages=false;
     const observer = new MutationObserver(records => {
+      if (lastVerified && !adapter.privateState().verified) report(false);
       refreshMessages ||= !onlyClaudeStatus(records);
       if (!scheduled) scheduled = setTimeout(() => {
         scheduled=null;

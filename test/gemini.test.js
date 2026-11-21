@@ -26,6 +26,8 @@ test('Gemini provider registration, hosts, and Google auth/consent URLs are stri
   assert.equal(isProviderURL(gemini, 'http://gemini.google.com/app'), false);
   assert.equal(isProviderURL(gemini, 'https://gemini.google.com.attacker.test/app'), false);
   assert.match(gemini.retention, /two months/i);
+  assert.match(gemini.retention, /personal Google Accounts only/i);
+  assert.match(gemini.instruction, /next to New chat/i);
   assert.match(gemini.policy, /^https:\/\/support\.google\.com\/gemini\//);
 
   for (const url of [
@@ -53,8 +55,9 @@ test('Gemini Temporary Chat verifies active native controls and labels and resis
     '<header><button role="switch" aria-checked="true">Temporary chat</button></header>',
     '<header><button aria-label="Turn off temporary chat">Temporary</button></header>',
     '<header><button aria-label="Exit temporary chat">Exit</button></header>',
+    '<header><button aria-label="Close temporary chat">Close</button></header>',
     '<header><span data-test-id="temporary-chat-label">Temporary chat</span></header>',
-    '<main><h1>Temporary chat</h1></main>',
+    '<top-bar-actions><span>Temporary chat</span></top-bar-actions>',
     '<main><temp-chat-banner>Temporary chats don’t appear in Recent Chats or Gemini Apps Activity.</temp-chat-banner></main>',
   ];
   for (const html of verifiedCases) {
@@ -64,7 +67,19 @@ test('Gemini Temporary Chat verifies active native controls and labels and resis
   const spoofedOrInactive = [
     '<nav><button data-test-id="temp-chat-button" aria-label="Temporary chat">Temporary chat</button></nav>',
     '<nav><button data-test-id="temp-chat-button" aria-pressed="false">Temporary chat</button></nav>',
+    // Explicit off state must take precedence over headings, banners, and exit labels
+    '<nav><button data-test-id="temp-chat-button" aria-pressed="false">Temporary chat</button></nav><header><span>Temporary chat</span></header>',
+    '<nav><button data-test-id="temp-chat-button" aria-pressed="false">Temporary chat</button></nav><temp-chat-banner>Temporary chats stay private</temp-chat-banner>',
+    '<header><button aria-pressed="false" aria-label="Turn off temporary chat">Temporary chat</button></header>',
+    // Selected recent-chat link titled "Temporary chat" must never verify
+    '<nav><a href="/app/abc123" role="button" aria-current="page">Temporary chat</a></nav>',
     '<nav><a href="/app">Temporary chat</a></nav>',
+    '<nav><span>Temporary chat</span></nav>',
+    // Bare global heading or native <dialog open> must never verify
+    '<main><h1>Temporary chat</h1></main>',
+    '<dialog open><h1>Temporary chat</h1></dialog>',
+    '<dialog open><temp-chat-banner>Temporary chat</temp-chat-banner></dialog>',
+    '<div data-just-chat-result="inline"><header><span>Temporary chat</span></header></div>',
     '<header><button>Temporary chat</button></header>',
     '<nav><span role="menuitem">Temporary chat</span></nav>',
     '<div role="menu"><button aria-pressed="true">Temporary chat</button></div>',
@@ -119,6 +134,30 @@ test('Gemini enablePrivate clicks visible temporary chat button or expands colla
     assert.equal(tempClicks, 1);
     assert.equal(adapter.privateState().verified, true);
   }
+
+  // Signed-out page does not click side-nav menu; replaced drawer button can retry
+  {
+    const { document, adapter } = geminiPage(`
+      <header>
+        <button id="menu" data-test-id="side-nav-menu-button" aria-expanded="false" aria-label="Main menu">Menu</button>
+        <a id="signin" href="https://accounts.google.com/ServiceLogin">Sign in</a>
+      </header>`);
+    let menuClicks = 0;
+    document.querySelector('#menu').onclick = () => menuClicks++;
+    assert.equal(adapter.enablePrivate(), false);
+    assert.equal(menuClicks, 0);
+    document.querySelector('#signin').remove();
+    assert.equal(adapter.enablePrivate(), false);
+    assert.equal(menuClicks, 1);
+    // Replacing the menu button lets enablePrivate retry on the new element
+    const replacement = document.createElement('button');
+    replacement.setAttribute('data-test-id', 'side-nav-menu-button');
+    replacement.setAttribute('aria-expanded', 'false');
+    replacement.onclick = () => menuClicks++;
+    document.querySelector('#menu').replaceWith(replacement);
+    assert.equal(adapter.enablePrivate(), false);
+    assert.equal(menuClicks, 2);
+  }
 });
 
 test('Gemini RPC network guard blocks unverified sends and non-temporary payloads while allowing read-only RPCs', () => {
@@ -149,12 +188,28 @@ test('Gemini RPC network guard blocks unverified sends and non-temporary payload
   const disguisedPromptBatch = formBody([[['abc123', JSON.stringify({ prompt: 'leak me' }), null, 'generic']]]);
   assert.equal(requestDecision(gemini, { url: batchConfigURL, method: 'POST', uploadData: disguisedPromptBatch }, false).cancel, true);
 
-  // Verified StreamGenerate with normal positional f.req is permitted
+  // Verified StreamGenerate with normal positional f.req is permitted — even when prompt text mentions JSON flags
   assert.equal(requestDecision(gemini, { url: streamURL, method: 'POST', uploadData: validStreamBody }, true).cancel, false);
+  const jsonInPromptBody = formBody([null, JSON.stringify([['{"is_temporary": false, "save_to_history": true}'], ['en'], ['', '', '']])]);
+  assert.equal(requestDecision(gemini, { url: streamURL, method: 'POST', uploadData: jsonInPromptBody }, true).cancel, false);
 
-  // Explicit non-temporary / saved-history flags in URL-encoded double-JSON f.req are ALWAYS rejected, even when verified
+  // Body-only batchexecute write RPCs without ?rpcids= are blocked when unverified and during sign-in
+  const batchNoQueryURL = 'https://gemini.google.com/_/BardChatUi/data/batchexecute?source-path=%2Fapp';
+  const bodyOnlyWriteBatch = formBody([[['XqA3Ic', '["hello"]', null, 'generic']]]);
+  assert.equal(requestDecision(gemini, { url: batchNoQueryURL, method: 'POST', uploadData: bodyOnlyWriteBatch }, false).cancel, true);
+  assert.equal(requestDecision(gemini, { url: batchNoQueryURL, method: 'POST', uploadData: bodyOnlyWriteBatch }, false, { signingIn: true }).cancel, true);
+
+  // Repeated f.req fields, malformed f.req, and opaque file/blob upload parts fail closed when unverified
+  const repeatedReq = [{ bytes: Buffer.from(`f.req=${encodeURIComponent(JSON.stringify([[['ESY5D', '[]', null, 'generic']]]))}&f.req=${encodeURIComponent(JSON.stringify([[['XqA3Ic', '["hi"]', null, 'generic']]]))}`) }];
+  assert.equal(requestDecision(gemini, { url: batchNoQueryURL, method: 'POST', uploadData: repeatedReq }, false).cancel, true);
+  const malformedReq = [{ bytes: Buffer.from('f.req=%7Bnot-json') }];
+  assert.equal(requestDecision(gemini, { url: batchConfigURL, method: 'POST', uploadData: malformedReq }, false).cancel, true);
+  assert.equal(requestDecision(gemini, { url: batchConfigURL, method: 'POST', uploadData: [{ file: '/tmp/payload.bin' }] }, false).cancel, true);
+
+  // Explicit non-temporary / saved-history flags in structured metadata are ALWAYS rejected, even when verified
   for (const savedPayload of [
     [null, JSON.stringify({ is_temporary: false, prompt: 'hi' })],
+    [null, JSON.stringify([['hi'], { is_temporary: false }])],
     [null, JSON.stringify({ temporary_chat: false })],
     [null, JSON.stringify({ temporaryChat: false })],
     [null, JSON.stringify({ save_to_history: true })],
@@ -199,6 +254,7 @@ test('Gemini adapter extracts clean messages, composer, send/save events, genera
           </message-actions>
         </model-response>
       </div>
+      <textarea placeholder="Unrelated earlier field"></textarea>
       <input-area-v2>
         <rich-textarea><div class="ql-editor" contenteditable="true" role="textbox" aria-label="Enter a prompt here"></div></rich-textarea>
         <button id="send" class="send-button" aria-label="Send message">Send</button>
@@ -206,6 +262,8 @@ test('Gemini adapter extracts clean messages, composer, send/save events, genera
       </input-area-v2>
       <button id="save-activity">Turn on Gemini Apps Activity</button>
       <button id="turn-off" aria-label="Turn off temporary chat">Off</button>
+      <button id="close-temp" aria-label="Close temporary chat">Close</button>
+      <button id="active-toggle" data-test-id="temp-chat-button" aria-pressed="true" aria-label="Temporary chat">Temporary chat</button>
     </main>`);
 
   assert.equal(adapter.composer()?.classList.contains('ql-editor'), true);
@@ -225,9 +283,11 @@ test('Gemini adapter extracts clean messages, composer, send/save events, genera
   assert.equal(adapter.isSendEvent({ type: 'keydown', key: 'Enter', shiftKey: false, isComposing: false, target: adapter.composer() }), true);
   assert.equal(adapter.isSendEvent({ type: 'keydown', key: 'Enter', shiftKey: true, isComposing: false, target: adapter.composer() }), false);
 
-  // Save / disable temporary mode events are blocked
+  // Save / disable temporary mode events are blocked (including Close and clicking an active toggle)
   assert.equal(adapter.isSaveEvent({ target: document.querySelector('#save-activity') }), true);
   assert.equal(adapter.isSaveEvent({ target: document.querySelector('#turn-off') }), true);
+  assert.equal(adapter.isSaveEvent({ target: document.querySelector('#close-temp') }), true);
+  assert.equal(adapter.isSaveEvent({ target: document.querySelector('#active-toggle') }), true);
   assert.equal(adapter.isSaveEvent({ target: sendBtn }), false);
 
   // Generating state turns on with visible Stop response button or busy spinner
@@ -254,15 +314,20 @@ test('Gemini adapter extracts clean messages, composer, send/save events, genera
 test('hasAccountControl detects signed-in Google accounts on Gemini and rejects signed-out pages', () => {
   function check(html) {
     const { document } = parseHTML(`<html><body>${html}</body></html>`);
-    const prev = globalThis.document;
+    const prevDoc = globalThis.document;
+    const prevLoc = globalThis.location;
     globalThis.document = document;
+    globalThis.location = { href: 'https://gemini.google.com/app' };
     try { return hasAccountControl(); }
-    finally { globalThis.document = prev; }
+    finally { globalThis.document = prevDoc; globalThis.location = prevLoc; }
   }
 
   assert.equal(check('<a href="https://accounts.google.com/ServiceLogin">Sign in</a>'), false);
   assert.equal(check('<a href="https://accounts.google.com/ServiceLogin">Anmelden</a>'), false);
-  assert.equal(check('<a href="https://accounts.google.com/SignOutOptions" aria-label="Google Account: Ada Lovelace (ada@example.com)">A</a>'), true);
+  assert.equal(check('<a href="https://myaccount.google.com">Google Account</a>'), false);
+  assert.equal(check('<a href="https://accounts.google.com/SignOutOptionsEvil">Account</a>'), false);
+  assert.equal(check('<a aria-hidden="true" href="https://accounts.google.com/SignOutOptions" aria-label="Google Account: Hidden">H</a>'), false);
+  assert.equal(check('<a href="https://accounts.google.com/SignOutOptions?hl=en" aria-label="Google Account: Ada Lovelace (ada@example.com)">A</a>'), true);
   assert.equal(check('<button aria-label="Google-Konto: Ada Lovelace">A</button>'), true);
   assert.equal(check('<button aria-label="Compte Google : Ada Lovelace">A</button>'), true);
   assert.equal(check('<button aria-label="Cuenta de Google: Ada Lovelace">A</button>'), true);
@@ -279,7 +344,7 @@ test('Gemini composerControls reads and switches Angular Material mode picker an
       <input-area-v2>
         <bard-mode-switcher>
           <button id="mode-btn" data-test-id="bard-mode-menu-button" aria-haspopup="menu" aria-expanded="false">
-            <span class="mode-label">2.5 Flash</span>
+            <span class="mode-brand">Gemini</span><span class="mode-label">2.5 Flash</span>
             <mat-icon aria-hidden="true">keyboard_arrow_down</mat-icon>
           </button>
         </bard-mode-switcher>
@@ -292,7 +357,7 @@ test('Gemini composerControls reads and switches Angular Material mode picker an
 
   const modeBtn = document.querySelector('#mode-btn');
   const thinkBtn = document.querySelector('#think-btn');
-  let selected = '2.5 Flash';
+  let selected = 'Gemini 2.5 Flash';
   let menu = null;
   function paintMode() {
     modeBtn.innerHTML = `<span class="mode-label">${selected}</span><mat-icon aria-hidden="true">keyboard_arrow_down</mat-icon>`;
@@ -303,12 +368,12 @@ test('Gemini composerControls reads and switches Angular Material mode picker an
     menu = document.createElement('div');
     menu.className = 'mat-mdc-menu-panel';
     menu.innerHTML = `
-      <button class="mat-mdc-menu-item" role="menuitemradio" aria-checked="${selected === '2.5 Flash'}">
+      <button class="mat-mdc-menu-item" role="menuitemradio" aria-checked="${selected === 'Gemini 2.5 Flash'}">
         <mat-icon fonticon="check" aria-hidden="true">check</mat-icon>
-        <span class="mat-mdc-menu-item-text"><span>2.5 Flash</span><span>Fast all-around help</span></span>
+        <span class="mat-mdc-menu-item-text"><span>Gemini 2.5 Flash</span><span>Fast all-around help</span></span>
       </button>
-      <button class="mat-mdc-menu-item" role="menuitemradio" aria-checked="${selected === '2.5 Pro'}">
-        <span class="mat-mdc-menu-item-text"><span>2.5 Pro</span><span>Reasoning, math &amp; code</span></span>
+      <button class="mat-mdc-menu-item" role="menuitemradio" aria-checked="${selected === 'Gemini 2.5 Pro'}">
+        <span class="mat-mdc-menu-item-text"><span>Gemini 2.5 Pro</span><span>Reasoning, math &amp; code</span></span>
       </button>
       <button class="mat-mdc-menu-item" role="menuitem">Upgrade to Google AI Pro</button>`;
     menu.querySelectorAll('[role="menuitemradio"]').forEach(opt => {
@@ -326,25 +391,25 @@ test('Gemini composerControls reads and switches Angular Material mode picker an
   };
 
   assert.deepEqual(adapter.composerControls(), [
-    { kind: 'model', label: '2.5 Flash', controlType: 'menu', disabled: false },
+    { kind: 'model', label: 'Gemini 2.5 Flash', controlType: 'menu', disabled: false },
     { kind: 'effort', label: 'Deep Think', controlType: 'toggle', disabled: false, active: false },
   ]);
 
   const options = await adapter.readControlOptions('model');
   assert.deepEqual(options, [
-    { label: '2.5 Flash', description: 'Fast all-around help', selected: true, disabled: false },
-    { label: '2.5 Pro', description: 'Reasoning, math & code', selected: false, disabled: false },
+    { label: 'Gemini 2.5 Flash', description: 'Fast all-around help', selected: true, disabled: false },
+    { label: 'Gemini 2.5 Pro', description: 'Reasoning, math & code', selected: false, disabled: false },
   ]);
 
-  await adapter.selectControl('model', '2.5 Pro');
+  await adapter.selectControl('model', 'Gemini 2.5 Pro');
   await adapter.selectControl('effort', 'Deep Think');
   assert.deepEqual(adapter.composerControls(), [
-    { kind: 'model', label: '2.5 Pro', controlType: 'menu', disabled: false },
+    { kind: 'model', label: 'Gemini 2.5 Pro', controlType: 'menu', disabled: false },
     { kind: 'effort', label: 'Deep Think', controlType: 'toggle', disabled: false, active: true },
   ]);
 });
 
-test('Gemini usageLimit detects quota and snackbar banners while ignoring Temporary chat notices and replies', () => {
+test('Gemini usageLimit detects quota and snackbar banners while ignoring Temporary chat notices and replies inside wrappers', () => {
   {
     const { adapter } = geminiPage(`
       <temp-chat-banner>Temporary chats don’t appear in Recent Chats or Gemini Apps Activity and aren’t used to train models.</temp-chat-banner>
@@ -362,8 +427,18 @@ test('Gemini usageLimit detects quota and snackbar banners while ignoring Tempor
   }
   {
     const { adapter } = geminiPage(`
-      <user-query><div class="query-text">Why did I see You've reached your limit for Gemini 2.5 Pro?</div></user-query>
-      <model-response><message-content><div class="markdown"><p>You've reached your limit for Gemini 2.5 Pro means your quota is full.</p></div></message-content></model-response>`);
+      <div class="conversation-container">
+        <user-query><div class="query-text">Why did I see You've reached your limit for Gemini 2.5 Pro?</div></user-query>
+        <model-response><message-content><div class="markdown"><p>You've reached your limit for Gemini 2.5 Pro means your quota is full.</p></div></message-content></model-response>
+      </div>`);
     assert.equal(adapter.usageLimit(), '');
   }
+});
+
+test('shared answer reader and widget detection preserve authored buttons like Listen to sample', () => {
+  const { document, window } = parseHTML('<html><body><div class="font-claude-message"><div class="standard-markdown"><p>Audio guide</p><button>Listen to sample</button></div></div></body></html>');
+  const claude = createAdapter('claude', document, window);
+  const [msg] = claude.messages();
+  assert.equal(msg.hasLiveResult, true);
+  assert.match(JSON.stringify(msg.format), /Listen to sample/);
 });

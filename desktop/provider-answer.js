@@ -15,7 +15,8 @@ export function readAnswer(root, tags, omit) {
     if (node.matches('button,[role="button"]')) {
       // Table headers can be sorting controls. Their labels belong to the
       // answer, as do the visible labels of citation and artifact controls.
-      if (/^(copy|copy code|copy answer|copy response|copy to clipboard|read aloud|listen|edit question|delete question|rewrite|regenerate|retry|redo|modify response|double-check response|export to docs|draft in gmail|show drafts|view other drafts|show thinking|hide thinking|good response|bad response|thumbs? (?:up|down)|give (?:positive|negative) feedback|more actions|more options|share)\b/i.test((node.getAttribute('aria-label') || node.textContent).trim())) return [];
+      const btnLabel = (node.getAttribute('aria-label') || node.textContent).trim();
+      if (/^(?:(?:copy|copy code|copy answer|copy response|copy to clipboard|read aloud|edit question|delete question|rewrite|regenerate|retry|good response|bad response|thumbs? (?:up|down)|give (?:positive|negative) feedback|more actions|more options|share)\b|(?:listen|redo(?: response)?|modify response|double-check response|export to docs|draft in gmail|show drafts|view other drafts|show thinking|hide thinking)$)/i.test(btnLabel)) return [];
       return [...node.childNodes].flatMap(child => walk(child, depth + 1));
     }
     const children = [...node.childNodes].flatMap(child => walk(child, depth + 1));

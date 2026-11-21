@@ -397,7 +397,26 @@ export async function runSmoke({ win, hiddenCheck, shellContents, shellView, arc
       results.push('The inline widget keeps its selection across history, window resizing and return to the conversation.');
     }
     await (await import('./provider-ui.js')).checkFileAndDiagram(provider,contents,shellContents,until,current,capture,dispatch);
-    await contents.executeJavaScript('document.querySelector("#private-label").remove()');
+    if (provider === 'gemini') {
+      // Removing Temporary Chat and immediately issuing StreamGenerate in the same tick must be blocked live.
+      const raced = await contents.executeJavaScript(`(async () => {
+        const label = document.querySelector('#private-label');
+        label.remove();
+        try {
+          await fetch('https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate', {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: 'f.req=' + encodeURIComponent(JSON.stringify([null, JSON.stringify([['raced prompt']])])),
+          });
+          return 'allowed';
+        } catch {
+          return 'blocked';
+        }
+      })()`);
+      assert.equal(raced, 'blocked', 'Gemini blocks StreamGenerate immediately after mode-off without a stale window');
+    } else {
+      await contents.executeJavaScript('document.querySelector("#private-label").remove()');
+    }
     await until(() => !state().current.verified, `${provider} re-lock`);
     await shell(`(() => { const draft = document.querySelector('#chat-draft'); draft.value = 'Keep my draft'; draft.dispatchEvent(new Event('input')); })()`);
     assert.ok(await shell('document.querySelector(".send-chat").disabled'));
@@ -444,10 +463,11 @@ export async function runSmoke({ win, hiddenCheck, shellContents, shellView, arc
     assert.equal((await archive.get(id)).messages.length, 4);
     if (provider !== 'mistral') {
       const secondId = state().current.id;
-      await current().contents.executeJavaScript("history.pushState({}, '', '/chat/22222222-2222-4222-8222-222222222222')");
+      const prefix = provider === 'gemini' ? '/app/' : '/chat/';
+      await current().contents.executeJavaScript(`history.pushState({}, '', '${prefix}22222222-2222-4222-8222-222222222222')`);
       await until(() => current().nativeKey === '22222222-2222-4222-8222-222222222222', `${provider} tracks native conversation key`);
-      await current().contents.executeJavaScript("location.assign('/chat/33333333-3333-4333-8333-333333333333')");
-      await until(() => state().current.id !== secondId && state().current.verified, `${provider} full-page conversation navigation creates a new local record`);
+      await current().contents.executeJavaScript(`location.assign('${prefix}33333333-3333-4333-8333-333333333333')`);
+      await until(() => state().current.id !== secondId && current().nativeKey === '33333333-3333-4333-8333-333333333333' && state().current.verified, `${provider} full-page conversation navigation creates a new local record`);
     }
     results.push(`${provider}: isolated renderer, verified private label, transcript capture, re-lock, fresh-session resume, and archive merge passed.`);
   }

@@ -31,8 +31,8 @@ export const PROVIDERS = Object.freeze({
     signInURL: 'https://gemini.google.com/app',
     url: 'https://gemini.google.com/app', hosts: ['gemini.google.com'],
     privateName: 'Temporary',
-    instruction: 'Sign in, open the menu, and select Temporary chat. Wait for the Temporary chat label.',
-    retention: 'Temporary chats stay out of your Gemini history and Google doesn’t train on them. Google keeps a copy for about two months for safety. Your organization may keep them longer.',
+    instruction: 'Sign in with a personal Google Account, open the menu, and select Temporary chat next to New chat. Wait for the Temporary chat label.',
+    retention: 'Temporary chats stay out of your Gemini history and Google doesn’t train on them. Google keeps a copy for about two months for safety. Personal Google Accounts only.',
     policy: 'https://support.google.com/gemini/answer/13594961',
   },
 });

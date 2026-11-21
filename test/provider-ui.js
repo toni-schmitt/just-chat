@@ -153,9 +153,15 @@ export async function checkFileAndDiagram(provider,guest,shell,until,current,cap
     await clickAt(guest,target,[{url:frame.url,point:local}]);
     await until(()=>frame.executeJavaScript("document.querySelector('button').textContent==='456'"),
       'pointer input reaches the visible Gemini Canvas preview',2500);
+    const prevVersion=await read("document.querySelector('.inline-result .widget-content')?.layoutPacket?.version ?? -1");
     await read("document.querySelector('#close-panel').click()");
-    await until(()=>read(`Boolean(${root}?.querySelector('#gemini-canvas-card'))`),'back returns to the live Gemini conversation');
+    await until(()=>read(`Boolean(${root}?.querySelector('#gemini-canvas-card')) && (document.querySelector('.inline-result[data-live] .widget-content')?.layoutPacket?.version ?? -1) > ${prevVersion}`),'back returns to the live Gemini conversation');
     assert.ok(await guest.executeJavaScript("!document.querySelector('extended-response-panel iframe')"));
+    // Re-open Canvas and confirm navigating the preview frame off scf.usercontent.goog closes the panel.
+    await read(`${root}.querySelector('#gemini-canvas-card').click()`);
+    await until(()=>read("document.querySelector('webview[data-mounted=file]')?.checkVisibility({opacityProperty:true})"),'Gemini Canvas reopens');
+    await guest.executeJavaScript("document.querySelector('[data-just-chat-file-frame]').src='https://other.example/untrusted-preview'");
+    await until(()=>read("!document.querySelector('webview[data-mounted=file]')"),'untrusted Canvas navigation closes the file preview');
   }
   if (provider==='chatgpt' || provider==='claude') {
     const html=`<h1>Downloaded guide</h1><button onclick="this.textContent='Left edge'">Try the gesture</button><script>
