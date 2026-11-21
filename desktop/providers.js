@@ -63,7 +63,12 @@ export function claudeSignInURL(input) {
 export function isAuthURL(input) {
   try {
     const url = new URL(input);
-    return url.protocol === 'https:' && [
+    if (url.protocol !== 'https:') return false;
+    if (url.hostname === 'www.google.com' && /^\/sorry(?:\/|$)/.test(url.pathname) && !url.username && !url.password && !url.port) {
+      const next = url.searchParams.get('continue');
+      return !next || isProviderURL(PROVIDERS.gemini, next) || (new URL(next).hostname !== 'www.google.com' && isAuthURL(next));
+    }
+    return [
       'accounts.google.com', 'accounts.youtube.com', 'consent.google.com', 'gds.google.com',
       'appleid.apple.com', 'auth.openai.com',
       'auth0.openai.com', 'console.anthropic.com', 'auth.mistral.ai', 'v2.auth.mistral.ai',

@@ -35,6 +35,7 @@ test('Gemini provider registration, hosts, and Google auth/consent URLs are stri
     'https://accounts.youtube.com/accounts/SetSID',
     'https://consent.google.com/ml?continue=https://gemini.google.com/app',
     'https://gds.google.com/web/chip',
+    'https://www.google.com/sorry/index?continue=https://gemini.google.com/app&q=abc',
   ]) {
     assert.equal(isAuthURL(url), true, url);
   }
@@ -43,6 +44,9 @@ test('Gemini provider registration, hosts, and Google auth/consent URLs are stri
     'https://accounts.youtube.com.evil.test/',
     'http://accounts.google.com/',
     'https://www.google.com/',
+    'https://www.google.com/search?q=gemini',
+    'https://www.google.com/sorry/index?continue=https://evil.example/',
+    'https://www.google.com/sorry/index?continue=https://www.google.com/sorry/index',
   ]) {
     assert.equal(isAuthURL(bad), false, bad);
   }
