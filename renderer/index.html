@@ -3,12 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <!-- The style hash permits Electron’s built-in webview rule, :host { display: flex; }. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; style-src-elem 'self' 'sha256-XNfYdUW7S7AWSxlvq47SGsGIxvvzKwvUGdsFQQ/zXf4='; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Just Chat</title>
   <link rel="stylesheet" href="./theme.css">
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./shell.css">
   <link rel="stylesheet" href="./home.css">
+  <link rel="stylesheet" href="./chat.css">
   <link rel="stylesheet" href="./settings.css">
   <link rel="stylesheet" href="./onboarding.css">
   <script type="module" src="./app.js"></script>
@@ -50,6 +52,7 @@
       </section>
       <div id="shell-notice" hidden><span id="notice-text" role="status"></span><button id="dismiss-notice" class="shell-tool" aria-label="Dismiss notification"><span data-icon="close"></span></button></div>
       <main id="workspace" tabindex="-1" aria-labelledby="toolbar-title"></main>
+      <main id="chat-workspace" hidden aria-labelledby="toolbar-title"></main>
     </div>
   </div>
   <dialog id="claude-link-dialog" aria-labelledby="claude-link-title">

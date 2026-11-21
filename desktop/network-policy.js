@@ -19,5 +19,12 @@ export function requestDecision(provider, details, verified, { signingIn = false
     || /"(?:save_to_history|is_saved)"\s*:\s*true/.test(body)) {
     return { cancel: true, reason: 'The provider requested a saved conversation.' };
   }
+  if (provider.id === 'chatgpt' && details.method === 'POST' && /\/conversation\/?$/.test(url.pathname)) {
+    let data;
+    try { data = JSON.parse(body); } catch {}
+    if (data?.is_temporary !== true && data?.history_and_training_disabled !== true) {
+      return { cancel: true, reason: 'ChatGPT did not confirm Temporary Chat on the outgoing message. Sending was blocked.' };
+    }
+  }
   return verified ? { cancel: false } : { cancel: true, reason: 'Sending is blocked until native private mode is verified.' };
 }

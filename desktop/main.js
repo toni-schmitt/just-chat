@@ -1,13 +1,16 @@
-import { app, BrowserWindow, WebContentsView, ipcMain, session, shell, dialog, Menu, nativeTheme } from 'electron';
+import { app, BaseWindow, WebContentsView, webContents, ipcMain, session, shell, dialog, Menu, nativeTheme } from 'electron';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { writeFile, readFile, rm } from 'node:fs/promises';
+import { createDownloadedPreview } from './downloaded-preview.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Archive, newConversation, mergeSnapshot, mergeSessionMessages, resumePrefix, markdown, validateMessages } from './archive.js';
+import { Archive, newConversation, mergeSnapshot, mergeSessionMessages, reconcileUserEchoes, restoreSubmittedText, turnOffset, resumePrefix, markdown, validateMessages, recordSummary } from './archive.js';
 import { PROVIDERS, providerFor, isProviderURL, isAuthURL, claudeSignInURL } from './providers.js';
+import { sourceURL } from './answer-format.js';
 import { requestDecision } from './network-policy.js';
 import { installedStoragePaths, projectStoragePaths } from './storage.js';
+import { registerWidgetFrames } from './widget-frames.js';
 import { readAppearance, saveAppearance } from './appearance.js';
 
 import { createHistory } from './history.js';
@@ -15,16 +18,31 @@ import { hasAccountControl, readSetup, saveSetup } from './setup.js';
 
 const sourceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const appIcon = path.join(sourceRoot, 'assets', 'icon.png');
-const developmentRoot = app.isPackaged ? null
+const privateCheck = process.argv.includes('--test-private-providers');
+const developmentRoot = app.isPackaged ? (privateCheck ? mkdtempSync(path.join(app.getPath('temp'), 'just-chat-qa-')) : null)
   : path.resolve(process.env.JUST_CHAT_PROJECT_DIR || path.join(sourceRoot, '.local'));
 const smoke = process.argv.includes('--smoke-test') && !app.isPackaged;
+if (smoke || privateCheck || process.argv.includes('--check-package')) {
+  process.on('uncaughtException', error => { console.error(error); process.exit(1); });
+}
 const liveCheck = process.argv.includes('--live-check') && !app.isPackaged;
-const { userData, chats, sessionData, logs, crashDumps } = developmentRoot
-  ? projectStoragePaths(developmentRoot, smoke)
-  : installedStoragePaths({
-    home: app.getPath('home'),
-    windowsAppData: process.platform === 'win32' ? app.getPath('appData') : undefined,
-  });
+const checks = ['--smoke-test', '--test-private-providers', '--live-check', '--check-package'];
+const reviewCheck = privateCheck && process.argv.includes('--sailfish') && process.argv.includes('--review-after-check');
+const hiddenCheck = !reviewCheck && (smoke || privateCheck || liveCheck || process.argv.includes('--check-package')) && !process.argv.includes('--show-window');
+const visualCheck = privateCheck && process.argv.includes('--sailfish') && process.argv.includes('--show-window');
+const manualCheck = visualCheck && process.argv.includes('--manual-scroll');
+const checkWindowOptions = (hiddenCheck || visualCheck || reviewCheck) ? { show: false, focusable: manualCheck, skipTaskbar: !manualCheck, ...(reviewCheck ? {opacity:0} : {}) } : {};
+if ((hiddenCheck || visualCheck || reviewCheck) && process.platform === 'darwin') app.setActivationPolicy('accessory');
+const installed = installedStoragePaths({
+  home: app.getPath('home'),
+  windowsAppData: process.platform === 'win32' ? app.getPath('appData') : undefined,
+});
+const paths = developmentRoot ? projectStoragePaths(developmentRoot, smoke) : installed;
+// Opt-in verification uses the installed app's account sessions and instance lock.
+// All test conversations and diagnostics stay in the development workspace.
+const { userData, sessionData } = privateCheck ? installed : paths;
+const { logs, crashDumps } = paths;
+const chats = privateCheck ? path.join(developmentRoot, 'tooling', 'private-test-chats') : paths.chats;
 
 for (const directory of [userData, sessionData, logs, crashDumps]) mkdirSync(directory, { recursive: true, mode: 0o700 });
 app.setName('Just Chat');
@@ -32,13 +50,25 @@ app.setPath('userData', userData);
 app.setPath('sessionData', sessionData);
 app.setPath('crashDumps', crashDumps);
 app.setAppLogsPath(logs);
+// On macOS momentum scrolls can move the scrolling layer independently of
+// the embedded document's surface. Commit their offsets in the same frame.
+if (process.platform === 'darwin') app.commandLine.appendSwitch('disable-threaded-scrolling');
 app.commandLine.appendSwitch('disable-http-cache');
 app.commandLine.appendSwitch('disable-background-networking');
-if (!smoke && !liveCheck && !app.requestSingleInstanceLock()) app.exit(0);
-app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+if (!smoke && !liveCheck && !app.requestSingleInstanceLock()) {
+  if (privateCheck) console.error('Close the installed Just Chat window before checking its provider sessions.');
+  app.exit(privateCheck ? 1 : 0);
+}
+app.on('second-instance', (_event, argv) => {
+  if (!win || hiddenCheck || argv.some(arg => checks.includes(arg))) return;
+  if (win.isMinimized()) win.restore();
+  win.show(); win.focus();
+});
 
 const archive = new Archive(chats);
 let win;
+let shellView;
+let shellContents;
 let history;
 let historySelection;
 let current;
@@ -55,6 +85,8 @@ const authPopups = new Set();
 const localPage = new URL('../renderer/index.html', import.meta.url).href;
 
 function publicState() {
+  const needsResend = current?.accountChanged && current.submittedText &&
+    (current.delivery || current.record.messages.at(-1)?.role === 'user');
   return {
     providers: Object.values(PROVIDERS), records, screen, notice, error: lastError,
     archivePath: archive.directory,
@@ -62,36 +94,45 @@ function publicState() {
     auth: auth ? { id: auth.id, provider: auth.provider, loading: auth.loading, error: auth.error,
       host: URL.parse(auth.view.webContents.getURL())?.hostname || '' } : null,
     current: current ? {
-      id: current.record.id, provider: current.record.provider, title: current.record.title,
+      id: current.record.id, sessionId: current.sessionId, provider: current.record.provider, title: current.record.title,
       verified: current.verified, evidence: current.evidence, loading: current.loading,
+      preparedPrefix: current.contextReady && !current.sessionMessages.length ? current.prefix : '',
+      messages: current.record.messages, liveKeys: current.liveKeys, panel: current.panel, fileTitle: current.fileTitle,
+      filePreviewId: current.panel === 'file' ? current.filePreview?.id : undefined,
+      openingFile: current.fileOpening ? current.resultKey : undefined,
+      panelVersion: current.panelVersion, resultKey: current.resultKey, resultHeight: current.resultHeight,
+      composerReady: current.composerReady, generating: current.generating, sending: current.sending,
+      activity: current.verified && current.generating ? current.activity : '',
+      checkingAfterSend: Boolean(current.verificationTimer && !current.verified),
+      missingMessage: needsResend ? current.submittedText : current.delivery?.missing ? current.delivery.text : '',
+      deliveryIssue: current.deliveryIssue || (needsResend ? 'Your ChatGPT account changed. Send your message again.' : ''),
       savedAt: current.savedAt, count: current.record.messages.length,
-      resumed: current.baseline.length > 0, contextReady: current.contextReady,
+      resumed: current.baseline.length > 0, baselineCount:current.baseline.length, contextReady: current.contextReady,
       needsContext: current.baseline.length > 0 && !current.contextReady,
     } : null,
   };
 }
 function publish() {
   if (win && !win.isDestroyed()) {
-    win.webContents.send('app:state', publicState());
+    shellContents.send('app:state', publicState());
     history?.update();
   }
 }
 async function refresh() { records = await archive.list(); publish(); }
+function updateSavedRecord(record) {
+  records = [recordSummary(record), ...records.filter(item=>item.id!==record.id)]
+    .sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
+  publish();
+}
 function notify(message) { notice = message; publish(); }
 function fail(error) { lastError = error.message || String(error); publish(); }
-function visibleTarget() {
-  if (auth) return auth;
-  if (screen === 'provider') return current;
-}
 function setVisible() {
-  if (!win || win.isDestroyed()) return;
-  const target = visibleTarget();
-  for (const item of [current, auth]) if (item && item !== target) item.view.setVisible(false);
-  if (!target) return;
+  const target = auth || (screen === 'provider' && current?.panel === 'file' && current.filePreview);
+  if (!target || !win || win.isDestroyed()) return;
   const bounds = target.bounds;
   if (!bounds) { target.view.setVisible(false); return; }
   const [width, height] = win.getContentSize();
-  const zoom = win.webContents.getZoomFactor();
+  const zoom = shellContents.getZoomFactor();
   const x = Math.max(0, Math.round(bounds.x * zoom));
   const y = Math.max(0, Math.round(bounds.y * zoom));
   const right = Math.min(width, Math.round((bounds.x + bounds.width) * zoom));
@@ -100,21 +141,25 @@ function setVisible() {
     target.view.setVisible(false);
     return;
   }
+  const layers = win.contentView.children;
+  if (layers.indexOf(target.view) < layers.indexOf(shellView)) win.contentView.addChildView(target.view, layers.indexOf(shellView) + 1);
   target.view.setBounds({ x, y, width: right - x, height: bottom - y });
   target.view.setVisible(true);
 }
 
 // Native child views sit above the shell DOM, including dialogs and popovers.
 ipcMain.on('app:provider-bounds', (event, id, bounds) => {
-  const target = visibleTarget();
-  if (!isLocalSender(event) || !target || (target.id ?? target.record.id) !== id) return;
+  const target = auth || current?.filePreview;
+  if (!isLocalSender(event) || !target || target.id !== id) return;
   if (!bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) return;
   target.bounds = bounds;
   setVisible();
 });
 ipcMain.on('app:focus-provider', event => {
-  const target = visibleTarget();
-  if (isLocalSender(event) && target?.view.getVisible()) target.view.webContents.focus();
+  const target = auth || current?.filePreview;
+  if (!isLocalSender(event)) return;
+  if (target?.view.getVisible()) target.view.webContents.focus();
+  else if (screen === 'provider' && current?.panel) current.contents.focus();
 });
 ipcMain.on('app:history-toggle', (event, open, anchor) => {
   if (!isLocalSender(event) || screen === 'setup' || auth || typeof open !== 'boolean' || !Number.isFinite(anchor)) return;
@@ -124,8 +169,8 @@ ipcMain.on('app:history-action', (event, name, id) => history?.action(event, nam
 
 function shellShortcut(command) {
   if (!win || win.isDestroyed()) return;
-  win.webContents.focus();
-  win.webContents.send('app:shortcut', command);
+  shellContents.focus();
+  shellContents.send('app:shortcut', command);
 }
 function handleShellShortcut(event, input, fromProvider = false) {
   if (input.type !== 'keyDown' || input.alt || input.shift) return;
@@ -140,11 +185,69 @@ function handleShellShortcut(event, input, fromProvider = false) {
   }
 }
 function isLocalSender(event) {
-  return event.sender === win?.webContents && event.senderFrame === win?.webContents.mainFrame && event.senderFrame?.url === localPage;
+  return event.sender === shellContents && event.senderFrame === shellContents?.mainFrame && event.senderFrame?.url === localPage;
 }
 function isCurrentSender(event) {
-  return current && event.sender === current.view.webContents && event.senderFrame === event.sender.mainFrame
+  return current && event.sender === current.contents && event.senderFrame === event.sender.mainFrame
     && isProviderURL(providerFor(current.record.provider), event.senderFrame.url);
+}
+
+function previewDownload(event, item, contents) {
+  const target = current;
+  const title = item.getFilename();
+  const maxBytes = 8 * 1024 * 1024;
+  const mime = item.getMimeType().split(';')[0].toLowerCase();
+  if (!target || target.contents !== contents || !target.fileOpening || target.fileDownload || screen !== 'provider' ||
+      !/\.(?:html?|svg)$/i.test(title) || !['text/html','application/xhtml+xml','image/svg+xml','application/octet-stream',''].includes(mime) ||
+      item.getTotalBytes() > maxBytes) {
+    event.preventDefault();
+    return;
+  }
+  let directory;
+  try {
+    directory = mkdtempSync(path.join(app.getPath('temp'), 'just-chat-html-'));
+  } catch (error) {
+    event.preventDefault();
+    fail(error);
+    return;
+  }
+  const filename = path.join(directory, 'preview.html');
+  const key = target.resultKey;
+  const download = { cancel: () => item.cancel() };
+  target.fileDownload = download;
+  item.setSavePath(filename);
+  item.on('updated', () => { if (item.getReceivedBytes() > maxBytes) item.cancel(); });
+  const deadline = setTimeout(download.cancel, 30000);
+  const stillOpen = () => current === target && target.resultKey === key && target.fileDownload === download;
+  item.once('done', async (_event, status) => {
+    clearTimeout(deadline);
+    download.cancel = () => {};
+    try {
+      if (!stillOpen()) return;
+      if (status !== 'completed' || item.getReceivedBytes() > maxBytes) throw new Error('The provider did not confirm the action.');
+      const body = await readFile(filename);
+      if (!stillOpen()) return;
+      const preview = createDownloadedPreview(win, body);
+      target.filePreview = preview;
+      await preview.ready;
+      if (!stillOpen()) return;
+      target.panel = 'file';
+      target.fileTitle = title.slice(0, 120);
+      publish();
+    } catch (error) {
+      if (stillOpen()) {
+        target.filePreview?.close();
+        target.filePreview = null;
+        fail(error);
+      }
+    } finally {
+      if (stillOpen()) {
+        target.fileDownload = null;
+        target.fileOpening = false;
+      }
+      await rm(directory, { recursive: true, force: true }).catch(() => {});
+    }
+  });
 }
 
 function getSession(provider) {
@@ -154,15 +257,31 @@ function getSession(provider) {
     configuredSessions.add(partition);
     ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     ses.setPermissionCheckHandler(() => false);
-    ses.on('will-download', (event) => { event.preventDefault(); notify('Downloads are disabled in the provider view. Use Export for your local transcript.'); });
-    ses.webRequest.onBeforeRequest({ urls: provider.hosts.map(host => `https://${host}/*`) }, (details, callback) => {
-      const verified = Boolean(current?.record.provider === provider.id && current.verified
-        && (!current.baseline.length || current.contextReady) && details.webContentsId === current.view.webContents.id);
-      const signingIn = (auth && details.webContentsId === auth.view.webContents.id)
-        || authPopups.has(details.webContentsId);
-      const result = requestDecision(provider, details, verified, { signingIn });
+    ses.on('will-download', previewDownload);
+    ses.webRequest.onBeforeRequest({ urls: provider.hosts.map(host => `https://${host}/*`) }, async (details, callback) => {
+      const target = current;
+      const sameSession = target?.record.provider === provider.id && details.webContentsId === target.contents.id;
+      const canSend = sameSession && (!target.baseline.length || target.contextReady);
+      const signingIn = (auth && details.webContentsId === auth.view.webContents.id) || authPopups.has(details.webContentsId);
+      let result = requestDecision(provider, details, canSend && target.verified, { signingIn });
+      // The first turn can replace a provider's header during an in-page navigation.
+      // Hold the original request until the same document supplies fresh evidence.
+      if (result.cancel && canSend && (target.sending || Date.now() - target.sentAt < 10000) && !target.verified && !requestDecision(provider, details, true).cancel) {
+        const documentVersion = target.documentVersion;
+        const recordId = target.record.id;
+        try {
+          await providerCommand(target, 'verify');
+          if (current === target && target.record.id === recordId && target.documentVersion === documentVersion && target.verified) {
+            result = requestDecision(provider, details, true);
+          }
+        } catch { /* A missing indicator leaves the request blocked. */ }
+      }
       callback({ cancel: result.cancel });
-      if (result.reason && !auth && screen === 'provider' && details.webContentsId === current?.view.webContents.id) notify(result.reason);
+      if (result.reason && !auth && screen === 'provider' && details.webContentsId === current?.contents.id) {
+        if (current.delivery || Date.now() - current.sentAt < 10000) {
+          current.deliveryIssue = result.reason; publish();
+        } else notify(result.reason);
+      }
     });
   }
   return ses;
@@ -171,13 +290,13 @@ function getSession(provider) {
 async function flushCurrent() {
   const target = current;
   if (!target) return;
-  if (!target.view.webContents.isDestroyed() && !target.loading) {
+  if (!target.contents.isDestroyed() && !target.loading) {
     await new Promise(resolve => {
       const timer = setTimeout(done, 1200);
       function done() { clearTimeout(timer); ipcMain.removeListener('provider:flushed', listener); resolve(); }
-      function listener(event) { if (event.sender === target.view.webContents) done(); }
+      function listener(event) { if (event.sender === target.contents) done(); }
       ipcMain.on('provider:flushed', listener);
-      target.view.webContents.send('provider:flush');
+      target.contents.send('provider:flush');
     });
   }
   await target.pending;
@@ -188,9 +307,11 @@ async function closeView() {
   await flushCurrent();
   if (current) {
     const old = current;
+    closePanel(old);
     current = null;
-    win.contentView.removeChildView(old.view);
-    if (!old.view.webContents.isDestroyed()) old.view.webContents.close();
+    clearTimeout(old.delivery?.timer);
+    shellContents.send('app:unmount-provider');
+    if (!old.contents.isDestroyed()) old.contents.close();
   }
 }
 
@@ -201,7 +322,22 @@ async function providerSession(provider) {
     if (!fixtureSessions.has(provider.id)) {
       fixtureSessions.add(provider.id);
       // A test-only protocol handler prevents every provider network request.
-      ses.protocol.handle('https', () => new Response(fixture(provider.id, auth?.provider === provider.id), { headers: { 'content-type': 'text/html' } }));
+      ses.protocol.handle('https', request => {
+        const url=new URL(request.url);
+        if (provider.id==='claude' && url.origin==='https://www.claudeusercontent.com' && url.pathname==='/fixture-claude-file') {
+          return new Response('<button onclick="if(event.isTrusted)this.textContent=123">Try the gesture</button>',
+            {headers:{'content-type':'text/html'}});
+        }
+        if (url.pathname==='/fixture-reference.png') {
+          return new Response(readFileSync(appIcon),{headers:{'content-type':'image/png'}});
+        }
+        if (provider.id==='claude' && url.pathname==='/fixture-claude-visualization') {
+          const guide='<svg id="phone" viewBox="0 0 120 190" width="120"><rect width="120" height="190" rx="18" fill="teal"/></svg><button id="claude-context" onclick="this.textContent=&quot;Lock screen&quot;">In app</button>';
+          const output=url.searchParams.has('wrapped') ? '<div><iframe sandbox="allow-scripts" src="data:text/html,'+encodeURIComponent(guide)+'"></iframe></div>' : guide;
+          return new Response(output,{headers:{'content-type':'text/html'}});
+        }
+        return new Response(fixture(provider.id, auth?.provider === provider.id), { headers: { 'content-type': 'text/html' } });
+      });
     }
   }
   return ses;
@@ -211,7 +347,7 @@ function configureNavigation(contents, provider, ses, popupPreferences = {}) {
     const providerAuth = isProviderURL(provider, url) && /^\/(?:login|logout|signup|signin|auth|oauth|api\/auth)(?:\/|$)/i.test(new URL(url).pathname);
     if (isAuthURL(url) || providerAuth) {
       return { action: 'allow', overrideBrowserWindowOptions: {
-        parent: win, width: 660, height: 760, autoHideMenuBar: true,
+        parent: win, width: 660, height: 760, autoHideMenuBar: true, ...checkWindowOptions,
         webPreferences: { session: ses, nodeIntegration: false, contextIsolation: true, sandbox: true,
           ...popupPreferences },
       } };
@@ -239,6 +375,23 @@ function configureNavigation(contents, provider, ses, popupPreferences = {}) {
   contents.on('will-redirect', restrictNavigation);
 }
 
+// The private page lives in one Chromium guest for the whole conversation.
+// Only the local shell may attach the blank guest requested by the main process.
+let guestRequest;
+function attachProviderGuest(provider, ses) {
+  return new Promise((resolve, reject) => {
+    const src = 'about:blank#' + randomUUID();
+    const partition = 'persist:just-chat-' + provider.id;
+    const timer = setTimeout(() => {
+      guestRequest = null;
+      shellContents.send('app:unmount-provider');
+      reject(new Error('The private chat could not open.'));
+    }, 10000);
+    guestRequest = { provider, ses, partition, src, finish(contents) { clearTimeout(timer); resolve(contents); } };
+    shellContents.send('app:mount-provider', { src, partition });
+  });
+}
+
 async function openProvider(providerId, existingId) {
   const provider = providerFor(providerId);
   await flushCurrent();
@@ -246,103 +399,268 @@ async function openProvider(providerId, existingId) {
   if (record.provider !== providerId) throw new Error('Conversation provider mismatch.');
   await closeView();
   const ses = await providerSession(provider);
-  const view = new WebContentsView({ webPreferences: {
-    preload: path.join(sourceRoot, '.generated/provider-preload.cjs'),
-    session: ses, nodeIntegration: false, contextIsolation: true, sandbox: true,
-    webSecurity: true, spellcheck: true, navigateOnDragDrop: false,
-    additionalArguments: [`--just-chat-provider=${provider.id}`],
-  } });
+  const contents = await attachProviderGuest(provider, ses);
   current = {
-    view, record, baseline: structuredClone(record.messages), verified: false,
+    contents, record, documentVersion: 0, sessionId: randomUUID(), panel: '', panelVersion: 0, liveKeys: {}, sending: false, generating: false, baseline: structuredClone(record.messages), verified: false,
     evidence: 'Waiting for the provider', loading: true, savedAt: null,
     pending: Promise.resolve(), contextReady: false, sessionMessages: [], prefix: existingId ? resumePrefix(record) : '',
   };
   const target = current;
   screen = 'provider'; notice = ''; lastError = '';
-  win.contentView.addChildView(view);
   setVisible(); publish();
-  view.webContents.on('before-input-event', (event, input) => handleShellShortcut(event, input, true));
-  view.webContents.on('before-mouse-event', (_event, mouse) => {
+  contents.on('before-input-event', (event, input) => handleShellShortcut(event, input, true));
+  contents.on('before-mouse-event', (_event, mouse) => {
     if (mouse.type === 'mouseDown') void history.setOpen(false);
   });
-  configureNavigation(view.webContents, provider, ses, {
+  configureNavigation(contents, provider, ses, {
     preload: path.join(sourceRoot, '.generated/provider-preload.cjs'), additionalArguments: [`--just-chat-provider=${provider.id}`],
   });
-  view.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => {
+  contents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => {
     if (current !== target || !isMainFrame) return;
+    if ((target.sending || Date.now()-target.sentAt<5000) && (target.verified || target.verificationTimer)) {
+      clearTimeout(target.verificationTimer);
+      target.verificationTimer=setTimeout(()=>{
+        target.verificationTimer=null;
+        if(current===target && !target.verified) publish();
+      },2000);
+    }
+    if (!_inPlace) { target.documentVersion++; target.resultStyle = null; }
+    if (target.resultKey) closePanel(target);
+    target.liveKeys = {}; target.generating = false;
     target.verified = false; target.evidence = 'Checking native private mode'; publish();
   });
-  view.webContents.on('did-navigate-in-page', () => {
-    if (current !== target) return;
-    const pathname = new URL(view.webContents.getURL()).pathname;
+  contents.on('did-navigate-in-page', (_event,_url,isMainFrame) => {
+    if (current !== target || !isMainFrame) return;
+    const pathname = new URL(contents.getURL()).pathname;
     const nativeKey = pathname.match(/\/(?:chat|c)\/([a-z0-9-]{16,})/i)?.[1] || 'new';
     if (target.nativeKey && target.nativeKey !== 'new' && target.nativeKey !== nativeKey) {
       // A new conversation in the official UI must not overwrite its predecessor.
-      target.record = newConversation(provider.id);
-      target.baseline = []; target.sessionMessages = []; target.prefix = ''; target.contextReady = false; target.savedAt = null;
+      target.submittedText = ''; target.accountChanged = false;
+      target.record = newConversation(provider.id); target.sessionId = randomUUID();
+      clearTimeout(target.delivery?.timer); target.delivery = null; target.sending = false; target.deliveryIssue = '';
+      target.baseline = []; target.sessionMessages = []; target.turnKeys = []; target.prefix = ''; target.contextReady = false; target.savedAt = null;
     }
     target.nativeKey = nativeKey;
-    view.webContents.send('provider:check');
+    contents.send('provider:check');
     publish();
   });
-  view.webContents.on('did-finish-load', () => {
+  contents.on('did-finish-load', () => {
     if (current !== target) return;
     target.loading = false;
-    target.view.webContents.send('provider:check');
+    target.contents.send('provider:check');
     publish();
   });
-  view.webContents.on('render-process-gone', () => {
+  contents.once('destroyed', () => {
     if (current !== target) return;
-    target.verified = false; target.loading = false;
+    clearTimeout(target.delivery?.timer);
+    closePanel(target);
+    current = null;
+    if (screen === 'provider') screen = 'home';
+    publish();
+  });
+  contents.on('render-process-gone', () => {
+    if (current !== target) return;
+    closePanel(target); target.verified = false; target.loading = false;
     fail(new Error('The provider view stopped. Your saved transcript is safe. Start a new private session to continue.'));
   });
-  view.webContents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
+  contents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
     if (current !== target || code === -3 || !isMainFrame) return;
     target.loading = false; target.verified = false;
     fail(new Error(`Could not load ${provider.name}: ${description}. Check your connection or reload the provider.`));
   });
-  view.setBackgroundColor(windowBackground());
   // Match a standard browser UA without weakening web security or certificates.
-  const ua = providerUserAgent(view.webContents);
-  void view.webContents.loadURL(provider.url, { userAgent: ua }).catch(error => { if (current === target && error.code !== 'ERR_ABORTED') fail(error); });
+  const ua = providerUserAgent(contents);
+  void contents.loadURL(provider.url, { userAgent: ua }).catch(error => { if (current === target && error.code !== 'ERR_ABORTED') fail(error); });
   return publicState();
 }
 
+// Chromium's user stylesheet also works on providers with a strict style CSP.
+// Moving the original response to the top layer preserves iframe browsing contexts.
+const inlineTheme = readFileSync(new URL('../renderer/theme.css', import.meta.url), 'utf8')
+  .replace(':root', '[data-just-chat-result=inline]:popover-open');
+const resultCSS = `
+  ${inlineTheme}
+  ${readFileSync(new URL('../renderer/result-theme.css', import.meta.url), 'utf8')}
+  [data-just-chat-result]:popover-open, [data-just-chat-file]:is(:popover-open,:modal) {
+    position: fixed !important; inset: 0 !important; display: block !important;
+    box-sizing: border-box !important; width: 100% !important; height: 100% !important;
+    max-width: none !important; max-height: none !important; margin: 0 !important;
+    padding: 12px !important; overflow: auto !important; border: 0 !important;
+    background-color: Canvas !important; color: CanvasText !important;
+  }
+  [data-just-chat-result=inline]:popover-open {
+    position:absolute !important;
+    inset: 0 0 auto 0 !important;
+    height: auto !important; max-height: none !important; min-height:0 !important;
+    overflow:clip !important; padding:3px !important; color-scheme:light dark !important;
+    background:var(--still-surface) !important; color:var(--text) !important;
+    font-family:system-ui,sans-serif !important; font-size:15px !important; line-height:1.65 !important;
+    --color-background-primary:var(--still-surface); --color-background-secondary:var(--subtle);
+    --color-text-primary:var(--text); --color-text-secondary:var(--muted);
+    --color-border-secondary:var(--border); --color-border-tertiary:var(--border);
+  }
+  [data-just-chat-file]:is(:popover-open,:modal) { overflow:hidden !important; padding:0 !important; }
+  [data-just-chat-file] * { visibility:hidden !important; }
+  [data-just-chat-file] [data-just-chat-file-frame] {
+    position:fixed !important; inset:0 !important; width:100% !important; height:100% !important;
+    margin:0 !important; border:0 !important; visibility:visible !important; pointer-events:auto !important;
+  }
+  html:has([data-just-chat-result=inline]:popover-open),
+  html:has([data-just-chat-result=inline]:popover-open) body { overflow:clip !important; }
+  [data-just-chat-result]::backdrop { background: Canvas !important; }
+  [data-just-chat-result=inline]::backdrop { background:var(--still-surface) !important; }
+  html:not(:has([data-just-chat-result]:popover-open,[data-just-chat-file]:is(:popover-open,:modal)))::after {
+    content: ''; position: fixed; inset: 0; z-index: 2147483647; background: Canvas;
+  }`;
+function closePanel(target) {
+  const result = Boolean(target.resultKey);
+  target.panelVersion++;
+  target.resultKey = ''; target.resultHeight = 0;
+  target.panel = ''; target.fileOpening=false; target.fileTitle='';
+  const download = target.fileDownload;
+  target.fileDownload = null;
+  download?.cancel();
+  target.filePreview?.close();
+  target.filePreview = null;
+  shellContents.send('app:park-provider', { sessionId:target.sessionId, version:target.panelVersion });
+  if (result && !target.contents.isDestroyed()) target.contents.send('provider:close-result');
+}
+
+function providerCommand(target, action, value) {
+  const id = randomUUID();
+  return new Promise((resolve, reject) => {
+    const delivery = action === 'send' ? target.delivery : null;
+    function finish(error) {
+      if (delivery) delete delivery.onEcho;
+      clearTimeout(timer);
+      ipcMain.removeListener('provider:reply', onReply);
+      if (error) reject(new Error(String(error).slice(0, 300))); else resolve();
+    }
+    function onReply(event, request, error) {
+      if (request === id && current === target && isCurrentSender(event)) finish(error);
+    }
+    const timer = setTimeout(() => finish(action === 'send' ? 'The private chat didn’t respond.' : 'The provider did not confirm the action.'), action === 'verify' ? 1500 : 10000);
+    if (delivery) delivery.onEcho = () => finish();
+    ipcMain.on('provider:reply', onReply);
+    target.contents.send('provider:command', { id, action, value, expiresAt: Date.now() + 3000 });
+  });
+}
+
+ipcMain.on('provider:result-closed', (event, key) => {
+  if (isCurrentSender(event) && typeof key === 'string' && current.resultKey === key) { closePanel(current); publish(); }
+});
+ipcMain.on('provider:file-opening',(event,key)=>{
+  if (isCurrentSender(event) && current.verified && current.panel==='inline' &&
+      current.resultKey===key && current.activatingKey===key) {
+    current.fileOpening=true;
+    publish();
+  }
+});
+ipcMain.on('provider:file-ready',(event,key,title)=>{
+  if (!isCurrentSender(event) || !current.fileOpening || current.fileDownload || current.resultKey!==key || typeof title!=='string') return;
+  current.fileOpening=false; current.panel='file'; current.fileTitle=title.slice(0,120); publish();
+});
+ipcMain.on('provider:file-ended',(event,key)=>{
+  if (!isCurrentSender(event) || !current.fileOpening || current.fileDownload || current.resultKey!==key) return;
+  current.fileOpening=false;
+  if (!current.verified) {
+    closePanel(current);
+    publish();
+  } else notify('The provider did not confirm the action.');
+});
+// Embedded documents and media keep their native event handlers. Reveal the
+// guest once its final response has painted. Chromium can acknowledge a new
+// viewport several frames before it supplies that viewport's first pixels.
+registerWidgetFrames(ipcMain,isCurrentSender,()=>current,
+  readFileSync(path.join(sourceRoot,'.generated','widget-frame.js'),'utf8'));
+ipcMain.on('provider:widget-layout', (event, key, layout) => {
+  if (!isCurrentSender(event) || !current.verified || key !== current.resultKey || typeof layout !== 'string' || layout.length > 1600000) return;
+  shellContents.send('app:widget-layout', { sessionId:current.sessionId, version:current.panelVersion, key, layout });
+});
+ipcMain.on('provider:result-height', (event, key, height) => {
+  if (!isCurrentSender(event) || !current.verified || current.resultKey !== key || !Number.isFinite(height)) return;
+  height = Math.min(2000000, Math.max(40, Math.ceil(height)));
+  current.resultHeight = height; publish();
+});
 ipcMain.on('provider:state', (event, value) => {
   if (!isCurrentSender(event) || !value || typeof value.verified !== 'boolean') return;
   current.verified = value.verified;
+  if (current.verified) {clearTimeout(current.verificationTimer); current.verificationTimer=null;}
+  if (typeof value.accountChanged === 'boolean') current.accountChanged = value.accountChanged;
+  if (typeof value.composerReady === 'boolean') current.composerReady = value.composerReady;
+  if (typeof value.generating === 'boolean') current.generating = value.generating;
+  current.activity = typeof value.activity==='string' ? value.activity.slice(0,180) : '';
+  if ((!current.verified && current.resultKey && !current.fileOpening && current.panel!=='file') || (current.verified && current.composerReady && current.panel === 'recovery')) {
+    closePanel(current); setVisible();
+  }
   current.evidence = String(value.evidence).slice(0, 240);
   publish();
 });
 ipcMain.on('provider:blocked', (event, value) => { if (isCurrentSender(event)) notify(String(value).slice(0, 400)); });
-ipcMain.on('provider:filled', (event, value) => {
-  if (!isCurrentSender(event)) return;
-  if (value?.ok) {
-    current.contextReady = true;
-    notify('Your saved messages are in the draft. Add your message below them, then send.');
-  } else fail(new Error(value?.error || 'Just Chat couldn’t add your saved messages to the draft.'));
-  publish();
-});
 ipcMain.on('provider:snapshot', (event, value) => {
   if (!isCurrentSender(event) || !current.verified) return;
   const target = current;
   try {
     const messages = validateMessages(value);
-    if (!messages.length) return;
+    if (!messages.length) { target.liveKeys = {}; publish(); return; }
     if (target.baseline.length && !target.contextReady) {
       notify('Choose Add saved messages to draft before sending your next message.');
       return;
     }
-    target.sessionMessages = mergeSessionMessages(target.sessionMessages, mergeSnapshot([], messages, target.prefix));
+    // Preview status text can change wholesale ("Generating…" to "Ready").
+    // Use the provider's turn identity when a virtualized snapshot has no
+    // unchanged text to align on. Keep these document-local handles off disk.
+    const oldKeys = target.turnKeys || [];
+    const retired = target.retiredEchoKeys ||= new Set();
+    const submitted = target.submittedEchoes ||= new Map();
+    if (!target.sessionMessages.length) { retired.clear(); submitted.clear(); }
+    restoreSubmittedText(value, submitted, target.delivery, oldKeys);
+    const { messages:source, replacementOffset } = reconcileUserEchoes(value, oldKeys, retired, target.delivery?.retry);
+    if (!source.length) return;
+    const visible = mergeSnapshot([], source, target.prefix);
+    const keys = source.map(m => typeof m.turnKey === 'string' ? m.turnKey : null);
+    const anchor = turnOffset(oldKeys, keys, target.sessionMessages, visible, target.delivery)
+      ?? (replacementOffset >= 0 ? replacementOffset : undefined);
+    if (anchor !== undefined && source.at(-1)?.completeTurn === true && target.record.provider === 'chatgpt') {
+      // A complete provider turn supersedes the separate streaming fragments
+      // captured after the same prompt. Keep subsequent user turns intact.
+      const end = anchor + visible.length;
+      let next = end;
+      while (target.sessionMessages[next]?.role === 'assistant') next++;
+      if (next > end) {
+        target.sessionMessages.splice(end, next - end);
+        oldKeys.splice(end, next - end);
+      }
+    }
+    target.sessionMessages = mergeSessionMessages(target.sessionMessages, visible, anchor);
     target.record.messages = mergeSnapshot(target.baseline, target.sessionMessages);
+    const delivery = target.delivery;
+    const retryAnswered = delivery?.retry && target.sessionMessages[delivery.retry.index + 1]?.role === 'assistant';
+    if (delivery && (replacementOffset !== undefined || retryAnswered || target.sessionMessages.slice(delivery.start).some(message => message.role === 'user'))) {
+      clearTimeout(target.delivery.timer);
+      target.delivery.onEcho?.();
+      target.delivery = null;
+      target.sending = false;
+    }
+    const offset = anchor ?? target.sessionMessages.findIndex((_, i) => visible.every((m, j) =>
+      target.sessionMessages[i + j]?.role === m.role && target.sessionMessages[i + j]?.content === m.content));
+    if (offset >= 0) {
+      keys.forEach((key, i) => { oldKeys[offset+i] = key; });
+      target.turnKeys = oldKeys;
+    }
+    target.liveKeys = {};
+    if (offset >= 0) source.forEach((m, i) => {
+      if (m.role === 'assistant' && typeof m.liveKey === 'string') target.liveKeys[target.baseline.length + offset + i] = m.liveKey;
+    });
+    publish();
     if (target.record.title === 'New conversation') {
       target.record.title = (target.record.messages.find(m => m.role === 'user')?.content || 'Conversation').replace(/\s+/g, ' ').slice(0, 64);
     }
     target.record.updatedAt = new Date().toISOString();
-    target.pending = archive.save(target.record).then(async record => {
+    target.pending = archive.save(target.record).then(record => {
       target.saveError = null;
-      target.savedAt = record.updatedAt;
-      await refresh();
+      if (target.record.id===record.id) target.savedAt = record.updatedAt;
+      updateSavedRecord(record);
     }).catch(error => { target.saveError = error.message; fail(error); });
   } catch (error) { fail(error); }
 });
@@ -465,7 +783,7 @@ async function dispatch(action, payload = {}) {
       if (!['home', 'provider', 'archive', 'privacy'].includes(payload.screen)) throw new Error('Invalid screen.');
       if (screen !== payload.screen) {
         closeAuth();
-        if (current) current.bounds = null;
+        if (current && current.panel !== 'inline') closePanel(current);
       }
       screen = payload.screen; setVisible(); publish(); return publicState();
     case 'provider-sign-out': {
@@ -491,7 +809,7 @@ async function dispatch(action, payload = {}) {
         throw new Error('Open the Claude sign-in screen to use this link.');
       }
       const url = claudeSignInURL(payload.url);
-      const contents = current.view.webContents;
+      const contents = current.contents;
       try {
         await contents.loadURL(url, { userAgent: contents.getUserAgent() });
       } catch {
@@ -500,14 +818,102 @@ async function dispatch(action, payload = {}) {
       }
       return publicState();
     }
-    case 'check': current?.view.webContents.send('provider:check'); return publicState();
+    case 'source': {
+      const url = sourceURL(payload.url);
+      if (!url) throw new Error('Unsupported source link.');
+      await shell.openExternal(url);
+      return;
+    }
+    case 'send': {
+      const target = current;
+      if (screen !== 'provider' || !target?.verified || target.record.id !== payload.id || target.sending || target.generating
+        || (target.baseline.length && !target.contextReady)) throw new Error('Wait for the private chat to be ready.');
+      if (typeof payload.text !== 'string' || !payload.text.trim() || payload.text.length > 2_000_000) throw new Error('Enter a message under 2 MB.');
+      clearTimeout(target.delivery?.timer);
+      const delivery = { text: payload.text, start: target.sessionMessages.length };
+      const last = delivery.start - 1, failed = target.sessionMessages[last];
+      if (target.accountChanged && target.submittedText === payload.text && target.lastSubmittedStart === last
+          && failed?.role === 'user' && target.turnKeys?.[last]) {
+        delivery.retry = { key:target.turnKeys[last], content:failed.content, index:last };
+      }
+      target.lastSubmittedStart = delivery.retry?.index ?? delivery.start;
+      target.delivery = delivery;
+      target.sentAt = Date.now();
+      target.submittedText = payload.text; target.accountChanged = false;
+      target.sending = true; target.deliveryIssue = ''; publish();
+      try {
+        await providerCommand(target, 'send', payload.text);
+      } catch (error) {
+        if (target.delivery !== delivery && !target.deliveryIssue) return publicState();
+        if (error.message !== 'The private chat didn’t respond.') {
+          target.delivery = null;
+          target.sending = false;
+          target.deliveryIssue ||= error.message;
+          publish();
+          throw error;
+        }
+      }
+      if (target.delivery === delivery) {
+        delivery.timer = setTimeout(() => {
+          if (current !== target || target.delivery !== delivery) return;
+          delivery.missing = true;
+          target.sending = false;
+          publish();
+        }, 12000);
+      }
+      return publicState();
+    }
+    case 'widget-control': {
+      if (!current?.verified || current.sessionId !== payload.sessionId || screen !== 'provider' ||
+          current.panel !== 'inline' || current.resultKey !== payload.key || current.panelVersion !== payload.version ||
+          !Number.isSafeInteger(payload.control)) return;
+      const target=current;
+      target.activatingKey=payload.key;
+      try { await providerCommand(target,'widget-control',{key:payload.key,control:payload.control,value:String(payload.value ?? '').slice(0,10000)}); }
+      finally { target.activatingKey=null; }
+      return;
+    }
+    case 'panel': {
+      const target = current;
+      if (!target || screen !== 'provider' || target.record.id !== payload.id) throw new Error('This chat is no longer open.');
+      const showResult = payload.mode === 'result' || payload.mode === 'inline';
+      if (showResult && (!target.verified || !Object.values(target.liveKeys).includes(payload.key))) {
+        if (payload.mode === 'inline') return publicState();
+        throw new Error('This answer is no longer available live.');
+      }
+      if (showResult && target.panel === payload.mode && target.resultKey === payload.key) return publicState();
+      closePanel(target);
+      if (showResult) {
+        target.resultStyle ||= await target.contents.insertCSS(resultCSS, { cssOrigin: 'user' });
+        try {
+          target.resultKey = payload.key;
+          await providerCommand(target, 'result', { key: payload.key, inline: payload.mode === 'inline' });
+          if (!target.verified) throw new Error('Private mode could not be verified.');
+          target.panel = payload.mode;
+        } catch (error) {
+          closePanel(target);
+          // Generated previews can replace their placeholder between snapshot
+          // and mount. Re-read the current document and let its new key mount.
+          if (payload.mode === 'inline' && error.message === 'This live answer is no longer available.' && current === target) {
+            target.liveKeys = Object.fromEntries(Object.entries(target.liveKeys).filter(([,key]) => key !== payload.key));
+            target.contents.send('provider:check');
+          } else throw error;
+        }
+      } else if (payload.mode === 'recovery' && (!target.verified || !target.composerReady)) {
+        if (target.resultStyle) await target.contents.removeInsertedCSS(target.resultStyle);
+        target.resultStyle = null;
+        target.panel = 'recovery';
+      }
+      setVisible(); publish(); return publicState();
+    }
+    case 'check': current?.contents.send('provider:check'); return publicState();
     case 'reload':
-      if (current) { await flushCurrent(); current.verified = false; current.loading = true; current.view.webContents.reload(); publish(); }
+      if (current) { await flushCurrent(); current.verified = false; current.loading = true; current.contents.reload(); publish(); }
       return publicState();
     case 'prepare':
       if (!current?.verified || !current.prefix) throw new Error('Turn on private mode before adding your saved messages to the draft.');
       if (current.contextReady) throw new Error('Your saved messages are already in the draft.');
-      current.view.webContents.send('provider:fill', current.prefix);
+      current.contextReady = true; publish();
       return publicState();
     case 'rename': {
       await flushCurrent();
@@ -516,7 +922,7 @@ async function dispatch(action, payload = {}) {
       if (!title) throw new Error('Please enter a conversation title.');
       record.title = title;
       if (current?.record.id === record.id) current.record.title = title;
-      await archive.save(record); await refresh(); return publicState();
+      updateSavedRecord(await archive.save(record)); return publicState();
     }
     case 'delete': {
       const record = await archive.get(payload.id);
@@ -524,7 +930,8 @@ async function dispatch(action, payload = {}) {
         message: 'Delete this saved chat?', detail: `This deletes “${record.title}” from this computer. ${providerFor(record.provider).name} may still have a copy.` });
       if (answer.response !== 1) return publicState();
       if (current?.record.id === record.id) { await closeView(); screen = 'home'; }
-      await archive.remove(record.id); await refresh(); setVisible(); return publicState();
+      await archive.remove(record.id);
+      records=records.filter(item=>item.id!==record.id); publish(); setVisible(); return publicState();
     }
     case 'export': {
       await flushCurrent();
@@ -558,38 +965,85 @@ function windowBackground() {
 }
 
 async function createWindow() {
-  win = new BrowserWindow({ width: 1320, height: 900, minWidth: 980, minHeight: 660, title: 'Just Chat',
+  win = new BaseWindow({ width: 1320, height: 900, minWidth: 980, minHeight: 660, title: 'Just Chat',
+    ...checkWindowOptions,
     icon: appIcon,
     backgroundColor: windowBackground(),
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 15, y: 18 } } : {}),
-    webPreferences: { preload: path.join(sourceRoot, 'desktop/preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true },
   });
-  history = createHistory(win, sourceRoot, () => ({
+  if (hiddenCheck) {
+    for (const event of ['show', 'focus']) win.on(event, () => { throw new Error('Background check raised its window.'); });
+  }
+  shellView = new WebContentsView({ webPreferences: {
+    backgroundThrottling: !(hiddenCheck || reviewCheck), webviewTag: true, offscreen: hiddenCheck && (smoke || privateCheck || liveCheck),
+    preload: path.join(sourceRoot, 'desktop/preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
+  } });
+  shellContents = shellView.webContents;
+  shellContents.on('will-attach-webview', (event, prefs, params) => {
+    const request = guestRequest;
+    if (!request || request.attaching || shellContents.getURL() !== localPage ||
+        params.src !== request.src || params.partition !== request.partition) {
+      event.preventDefault(); return;
+    }
+    request.attaching = true;
+    Object.assign(prefs, {
+      preload: path.join(sourceRoot, '.generated/provider-preload.cjs'),
+      additionalArguments: ['--just-chat-provider=' + request.provider.id],
+      nodeIntegration: false, nodeIntegrationInSubFrames: false, nodeIntegrationInWorker: false,
+      contextIsolation: true, sandbox: true, webSecurity: true, webviewTag: false,
+      allowRunningInsecureContent: false, backgroundThrottling: false, navigateOnDragDrop: false,
+    });
+  });
+  shellContents.on('did-attach-webview', (_event, contents) => {
+    const request = guestRequest;
+    if (!request?.attaching || contents.session !== request.ses) { contents.close(); return; }
+    // Let the guest finish its initial blank navigation before loading the provider.
+    contents.once('did-finish-load', () => {
+      if (guestRequest !== request) return;
+      guestRequest = null;
+      request.finish(contents);
+    });
+  });
+  shellView.setBackgroundColor(windowBackground());
+  win.contentView.addChildView(shellView);
+  function layoutShell() {
+    const [width, height] = win.getContentSize();
+    shellView.setBounds({ x: 0, y: 0, width, height });
+    setVisible();
+  }
+  layoutShell();
+  win.on('resize', layoutShell);
+  win.on('closed', () => {
+    current = null; auth = null;
+    // BaseWindow does not own the lifetimes of its child WebContents.
+    for (const contents of webContents.getAllWebContents()) {
+      if (!contents.isDestroyed()) contents.close({ waitForBeforeUnload: false });
+    }
+  });
+  history = createHistory(win, shellContents, sourceRoot, () => ({
     records: records.map(({ id, provider, title, updatedAt, preview }) => ({ id, title, updatedAt, preview, providerName: providerFor(provider).name })),
     selected: screen === 'archive' ? historySelection : screen === 'provider' ? current?.record.id : null,
-  }), id => win.webContents.send('app:history-select', id), () => shell.openPath(archive.directory));
-  win.webContents.on('before-input-event', handleShellShortcut);
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-navigate', event => event.preventDefault());
-  win.on('resize', setVisible);
+  }), id => shellContents.send('app:history-select', id), () => shell.openPath(archive.directory));
+  shellContents.on('before-input-event', handleShellShortcut);
+  shellContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  shellContents.on('will-navigate', event => event.preventDefault());
   win.on('close', event => {
     if (quitting) return;
     event.preventDefault();
     quitting = true;
     flushCurrent().then(() => app.quit()).catch(error => { quitting = false; fail(error); });
   });
-  await win.loadFile(path.join(sourceRoot, 'renderer/index.html'));
+  await shellContents.loadFile(path.join(sourceRoot, 'renderer/index.html'));
   publish();
 }
 
 app.whenReady().then(async () => {
-  if (!app.isPackaged && process.platform === 'darwin') app.dock.setIcon(appIcon);
+  if (!app.isPackaged && !hiddenCheck && process.platform === 'darwin') app.dock.setIcon(appIcon);
   setup = await readSetup(userData);
   screen = liveCheck || setup.step === 'complete' ? 'home' : 'setup';
   nativeTheme.themeSource = await readAppearance(userData);
   nativeTheme.on('updated', () => {
-    if (win && !win.isDestroyed()) win.setBackgroundColor(windowBackground());
-    current?.view.setBackgroundColor(windowBackground());
+    if (win && !win.isDestroyed()) { win.setBackgroundColor(windowBackground()); shellView?.setBackgroundColor(windowBackground()); }
     auth?.view.setBackgroundColor(windowBackground());
   });
   await archive.init(); await refresh();
@@ -605,11 +1059,18 @@ app.whenReady().then(async () => {
   ]));
   await createWindow();
   if (process.argv.includes('--check-package')) {
-    await win.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
-    const count = await win.webContents.executeJavaScript('document.querySelectorAll("[data-action=new][data-provider]").length');
-    const ready = screen === 'setup'
-      ? await win.webContents.executeJavaScript(`Boolean(document.querySelector('[data-action^="setup-"]'))`)
-      : count === setup.confirmed.length;
+    const selector = screen === 'setup' ? '[data-action^="setup-"]' : '.launcher';
+    const loaded = await shellContents.executeJavaScript(`new Promise(resolve => {
+      const deadline = Date.now() + 5000;
+      function check() {
+        if (document.querySelector(${JSON.stringify(selector)})) resolve(true);
+        else if (Date.now() >= deadline) resolve(false);
+        else setTimeout(check, 50);
+      }
+      check();
+    })`);
+    const count = await shellContents.executeJavaScript('document.querySelectorAll("[data-action=new][data-provider]").length');
+    const ready = loaded && (screen === 'setup' || count === setup.confirmed.length);
     if (!ready || !existsSync(path.join(sourceRoot, '.generated/provider-preload.cjs'))) throw new Error('Packaged app assets did not load.');
     console.log(JSON.stringify({
       packaged: app.isPackaged,
@@ -624,9 +1085,21 @@ app.whenReady().then(async () => {
   } else if (smoke) {
     try {
       const { runSmoke } = await import('../test/electron-smoke.js');
-      await runSmoke({ win, archive, dispatch, state: publicState, current: () => current, authView: () => auth?.view, historyView: () => history.view(), developmentRoot, refresh });
+      await runSmoke({ win, hiddenCheck, shellContents, shellView, archive, dispatch, state: publicState, current: () => current, authView: () => auth?.view, historyView: () => history.view(), developmentRoot, refresh });
       console.log('JUST_CHAT_SMOKE_OK'); quitting = true; app.quit();
     } catch (error) { console.error(error); quitting = true; app.exit(1); }
+  } else if (privateCheck) {
+    try {
+      const { verifyPrivateSessions } = await import('../test/private-providers.js');
+      if (reviewCheck) {win.setIgnoreMouseEvents(true); win.showInactive();}
+      if (visualCheck) win.showInactive();
+      const reveal=reviewCheck ? ()=>{
+        win.setIgnoreMouseEvents(false); win.setFocusable(true); win.setOpacity(1); win.showInactive();
+      } : null;
+      const passed = await verifyPrivateSessions({ dispatch, state: publicState, current: () => current, developmentRoot, shellContents, reveal });
+      await flushCurrent();
+      quitting = true; app.exit(passed ? 0 : 1);
+    } catch (error) { console.error(error.message); quitting = true; app.exit(1); }
   } else if (liveCheck) {
     try {
       const { runLiveCheck } = await import('../test/electron-smoke.js');

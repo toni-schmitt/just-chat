@@ -2,7 +2,7 @@ import { WebContentsView } from 'electron';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export function createHistory(win, root, readRecords, onSelect, openFolder) {
+export function createHistory(win, shellContents, root, readRecords, onSelect, openFolder) {
   const pagePath = path.join(root, 'renderer/history.html');
   const pageURL = pathToFileURL(pagePath).href;
   let view;
@@ -14,7 +14,7 @@ export function createHistory(win, root, readRecords, onSelect, openFolder) {
   function update() {
     if (!view || !open) return;
     const [width, height] = win.getContentSize();
-    const y = Math.round(top * win.webContents.getZoomFactor());
+    const y = Math.round(top * shellContents.getZoomFactor());
     const panelWidth = Math.min(350, width);
     view.setBounds({ x: width - panelWidth, y, width: panelWidth, height: Math.min(548, Math.max(1, height - y)) });
     view.webContents.send('app:history-records', readRecords());
@@ -28,15 +28,15 @@ export function createHistory(win, root, readRecords, onSelect, openFolder) {
     open = visible;
     top = anchor;
     clearTimeout(hideTimer);
-    win.webContents.send('app:history-visibility', open);
+    shellContents.send('app:history-visibility', open);
     if (!visible) {
       if (view) {
         view.webContents.send('app:history-panel', false);
         hideTimer = setTimeout(() => { if (!win.isDestroyed()) view.setVisible(false); }, 180);
       }
       if (restoreFocus) {
-        win.webContents.focus();
-        win.webContents.send('app:shortcut', 'toolbar');
+        shellContents.focus();
+        shellContents.send('app:shortcut', 'toolbar');
       }
       return;
     }
