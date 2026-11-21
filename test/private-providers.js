@@ -1,0 +1,228 @@
+// Opt-in test using fresh private conversations and fixed, nonpersonal prompts.
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+
+async function waitFor(check, timeout, message) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    if (await check()) return;
+    await delay(250);
+  }
+  throw new Error(message);
+}
+
+// Execute in the test conversation. A provider may render its visual in the
+// answer document or in an accessible child frame.
+function gestureDOM() {
+  const root = document.querySelector('[data-just-chat-result]:popover-open');
+  if (!root) return {};
+  const regions = [root];
+  for (const region of regions) {
+    for (const frame of region.querySelectorAll('iframe')) if (frame.contentDocument?.body) regions.push(frame.contentDocument.body);
+    const right = [...region.querySelectorAll('button,[role=button],[role=tab],input[type=radio]')]
+      .find(n => /right edge/i.test([n.textContent,n.title,n.getAttribute('aria-label')].join(' ')));
+    if (right) return { right, region };
+  }
+  return {};
+}
+
+async function verifyGesture({ dispatch, state, current, developmentRoot, shellContents }, id) {
+  const prompt = 'Make an interactive phone gesture guide I can try right here. Show two clickable buttons called Left edge and Right edge. Start with Left edge selected. Clicking a button should highlight that side of a phone diagram and display the exact status text Left edge selected or Right edge selected. Make the phone diagram about 600 pixels tall and put a practice tip below it. Please render the working visual directly in your answer.';
+  await submit(shellContents, prompt);
+  const index = () => state().current.messages.findIndex(m => m.role === 'assistant' && m.hasLiveResult);
+  const complete = () => index() >= 0 && !state().current.generating;
+  const retryRequested = () => state().current.missingMessage === prompt && current().accountChanged;
+  await waitFor(() => complete() || retryRequested(), 120000, 'The provider did not show an interactive result.');
+  // The fixed test prompt can be resent once if the provider explicitly rejects the attempt.
+  if (retryRequested() && !complete()) {
+    console.log('ChatGPT requested a resend after switching accounts.');
+    await submit(shellContents, prompt);
+    await waitFor(complete, 120000, 'ChatGPT did not show a widget after the requested resend.');
+  }
+  await waitFor(() => current().panel === 'inline', 15000, 'The inline result did not appear.');
+  const contents = current().contents;
+  const testDOM = '(' + gestureDOM.toString() + ')()';
+  const selected = () => contents.executeJavaScript(`(() => {
+    const { right, region } = ${testDOM};
+    return !!right && (right.matches('[aria-pressed=true],[aria-selected=true],[data-state=active],:checked') ||
+      (region.innerText || '').split('\\n').some(line=>/^right edge (?:is )?selected[.!]?$/i.test(line.trim())));
+  })()`);
+  // The provider can finish its text minutes before it replaces a preview
+  // placeholder with the actual controls.
+  await waitFor(() => contents.executeJavaScript(`Boolean((${testDOM}).right)`), 210000, 'The generated visual did not finish loading its gesture controls.');
+  if (await selected()) throw new Error('The generated widget did not start on Left edge.');
+  await contents.executeJavaScript(`(${testDOM}).right.click()`);
+  await waitFor(selected, 5000, 'The selected gesture did not change.');
+  await dispatch('screen', { screen: 'home' });
+  await dispatch('screen', { screen: 'provider' });
+  await waitFor(() => current().panel === 'inline', 10000, 'The inline result did not return.');
+  await waitFor(selected, 5000, 'The widget lost its selection on return to the chat.');
+  const output = path.join(developmentRoot, 'tooling', 'verification');
+  await mkdir(output, { recursive: true });
+  const colors = await contents.executeJavaScript(`(() => {
+    const { right:button } = ${testDOM};
+    if (!button) return null;
+    const text = [...button.querySelectorAll('*')].find(el=>el.childElementCount === 0 && /right edge/i.test(el.textContent)) || button;
+    const context = document.createElement('canvas').getContext('2d', { willReadFrequently:true });
+    function sample(color) {
+      context.clearRect(0,0,1,1); context.fillStyle=color; context.fillRect(0,0,1,1);
+      return [...context.getImageData(0,0,1,1).data];
+    }
+    let bg;
+    for (let el=text; el; el=el.parentElement) {
+      bg=sample(getComputedStyle(el).backgroundColor);
+      if (bg[3]>240) break;
+    }
+    const fg=sample(getComputedStyle(text).color);
+    function luminance(channels) {
+      const [r,g,b]=channels.map(c=>c/255).map(c=>c<=.04045 ? c/12.92 : ((c+.055)/1.055)**2.4);
+      return r*.2126 + g*.7152 + b*.0722;
+    }
+    const levels=[luminance(bg),luminance(fg)].sort((a,b)=>a-b);
+    let { x,y,width,height } = button.getBoundingClientRect();
+    for (let frame=button.ownerDocument.defaultView.frameElement; frame; frame=frame.ownerDocument.defaultView.frameElement) {
+      const r=frame.getBoundingClientRect(); x+=r.left+frame.clientLeft; y+=r.top+frame.clientTop;
+    }
+    return { contrast:(levels[1]+.05)/(levels[0]+.05), bg, fg, paper:button.dataset.jcPaper,
+      tag:button.tagName, layers:button.dataset.jcLayers, label:text.tagName,
+      style:[button,text].map(el => [el.className,el.getAttribute('aria-pressed'),el.getAttribute('style'),getComputedStyle(el).boxShadow,getComputedStyle(el).backgroundImage]),
+      rect:{ x:Math.round(x + width*.30), y:Math.round(y + height*.24), width:Math.max(1,Math.round(width*.40)), height:Math.max(1,Math.round(height*.52)) } };
+  })()`);
+  if (!colors || colors.contrast < 4.5) throw new Error('Selected gesture label has low contrast: ' + JSON.stringify(colors));
+  const shot = await contents.capturePage();
+  await writeFile(path.join(output, 'live-chatgpt-gesture.png'), shot.toPNG());
+  const bitmap = shot.crop(colors.rect).toBitmap();
+  let darkest = 255, brightest = 0;
+  for (let i = 0; i < bitmap.length; i += 4) {
+    const brightness = .0722*bitmap[i] + .7152*bitmap[i+1] + .2126*bitmap[i+2];
+    darkest = Math.min(darkest, brightness); brightest = Math.max(brightest, brightness);
+  }
+  if (brightest - darkest < 65) throw new Error('Selected label blends into its painted button: ' + JSON.stringify({ colors, darkest, brightest }));
+  const tall = await shellContents.executeJavaScript("document.querySelector('webview').clientHeight > document.querySelector('.chat-scroll').clientHeight");
+  if (tall) {
+    for (const fraction of [.92,.35,.85,.15]) {
+      const visible = await shellContents.executeJavaScript(`(async () => {
+        const s = document.querySelector('.chat-scroll'), g = document.querySelector('webview');
+        s.scrollTop += g.getBoundingClientRect().top - s.getBoundingClientRect().top + (g.clientHeight-s.clientHeight)*${fraction};
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        const slot = document.querySelector('.inline-result[data-live]');
+        const r = g.getBoundingClientRect(), sRect = s.getBoundingClientRect();
+        const x = r.left+r.width/2, y = (Math.max(r.top,sRect.top)+Math.min(r.bottom,sRect.bottom))/2;
+        return slot && Math.abs(slot.getBoundingClientRect().top-r.top)<1 && document.elementFromPoint(x,y) === g;
+      })()`);
+      if (!visible || await contents.executeJavaScript('scrollY') !== 0) throw new Error('The live control lost its place in the transcript.');
+    }
+    if (!await selected()) throw new Error('Scrolling changed the selected gesture.');
+    console.log('Tall live answer scrolled in both directions with the gesture still selected.');
+  }
+}
+
+async function submit(shell, text) {
+  await waitFor(() => shell.executeJavaScript("Boolean(document.querySelector('#chat-draft') && !document.querySelector('.chat-thread.writing') && !document.querySelector('.live-panel:not([hidden])'))"), 15000, 'The chat composer stayed busy.');
+  const submitted = await shell.executeJavaScript(`(() => {
+    const input = document.querySelector('#chat-draft');
+    input.value = ${JSON.stringify(text)}; input.dispatchEvent(new Event('input'));
+    if (input.form.querySelector('button').disabled) return false;
+    input.form.requestSubmit();
+    return input.value === '';
+  })()`);
+  if (!submitted) throw new Error('The chat composer did not submit the draft.');
+}
+
+export async function verifyPrivateSessions(context) {
+  const { dispatch, state } = context;
+  const requested = process.argv.filter(arg => arg.startsWith('--provider=')).map(arg => arg.slice(11));
+  const providers = requested.length ? requested : ['claude', 'chatgpt', 'mistral'];
+  if (process.argv.includes('--controls')) {
+    let ok = 0;
+    for (const provider of providers) {
+      try {
+        await dispatch('new', { provider });
+        await waitFor(() => state().current.verified && state().current.composerReady, 18000, 'Native private mode was not verified.');
+        await delay(1200);
+        const cur = state().current;
+        const details = { provider, controls: cur.controls, usageLimit: cur.usageLimit || '' };
+        details.menus = {};
+        for (const control of cur.controls || []) {
+          if (control.controlType !== 'menu') continue;
+          const res = await dispatch('control-options', { id: cur.id, kind: control.kind });
+          details.menus[control.kind] = res.options;
+        }
+        console.log('Controls check:', JSON.stringify(details));
+        ok++;
+      } catch (error) {
+        console.error(provider + ' controls check failed:', error.message);
+      }
+    }
+    return ok === providers.length;
+  }
+  if (process.argv.includes('--sailfish-matrix')) {
+    const { verifyMatrix } = await import('./sailfish-matrix.js');
+    return verifyMatrix(context, submit, providers);
+  }
+  let passed = 0;
+  for (const provider of providers) {
+    try {
+      await dispatch('new', { provider });
+      await waitFor(() => state().current.verified && state().current.composerReady, 18000, 'Native private mode was not verified.');
+      const id = state().current.id;
+      if (provider === 'claude' && process.argv.includes('--sailfish')) {
+        const { verifyClaudeSailfish } = await import('./claude-sailfish.js');
+        await verifyClaudeSailfish(context, submit, waitFor);
+      } else if (provider === 'chatgpt' && process.argv.includes('--sailfish-image')) {
+        const { verifyImageQuality } = await import('./sailfish-check.js');
+        await verifyImageQuality(context,submit);
+      } else if (provider === 'chatgpt' && process.argv.includes('--sailfish')) {
+        const { verifySailfish } = await import('./sailfish-check.js');
+        await verifySailfish(context, submit);
+      } else if (provider === 'chatgpt' && process.argv.includes('--widget')) {
+        await verifyGesture(context, id);
+        console.log('ChatGPT’s inline gesture control kept its selection on return to the chat.');
+      } else {
+        const tablePrompt = 'Can you show me a two-column table for phone gestures? Include a Left edge swipe and a Right edge swipe, with an example action for each. Display the table directly in the chat.';
+        await submit(context.shellContents, tablePrompt);
+        const table = () => state().current.messages.findIndex(m => {
+          const formatted = JSON.stringify(m.format || []);
+          return (formatted.includes('"tag":"table"') || (formatted.includes('"tag":"pre"') && /\|[\s:-]+\|/.test(m.content))) && /left/i.test(formatted) && /right/i.test(formatted);
+        });
+        const retryRequested = () => state().current.missingMessage === tablePrompt && context.current().accountChanged;
+        await waitFor(() => (table() >= 0 && !state().current.generating) || retryRequested(), 120000, 'A finished table was not captured.');
+        if (retryRequested() && table() < 0) {
+          console.log(provider + ' requested a resend after switching accounts.');
+          await submit(context.shellContents, tablePrompt);
+          await waitFor(() => table() >= 0 && !state().current.generating, 120000, 'A finished table was not captured after resend.');
+        }
+        await dispatch('panel', { id, mode: 'result', key: state().current.liveKeys[table()] });
+        await dispatch('panel', { id, mode: '' });
+        await submit(context.shellContents, 'Which gestures did we just cover? Mention both edges in one sentence.');
+        await waitFor(() => {
+          const messages = state().current.messages;
+          return messages.length >= 4 && messages.at(-1).role === 'assistant' && /left/i.test(messages.at(-1).content) && /right/i.test(messages.at(-1).content);
+        }, 45000, 'The second response was not captured.');
+        console.log(provider + ' passed two private turns, rich table capture, and the live answer panel.');
+      }
+      passed++;
+    } catch (error) {
+      const chat = state().current;
+      console.error(provider + ': ' + error.message, { verified: chat?.verified, generating: chat?.generating,
+        capturedTurns: chat?.count, status: chat?.deliveryIssue || state().notice });
+      if (chat?.verified) {
+        const diagnostics = await context.current().contents.executeJavaScript(`(() => {
+          const table = document.querySelector('main table');
+          return { tablePresent: !!table, responseBodies: document.querySelectorAll('[data-message-author-role=assistant],[data-response-body],[data-dil-response],.font-claude-message').length,
+            alerts: [...document.querySelectorAll('[role=alert]')].filter(n=>n.checkVisibility() && n.innerText)
+              .map(n=>n.innerText.replace(/https?[^ ]+/g,'[link]').slice(0,180)),
+            preview: document.querySelector('[data-just-chat-result]')?.innerText.slice(-180),
+            url: location.pathname,
+            bodyTail: document.body.innerText.replace(/\\s+/g,' ').trim().slice(-240),
+            framesInResult: document.querySelectorAll('[data-just-chat-result] iframe').length,
+            buttonCount: document.querySelectorAll('[data-just-chat-result] button').length,
+            temporary: !!document.querySelector('[aria-label*="temporary" i]') };
+        })()`).catch(() => null);
+        console.error('Provider page state:', diagnostics);
+      }
+    }
+  }
+  return passed === providers.length;
+}

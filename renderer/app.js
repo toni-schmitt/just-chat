@@ -1,3 +1,5 @@
+import { paintWidget } from './widget.js';
+import { answerBody, chatPage, createChat } from './chat.js';
 import { renderHome } from './home.js';
 import { renderOnboarding, renderProviderList, updateAuthStatus } from './onboarding.js';
 
@@ -76,7 +78,7 @@ function privacy() {
     <div class="privacy-card appearance-card"><fieldset aria-describedby="appearance-help">
       <legend>Appearance</legend>
       <div class="appearance-options">${Object.entries({ system: 'Use system setting', light: 'Light', dark: 'Dark' }).map(([mode, label]) => `<label><input type="radio" name="appearance" value="${mode}" ${state.appearance === mode ? 'checked' : ''}><span>${label}</span></label>`).join('')}</div>
-      <p id="appearance-help">Chat and sign-in pages may use their own theme.</p>
+      <p id="appearance-help">Live results and sign-in pages may use the provider’s theme.</p>
     </fieldset></div>
     <section id="settings-providers" aria-labelledby="settings-providers-title">
       <h3 class="settings-group-title" id="settings-providers-title" tabindex="-1">Accounts</h3>
@@ -86,7 +88,7 @@ function privacy() {
     <h3 class="settings-group-title">Privacy and storage</h3>
     <div class="privacy-details">
       <details><summary>Private chats and what each service keeps</summary>
-        <p>Look for Incognito or Temporary on the chat page before you send. Just Chat checks for that label, but its check can miss changes to the site.</p>
+        <p>Just Chat checks the provider’s Incognito or Temporary indicator before sending. If the indicator is missing, open provider setup to check the session.</p>
         <p>Your messages go directly to the service you choose. Just Chat saves your history on this computer and uses no analytics or cloud sync.</p>
         ${state.providers.map(p => `<div class="provider-retention"><strong>${escape(p.name)}</strong><p>${escape(p.retention)}</p><button class="text-button" data-action="policy" data-provider="${escape(p.id)}">Read ${escape(p.name)} policy ↗</button></div>`).join('')}
       </details>
@@ -114,36 +116,206 @@ function archivePage() {
     <p>Saved locally · ${saved} · ${messages.length} ${messages.length === 1 ? 'message' : 'messages'}</p>
     </header>
     <p class="transcript-note">${icon('lock')}<span>This opens a new ${escape(p.privateName)} chat. ${escape(p.name)} receives your saved messages when you send the draft.</span></p>
-    ${messages.map(message => `<article class="transcript-turn"><h3>${message.role === 'user' ? 'You' : escape(p.name)}</h3><div class="transcript-text">${escape(message.content)}</div></article>`).join('')}
+    ${messages.map(message => `<article class="transcript-turn"><h3 class="${message.role === 'assistant' ? 'chat-sr' : ''}">${message.role === 'user' ? 'You' : 'Reply'}</h3><div class="transcript-text">${escape(message.content)}</div></article>`).join('')}
   </section>`;
 }
 
+const chatUI = createChat(invoke);
 const workspace = $('#workspace');
-let lastBounds = '';
-let authRegion = null;
+const chatWorkspace = $('#chat-workspace');
+chatWorkspace.innerHTML = chatPage();
+const chatScroll = chatWorkspace.querySelector('.chat-scroll');
+// The provider lives in the same layout box throughout a scroll gesture.
+const guestHost = document.createElement('div');
+guestHost.className = 'provider-surface';
+chatScroll.append(guestHost);
+let guest, lastBounds = '', authRegion = null;
+let measuredSession, switching = false, preferredKey = '', focusKey = '', newestKey = '';
+let parkedVersion = -1, preferredAt = 0;
+const unavailable = new Set(), observed = new Set();
+
+const widgetLayouts = new Map();
+window.justChat.onWidgetLayout(packet => {
+  if (!state?.current || packet.sessionId !== state.current.sessionId) return;
+  let layout;
+  try { layout = JSON.parse(packet.layout); } catch { return; }
+  widgetLayouts.set(packet.key, {layout:layout?.originalOnly ? null : layout,originalOnly:layout?.originalOnly===true,version:packet.version});
+  measureProvider();
+});
+function updateWidget(slot, view) {
+  const key = slot.dataset.key;
+  const packet = widgetLayouts.get(key);
+  let host = slot.querySelector('.widget-content');
+  // A provider rebind can report its parked viewport before the chat column
+  // has a size. Never replace a correctly wrapped card with that first layout.
+  if (view.verified && (!packet || (!packet.layout && !packet.originalOnly && host) || (packet.layout && Math.abs(packet.layout.width - slot.clientWidth)>2))) {
+    return Boolean(host);
+  }
+  if (packet?.layout && view.verified) {
+    if (!host) { host = document.createElement('div'); host.className = 'widget-content'; slot.append(host); }
+    host.toggleAttribute('data-opening-file',view.openingFile===key);
+    if (host.layoutPacket !== packet) {
+      try {
+        paintWidget(host, packet.layout, async (control,value,element) => {
+          if (state.current?.sessionId !== view.sessionId) return;
+          // A remounted result gets fresh control handles; wait for its own layout.
+          let live = state.current;
+          if (live.panel !== 'inline' || live.resultKey !== key || live.panelVersion !== packet.version) {
+            const label = element.textContent, deadline = Date.now()+3500;
+            const mounted = await window.justChat.invoke('panel',{ id:live.id, mode:'inline',key });
+            live = mounted.current;
+            if (live?.sessionId !== view.sessionId || live.resultKey !== key) return;
+            while (host.layoutPacket?.version !== live.panelVersion && host.isConnected && Date.now() < deadline) {
+              await new Promise(resolve=>setTimeout(resolve,24));
+            }
+            if (host.layoutPacket?.version !== live.panelVersion || element.textContent !== label) return;
+            control = host.controlHandles?.get(element);
+            if (!control) return;
+          }
+          await window.justChat.invoke('widget-control',{sessionId:view.sessionId,version:live.panelVersion,key,control,value});
+        });
+        host.layoutPacket = packet;
+      } catch { packet.layout = null; host.remove(); return false; }
+    }
+    return true;
+  }
+  host?.remove();
+  return false;
+}
+const visibility = new IntersectionObserver(measureProvider, { root: chatScroll, threshold: [0, .5, 1] });
+
+function parkGuest() {
+  guestHost.removeAttribute('data-mounted');
+  guestHost.removeAttribute('data-layout-source');
+  guest?.removeAttribute('data-mounted');
+  if (guest) guest.inert = true;
+}
+window.justChat.onMountProvider(({ src, partition }) => {
+  guest?.remove();
+  guest = document.createElement('webview');
+  guest.className = 'provider-guest';
+  guest.inert = true;
+  guest.setAttribute('partition', partition);
+  guest.setAttribute('allowpopups', '');
+  guest.setAttribute('src', src);
+  guest.addEventListener('did-start-navigation', event => { if (event.isMainFrame) parkGuest(); });
+  guestHost.append(guest);
+});
+window.justChat.onUnmountProvider(() => { parkGuest(); guest?.remove(); guest = null; });
+window.justChat.onParkProvider(({ sessionId, version }) => {
+  if (sessionId === measuredSession) parkedVersion = version;
+  parkGuest();
+});
+
 function measureProvider() {
   const auth = state?.auth;
-  const view = auth || (state?.screen === 'provider' && state.current);
-  const region = auth ? authRegion : workspace;
-  if (!view || !region) return;
-  const { x, y, width, height } = region.getBoundingClientRect();
-  const bounds = { x, y, width, height: signInDialog.open ? 0 : height };
-  const key = [view.id, x, y, width, bounds.height].join(',');
-  if (key === lastBounds) return;
-  lastBounds = key;
-  window.justChat.setProviderBounds(view.id, bounds);
+  const covered = signInDialog.open || historyOpen || !$('#chat-options').hidden;
+  const previewId = state?.screen === 'provider' && state.current?.filePreviewId;
+  const nativeView = auth?.id || previewId;
+  const nativeRegion = auth ? authRegion : previewId && $('#live-region');
+  if (nativeView && nativeRegion) {
+    const { x, y, width, height } = nativeRegion.getBoundingClientRect();
+    const bounds = { x, y, width, height: covered ? 0 : height };
+    const signature = JSON.stringify([nativeView, bounds]);
+    if (lastBounds !== signature) { lastBounds = signature; window.justChat.setProviderBounds(nativeView, bounds); }
+  }
+  if (state?.screen !== 'provider' && state?.current?.panel === 'inline') return;
+  const view = state?.screen === 'provider' && state.current;
+  if (!view || !guest) { parkGuest(); return; }
+  if (measuredSession !== view.sessionId) {
+    measuredSession = view.sessionId; preferredKey = focusKey = newestKey = '';
+    parkedVersion = -1; widgetLayouts.clear(); unavailable.clear();
+  }
+  const slots = [...chatScroll.querySelectorAll('.inline-result')];
+  const columnWidth = slots.find(slot=>slot.clientWidth)?.clientWidth;
+  if (columnWidth && guestHost.style.getPropertyValue('--inline-width') !== columnWidth+'px') {
+    guestHost.style.setProperty('--inline-width',columnWidth+'px');
+  }
+  for (const slot of observed) if (!slot.isConnected) { visibility.unobserve(slot); observed.delete(slot); }
+  const separate = ['recovery','result','file'].includes(view.panel);
+  let target = separate ? $('#live-region') : null;
+  const clip = chatScroll.getBoundingClientRect();
+  let best, score = 0, resizedEarlierTurn = false, grewLatest = false;
+  const latest = slots.at(-1)?.dataset.key;
+  const atEnd = chatScroll.scrollHeight > chatScroll.clientHeight && chatScroll.scrollHeight-chatScroll.clientHeight-chatScroll.scrollTop < 3;
+  const followGrowth = atEnd && view.provider !== 'claude';
+  if (latest && latest !== newestKey) { newestKey = latest; preferredKey = latest; preferredAt = chatScroll.scrollTop; }
+  for (const slot of slots) {
+    const key = slot.dataset.key;
+    if (!observed.has(slot)) { observed.add(slot); visibility.observe(slot); }
+    const oldHeight = followGrowth ? slot.offsetHeight : 0;
+    const projected = updateWidget(slot,view);
+    slot.toggleAttribute('data-projected',projected);
+    slot.toggleAttribute('data-partial',projected && slot.querySelector('.widget-content')?.layoutPacket?.layout?.partial===true);
+    if (followGrowth && key!==latest && slot.offsetHeight!==oldHeight) resizedEarlierTurn=true;
+    if (followGrowth && key===latest && slot.offsetHeight>oldHeight && view.generating) grewLatest=true;
+    const active = view.panel === 'inline' && view.resultKey === key && view.verified;
+    if (active) target = slot;
+    slot.toggleAttribute('data-live', active && !covered && view.panelVersion >= parkedVersion);
+    // A projected turn can scroll and paint independently. Only rebind its
+    // source for interaction, or when there is no active result after a remount.
+    if (separate || covered || unavailable.has(key) || (projected && view.resultKey && key!==view.resultKey && key!==focusKey)) continue;
+    const rect = slot.getBoundingClientRect();
+    const pixels = Math.min(rect.bottom, clip.bottom) - Math.max(rect.top, clip.top);
+    if (pixels <= 0) continue;
+    const fraction = pixels / Math.max(1, Math.min(rect.height, clip.height));
+    const preferred = key === preferredKey && (key === focusKey || Math.abs(chatScroll.scrollTop - preferredAt) < 16);
+    // Keep the active document mounted across partial visibility at a boundary.
+    const rank = key===focusKey ? 4 : atEnd && key===latest ? 3 : preferred ? 2 : fraction+(active ? .15 : 0);
+    if (rank >= score) { best = key; score = rank; }
+  }
+  const readingEarlier=preferredKey && preferredKey!==latest && (focusKey===preferredKey || view.resultKey===preferredKey);
+  if (!focusKey && !readingEarlier && !separate && !covered && latest && !unavailable.has(latest) && !widgetLayouts.has(latest)) best=latest;
+  if (readingEarlier && !separate && !covered) best=preferredKey;
+  if ((resizedEarlierTurn || grewLatest) && !readingEarlier) {
+    chatScroll.scrollTop=chatScroll.scrollHeight-chatScroll.clientHeight;
+    if (latest && !focusKey && !separate && !covered) best=latest;
+  }
+  if (best && view.verified && !switching && best !== view.resultKey && Object.values(view.liveKeys).includes(best)) {
+    switching = true;
+    window.justChat.invoke('panel', { id:view.id, mode:'inline', key:best })
+      .catch(() => { if (measuredSession === view.sessionId) unavailable.add(best); })
+      .finally(() => { switching = false; setTimeout(measureProvider, 0); });
+  }
+  $('#live-region').toggleAttribute('data-guest-target', separate);
+  if (!target || previewId || covered || view.panelVersion < parkedVersion || (!view.verified && !['recovery','file'].includes(view.panel))) {
+    parkGuest(); return;
+  }
+  const localLayout = !separate;
+  const sourceMinimum = localLayout && view.provider==='claude' ? chatScroll.clientHeight : 40;
+  guestHost.style.setProperty('--source-height',Math.max(sourceMinimum,view.resultHeight || target.clientHeight)+'px');
+  guestHost.toggleAttribute('data-layout-source',localLayout);
+  guest.inert = localLayout;
+  guest.setAttribute('data-mounted', view.panel);
+  guestHost.setAttribute('data-mounted', view.panel);
+  if (focusKey && view.resultKey === focusKey && target.hasAttribute('data-projected')) {
+    preferredAt = chatScroll.scrollTop; focusKey = '';
+    if (!localLayout) guest.focus({preventScroll:true});
+  }
 }
 const boundsObserver = new ResizeObserver(measureProvider);
 boundsObserver.observe(workspace);
+boundsObserver.observe(chatScroll);
+chatScroll.addEventListener('scrollend', measureProvider);
+chatScroll.addEventListener('activate-result', event => {
+  const key=event.target.dataset.key;
+  if(widgetLayouts.get(key)?.originalOnly && state?.current?.verified) {
+    void invoke('panel',{id:state.current.id,mode:'result',key}).catch(()=>{}); return;
+  }
+  focusKey = preferredKey = key; preferredAt = chatScroll.scrollTop;
+  unavailable.delete(preferredKey); measureProvider();
+});
 window.addEventListener('resize', measureProvider);
 
 function setOptions(open) {
   $('#chat-options').hidden = !open;
+  measureProvider();
   for (const control of document.querySelectorAll('[data-action="options"]')) {
     control.setAttribute('aria-expanded', String(open));
   }
 }
 
+let returnPosition;
 function render(next) {
   const active = next.screen === 'provider' && next.current;
   const archived = next.screen === 'archive' && selectedRecord;
@@ -155,6 +327,9 @@ function render(next) {
   const key = auth ? auth.id : [next.screen, active?.id || archived?.id, next.setup.step, ...next.setup.confirmed].join(':');
   const changed = key !== lastScreenKey;
   if (signInDialog.open && (changed || (!auth && active?.verified))) closeSignIn();
+  if (state?.screen === 'provider' && next.screen !== 'provider') {
+    returnPosition = { session:state.current?.sessionId, top:chatScroll.scrollTop };
+  }
   state = next;
   if (changed) {
     document.body.classList.toggle('in-setup', inSetup);
@@ -167,11 +342,25 @@ function render(next) {
     setOptions(false);
     $('#shell-notice').hidden = true;
     if (authRegion) boundsObserver.unobserve(authRegion);
+    workspace.hidden = Boolean(active);
+    chatWorkspace.hidden = !active && !next.current;
+    chatWorkspace.toggleAttribute('data-background',!active);
+    chatWorkspace.inert = !active;
     if (inSetup) {
       workspace.innerHTML = renderOnboarding({ ...next.setup, providers: next.providers, auth }, { escape, icon });
     } else {
-      workspace.innerHTML = active ? '<p class="provider-loading">Opening the official provider…</p>'
+      workspace.innerHTML = active ? ''
         : next.screen === 'archive' ? archivePage() : next.screen === 'privacy' ? privacy() : home();
+    }
+    if (archived) {
+      workspace.querySelectorAll('.transcript-turn').forEach((turn, index) => {
+        const message = selectedRecord.messages[index];
+        if (message.format) turn.lastElementChild.replaceWith(answerBody(message, invoke));
+        if (message.hasLiveResult) {
+          const note = document.createElement('p'); note.className = 'chat-link';
+          note.textContent = 'Interactive result from the original session'; turn.append(note);
+        }
+      });
     }
     workspace.scrollTop = 0;
     authRegion = auth ? $('#setup-auth-view') : null;
@@ -203,8 +392,10 @@ function render(next) {
   $('#session-options').hidden = !active;
   $('#transcript-options').hidden = !archived;
   if (active) {
+    chatUI.update(active, p);
+    if (!active.panel) lastBounds = '';
     const waitingFor = p.privateName === 'Temporary' ? 'Temporary Chat' : p.privateName;
-    const label = active.verified ? `${p.privateName} detected` : `Waiting for ${waitingFor}`;
+    const label = active.verified ? `${p.privateName} detected` : active.checkingAfterSend ? 'Checking native private mode' : `Waiting for ${waitingFor}`;
     if ($('#status-label').textContent !== label) {
       $('#status-label').textContent = label;
       $('#status-icon').innerHTML = icon(active.verified ? 'shield' : 'lock');
@@ -221,10 +412,15 @@ function render(next) {
   if (!message) shownNotice = '';
   if (message && message !== shownNotice) { shownNotice = message; toast(message, Boolean(next.error)); }
   measureProvider();
+  if (changed && active && returnPosition?.session === active.sessionId) {
+    chatScroll.scrollTop = returnPosition.top;
+    returnPosition = null;
+  }
 }
 
 window.justChat.onHistoryVisibility(open => {
   historyOpen = open;
+  measureProvider();
   $('#history-toggle').setAttribute('aria-expanded', String(open));
 });
 window.justChat.onHistorySelect(async id => {
@@ -256,7 +452,7 @@ document.addEventListener('click', async event => {
     busy = true;
     if (action === 'return') {
       render(await invoke('screen', { screen: 'provider' }));
-      window.justChat.focusProvider();
+      $('#chat-draft')?.focus();
     } else if (['setup-connect', 'provider-sign-out'].includes(action)) {
       render(await invoke(action, { provider: target.dataset.provider }));
       if (action === 'provider-sign-out') focusProviders(target.dataset.provider);
@@ -268,10 +464,10 @@ document.addEventListener('click', async event => {
     } else if (action === 'new') {
       selectedRecord = null;
       render(await invoke('new', { provider: target.dataset.provider }));
-      window.justChat.focusProvider();
+      $('#chat-draft')?.focus();
     } else if (action === 'resume') {
       render(await invoke('resume', { id: selectedRecord.id }));
-      window.justChat.focusProvider();
+      $('#chat-draft')?.focus();
     } else if (action === 'paste-link' || action === 'setup-paste-link') {
       setOptions(false);
       signInDialog.showModal();
@@ -370,7 +566,9 @@ document.addEventListener('keydown', event => {
   if (event.defaultPrevented || $('dialog:modal')) return;
   if (event.key === 'F6' && (state?.screen === 'provider' || state?.auth)) {
     event.preventDefault();
-    window.justChat.focusProvider();
+    if (state.auth || state.current?.panel && (state.current.panel !== 'inline' || document.activeElement !== $('#chat-draft'))) window.justChat.focusProvider();
+    else if (document.activeElement === $('#chat-draft')) $('#history-toggle').focus();
+    else $('#chat-draft')?.focus();
   } else if (event.key === 'Escape' && (state?.screen === 'setup' || state?.auth)) {
     const back = workspace.querySelector('.setup-back');
     if (back) { event.preventDefault(); back.click(); }
