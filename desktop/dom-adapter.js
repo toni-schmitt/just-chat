@@ -42,6 +42,34 @@ export function createAdapter(provider, doc, win) {
 
   const deferredAnnouncements = new WeakSet();
   const openedGeminiMenus = new WeakSet();
+  const collapsedSidebarAt = new WeakMap();
+  function dismissSidebar(force = false) {
+    if (provider !== 'gemini') return false;
+    const closeBtn = all('button[aria-label="Close sidebar"], [data-test-id="side-nav-menu-button"][aria-expanded="true"], [data-testid="side-nav-menu-button"][aria-expanded="true"]')
+      .find(btn => chrome(btn) && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true');
+    if (!closeBtn) return false;
+    const now = Date.now();
+    if (now - (collapsedSidebarAt.get(closeBtn) || 0) < 400) return false;
+    let shouldClose = Boolean(force);
+    if (!shouldClose) {
+      // Once Temporary Chat is active (via its in-thread header, or verified while
+      // an overlay drawer hides bard-sidenav-content), collapse Gemini's open sidebar
+      // so narrow inline layout widths cannot trap main content behind aria-hidden.
+      const overlayHidden = Boolean(doc.querySelector('bard-sidenav-content[aria-hidden="true"]'));
+      const activeHeader = [...doc.querySelectorAll('[data-test-id="chat-history-container"] > .temporary-chat-header, .temporary-chat-header')]
+        .find(el => chrome(el) && /^temporary chat$/i.test(text(el)) && !el.closest('[hidden]') && (!el.checkVisibility || el.checkVisibility({ visibilityProperty: true })));
+      if (activeHeader) {
+        shouldClose = visible(activeHeader) || Boolean(activeHeader.closest('bard-sidenav-content[aria-hidden="true"]'));
+      } else if (overlayHidden) {
+        shouldClose = privateState().verified || [...doc.querySelectorAll('bard-sidenav-content[aria-hidden="true"] button[aria-label]')]
+          .some(btn => chrome(btn) && !btn.closest('[hidden]') && /^(?:turn off|disable|exit|leave|close) temporary(?: chat| mode)?$/i.test((btn.getAttribute('aria-label') || '').trim()));
+      }
+    }
+    if (!shouldClose) return false;
+    collapsedSidebarAt.set(closeBtn, now);
+    closeBtn.click();
+    return true;
+  }
   function announcementButton() {
     if (provider !== 'mistral' || !['/work/temporary-chat','/incognito'].includes(win.location?.pathname.replace(/\/$/,''))) return;
     for (const dialog of all('dialog[open],[role="dialog"],[aria-modal="true"]')) {
@@ -224,7 +252,7 @@ export function createAdapter(provider, doc, win) {
   const proseSelector='.markdown,.markdown-main-panel,.prose,.standard-markdown,.progressive-markdown,[data-markdown-text-style],[data-testid="message-content"],message-content';
   const claudeStatusSelector=provider==='claude' ? '[data-cds="TurnStatus"]' : '';
   const puaGlyph=/^[\uE000-\uF8FF\u{F0000}-\u{FFFFD}]$/u;
-  const replyActionPattern=/^(?:(?:copy (?:answer|response|message|text|markdown|to clipboard)|read aloud|retry|regenerate|rewrite|try again|switch model|change model|good response|bad response|thumbs? (?:up|down)|give (?:positive|negative) feedback|(?:not )?helpful|like|dislike|report(?: issue)?|share(?:\s*&\s*export| message| link)?|more (?:actions|options|menu)|edit(?: message| prompt)?|branch(?: in new chat)?|continue generating)\b|(?:listen|redo(?: response)?|modify response|double-check response|export to docs|draft in gmail|show drafts|view other drafts)$)/i;
+  const replyActionPattern=/^(?:(?:copy (?:answer|response|message|text|markdown|to clipboard)|download code|read aloud|retry|regenerate|rewrite|try again|switch model|change model|good response|bad response|thumbs? (?:up|down)|give (?:positive|negative) feedback|(?:not )?helpful|like|dislike|report(?: issue)?|share(?:\s*&\s*export| message| link)?|(?:show )?more (?:actions|options|menu)|edit(?: message| prompt)?|branch(?: in new chat)?|continue generating)\b|(?:listen|redo(?: response)?|modify response|double-check response|export to docs|draft in gmail|show drafts|view other drafts)$)/i;
   const progressPattern=/^(?:(?:show|hide) (?:thinking|thoughts?)\b|thinking\b|thought for \d+|reasoned for \d+|reasoning\b|searching\b|searched \d+|analyzing\b|analyzed\b|(?:read|created|used|ran|running|creating|reading|publishing|writing|browsing|checking|viewing) (?:a |an |\d+ |the )?.*(?:file|tool|command|artifact|source|site|page|web|code))|\b\d+\s*(?:m(?:\s*\d+s)?|s)\s*[⌄⌃]?$/i;
   const diagramControlPattern=/^(?:code view|preview|expand preview|full\s?screen|zoom)/i;
   function claudeStatus() {
@@ -289,7 +317,7 @@ export function createAdapter(provider, doc, win) {
       if (!el.closest('pre,code')) omit.add(el);
     }
     if (provider==='gemini') {
-      for (const el of root.querySelectorAll('.cdk-visually-hidden')) {
+      for (const el of root.querySelectorAll('.cdk-visually-hidden, animate-button, download-generated-image-button, generated-image copy-button, generated-image mat-menu, election-info-disclaimer, finance-info-disclaimer, sensitive-memories-banner, freemium-rag-disclaimer')) {
         if (!el.closest('pre,code')) omit.add(el);
       }
     }
@@ -381,7 +409,7 @@ export function createAdapter(provider, doc, win) {
     const diagrams = candidates(root,'svg').some(svg => svg.getBoundingClientRect?.().width >= 80);
     return diagrams || candidates(root,'button, [role="button"]').some(button => {
       const label = (button.getAttribute('aria-label') || button.title || text(button)).trim();
-      return label && !/^(?:(?:copy|read aloud|good response|bad response|retry|regenerate|rewrite|more actions|more options|share|edit|thumbs? (?:up|down)|give (?:positive|negative) feedback|switch model)\b|(?:listen|redo(?: response)?|modify response|double-check response|export to docs|draft in gmail|show drafts|view other drafts|more menu)$)/i.test(label);
+      return label && !/^(?:(?:copy|download code|read aloud|good response|bad response|retry|regenerate|rewrite|(?:show )?more actions|(?:show )?more options|share|edit|thumbs? (?:up|down)|give (?:positive|negative) feedback|switch model)\b|(?:listen|redo(?: response)?|modify response|double-check response|export to docs|draft in gmail|show drafts|view other drafts|more menu)$)/i.test(label);
     });
   }
   function messages(withKeys = false) {
@@ -460,6 +488,7 @@ export function createAdapter(provider, doc, win) {
     closeResult();
     const node = liveNodes.get(key);
     if (!privateState().verified || !node?.isConnected) throw new Error('This live answer is no longer available.');
+    dismissSidebar(true);
     opened = { node, popover: node.getAttribute('popover') };
     node.setAttribute('data-just-chat-result', inline ? 'inline' : 'original');
     node.setAttribute('popover', 'manual');
@@ -896,5 +925,5 @@ export function createAdapter(provider, doc, win) {
         || button.getAttribute('data-active') === 'true');
     return isActiveTempToggle;
   }
-  return { privateState, enablePrivate, deferAnnouncement, messages, fill, send, generating, accountChanged, usageLimit, composerControls, readControlOptions, selectControl, showResult, closeResult, resultOpen, composer, fileCard, fileCardInfo, activityRoots, claudeStatus, claudeActivity, currentActivity, claudeStatusSelector, isSendEvent, isSaveEvent };
+  return { privateState, enablePrivate, deferAnnouncement, dismissSidebar, messages, fill, send, generating, accountChanged, usageLimit, composerControls, readControlOptions, selectControl, showResult, closeResult, resultOpen, composer, fileCard, fileCardInfo, activityRoots, claudeStatus, claudeActivity, currentActivity, claudeStatusSelector, isSendEvent, isSaveEvent };
 }

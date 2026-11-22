@@ -239,6 +239,7 @@ if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.
   function report(readMessages=true) {
     if (controlBusy) return;
     if (provider==='mistral') adapter.deferAnnouncement();
+    if (provider==='gemini') adapter.dismissSidebar();
     const state = adapter.privateState();
     const activity=adapter.claudeStatus() || null;
     state.generating = adapter.generating(activity);
@@ -367,6 +368,7 @@ if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.
     });
     let refreshMessages=false;
     const observer = new MutationObserver(records => {
+      if (provider === 'gemini') adapter.dismissSidebar();
       if (lastVerified && !adapter.privateState().verified) report(false);
       refreshMessages ||= !onlyClaudeStatus(records);
       if (!scheduled) scheduled = setTimeout(() => {
@@ -377,7 +379,7 @@ if (process.isMainFrame && location.protocol === 'https:' && allowed[provider]?.
       }, 160);
     });
     observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true, attributes: true,
-      attributeFilter: ['aria-pressed', 'aria-checked', 'aria-selected', 'aria-current', 'aria-label', 'aria-busy', 'aria-disabled', 'disabled', 'data-state', 'data-is-streaming', 'hidden', 'data-cds', 'data-cds-row-title'] });
+      attributeFilter: ['aria-pressed', 'aria-checked', 'aria-selected', 'aria-current', 'aria-label', 'aria-busy', 'aria-disabled', 'aria-hidden', 'disabled', 'data-state', 'data-is-streaming', 'hidden', 'data-cds', 'data-cds-row-title'] });
     let ticks=0;
     setInterval(() => {
       if (!triedEnable && (provider==='mistral' || adapter.composer())) { triedEnable = adapter.enablePrivate(); }

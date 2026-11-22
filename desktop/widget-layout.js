@@ -114,7 +114,7 @@ export function collectWidget(root, ids, embedded) {
         (pre.parentElement && pre.parentElement !== root && pre.parentElement.children.length === 1 ? pre.parentElement.previousElementSibling : null);
       if (prev && !prev.matches('pre,table,svg,p,ul,ol,h1,h2,h3,h4,h5,h6,blockquote') && !prev.querySelector('pre,table')) {
         const btns = [...prev.querySelectorAll('button,[role="button"]')];
-        const copyOnly = btns.length > 0 && btns.every(b => /^copy(?:\s+code)?$/i.test(buttonLabel(b)));
+        const copyOnly = btns.length > 0 && btns.every(b => /^(?:copy|download)(?:\s+code)?$/i.test(buttonLabel(b)));
         const headerText = [...prev.childNodes].filter(n => n.nodeType === 3 || (n.nodeType === 1 && !n.matches('button,[role="button"]') && !n.querySelector('button,[role="button"]')))
           .map(n => (n.textContent || '').trim()).join(' ').trim();
         if (copyOnly && headerText.length <= 32) {

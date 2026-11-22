@@ -225,6 +225,7 @@ function measureProvider() {
   if (measuredSession !== view.sessionId) {
     measuredSession = view.sessionId; preferredKey = focusKey = newestKey = '';
     parkedVersion = -1; widgetLayouts.clear(); unavailable.clear();
+    guestHost.style.removeProperty('--inline-width');
   }
   const slots = [...chatScroll.querySelectorAll('.inline-result')];
   const columnWidth = slots.find(slot=>slot.clientWidth)?.clientWidth;

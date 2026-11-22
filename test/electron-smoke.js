@@ -40,10 +40,10 @@ export function fixture(provider, signingIn = false) {
   const headerHTML = provider === 'mistral'
     ? '<header><a id="private-label" href="/work" aria-label="Exit temporary chat">Exit</a></header>'
     : provider === 'gemini'
-      ? `<bard-sidenav><button id="sidebar-temp" data-test-id="temp-chat-button" aria-pressed="true" aria-label="Temporary chat">Temporary chat</button></bard-sidenav><top-bar-actions><div class="top-bar-actions"><div class="right-section"><div id="temp-off-wrap" data-test-id="temp-chat-button-container"><temp-chat-button><button aria-label="Turn off temporary chat"></button></temp-chat-button></div></div></div></top-bar-actions>`
+      ? `<bard-sidenav><button id="close-sidebar" aria-label="Close sidebar" aria-expanded="true">Close</button><button id="sidebar-temp" data-test-id="temp-chat-button" aria-pressed="true" aria-label="Temporary chat">Temporary chat</button></bard-sidenav>`
       : `<header><span id="private-label">${privateLabel}</span></header>`;
   const messagesContainer = provider === 'gemini'
-    ? `<infinite-scroller id="messages" data-test-id="chat-history-container"><div id="private-label" class="temporary-chat-header" hidden><span class="info-text">${privateLabel}</span></div></infinite-scroller>`
+    ? `<top-bar-actions><div class="top-bar-actions"><div class="right-section"><div id="temp-off-wrap" data-test-id="temp-chat-button-container"><temp-chat-button><button aria-label="Turn off temporary chat"></button></temp-chat-button></div></div></div></top-bar-actions><infinite-scroller id="messages" data-test-id="chat-history-container"><div id="private-label" class="temporary-chat-header" hidden><span class="info-text">${privateLabel}</span></div></infinite-scroller>`
     : '<div id="messages"></div>';
   const content = provider === 'chatgpt'
     ? '<textarea id="prompt-textarea"></textarea>'
@@ -53,9 +53,26 @@ export function fixture(provider, signingIn = false) {
   const sendButton = provider === 'gemini'
     ? '<button class="send-button" aria-label="Send message">Send</button>'
     : '<button aria-label="Send message">Send</button>';
-  return `<!doctype html><html><head><title>Provider fixture — not a live account</title></head><body>${headerHTML}<main>${messagesContainer}${content}${sendButton}</main><script>
+  const mainBody = provider === 'gemini'
+    ? `<bard-sidenav-content id="gemini-content"><main>${messagesContainer}${content}${sendButton}</main></bard-sidenav-content>`
+    : `<main>${messagesContainer}${content}${sendButton}</main>`;
+  return `<!doctype html><html><head><title>Provider fixture — not a live account</title></head><body>${headerHTML}${mainBody}<script>
     const isGemini = ${JSON.stringify(provider === 'gemini')};
     if (isGemini) {
+      let sidebarExpanded = true;
+      const closeBtn = document.querySelector('#close-sidebar');
+      const geminiContent = document.querySelector('#gemini-content');
+      function syncOverlayDrawer() {
+        if (sidebarExpanded && window.innerWidth < 900) geminiContent.setAttribute('aria-hidden', 'true');
+        else geminiContent.removeAttribute('aria-hidden');
+      }
+      closeBtn.onclick = () => {
+        sidebarExpanded = false;
+        closeBtn.setAttribute('hidden', '');
+        closeBtn.setAttribute('aria-expanded', 'false');
+        syncOverlayDrawer();
+      };
+      window.addEventListener('resize', syncOverlayDrawer);
       fetch('/_/BardChatUi/data/batchexecute?rpcids=aPya6c&source-path=%2Fapp', {
         method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
         body: 'f.req=' + encodeURIComponent(JSON.stringify([[['aPya6c', '[]', null, 'generic']]])),

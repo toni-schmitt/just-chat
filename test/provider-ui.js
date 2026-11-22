@@ -162,6 +162,44 @@ export async function checkFileAndDiagram(provider,guest,shell,until,current,cap
     await until(()=>read("document.querySelector('webview[data-mounted=file]')?.checkVisibility({opacityProperty:true})"),'Gemini Canvas reopens');
     await guest.executeJavaScript("document.querySelector('[data-just-chat-file-frame]').src='https://other.example/untrusted-preview'");
     await until(()=>read("!document.querySelector('webview[data-mounted=file]')"),'untrusted Canvas navigation closes the file preview');
+
+    // Recording regression: Gemini generated image renders inline without broken overlay chrome,
+    // keeps Temporary Chat verified when sidebar was open, and opens in the zoomable viewer modal.
+    await guest.executeJavaScript(`(()=>{
+      const answer=document.querySelector('[data-just-chat-result=inline]');
+      const wrap=document.createElement('generated-image');
+      wrap.id='gemini-generated-image';
+      wrap.innerHTML=\`
+        <single-image class="generated-image large">
+          <div class="image-container">
+            <div class="overlay-container">
+              <button id="gemini-img-btn" class="image-button"><img id="gemini-img" src="/fixture-reference.png" alt="Sailfish gesture map, AI generated" style="width:260px;height:260px;display:block"></button>
+              <animate-button><button aria-label="Animate image">Animate</button></animate-button>
+              <copy-button><button aria-label="Copy image">Copy</button></copy-button>
+              <download-generated-image-button><button aria-label="Download full size image">Download</button></download-generated-image-button>
+            </div>
+          </div>
+        </single-image>\`;
+      wrap.querySelector('#gemini-img-btn').onclick=()=>{ document.body.dataset.wrongImageSurface='true'; };
+      answer.append(wrap);
+    })()`);
+    await until(()=>read(`Boolean(${root}?.querySelector('#gemini-img')?.complete && ${root}.querySelector('#gemini-img').naturalWidth > 0 &&
+      !${root}.querySelector('[aria-label="Animate image"]') &&
+      !${root}.querySelector('[aria-label="Download full size image"]') &&
+      document.querySelector('#session-status').classList.contains('verified'))`),
+      'Gemini generated image projects inline without overlay chrome while staying verified');
+    assert.ok(await guest.executeJavaScript("!document.querySelector('#gemini-content')?.hasAttribute('aria-hidden')"),
+      'Gemini sidebar collapsed so bard-sidenav-content stays accessible at inline width');
+    await read(`${root}.querySelector('#gemini-img-btn').click()`);
+    await until(()=>read(`${root}?.querySelector('dialog.diagram-view:modal img')?.getBoundingClientRect().width > 120`),
+      'clicking Gemini generated image opens the zoomable image modal');
+    assert.ok(await guest.executeJavaScript("!document.body.dataset.wrongImageSurface"),
+      'clicking generated image opens Just Chat modal rather than hidden provider lightbox');
+    await read(`${root}.querySelector('dialog.diagram-view [aria-label="Zoom in"]').click()`);
+    assert.equal(await read(`${root}.querySelector('dialog.diagram-view [aria-label="Reset zoom"]').textContent`), '125%');
+    await read(`${root}.querySelector('dialog.diagram-view button').click()`);
+    await until(()=>read(`!${root}?.querySelector('dialog.diagram-view') && Boolean(${root}?.querySelector('#gemini-img'))`),
+      'closing image modal returns to the inline generated image');
   }
   if (provider==='chatgpt' || provider==='claude') {
     const html=`<h1>Downloaded guide</h1><button onclick="this.textContent='Left edge'">Try the gesture</button><script>

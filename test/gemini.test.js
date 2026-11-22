@@ -535,6 +535,101 @@ test('Gemini usageLimit detects quota and snackbar banners while ignoring Tempor
   }
 });
 
+test('Gemini dismissSidebar collapses open mobile overlay drawer hiding Temporary Chat and omits image chrome', () => {
+  // Recording regression: narrowing to --inline-width puts bard-sidenav into
+  // mobile overlay mode, setting aria-hidden="true" on bard-sidenav-content
+  // which hides .temporary-chat-header until Close sidebar is clicked.
+  {
+    const { document, adapter } = geminiPage(`
+      <bard-sidenav>
+        <button id="close-sb" aria-label="Close sidebar" aria-expanded="true"></button>
+        <button id="temp" data-test-id="temp-chat-button" aria-pressed="false" aria-label="Temporary chat">Temporary chat</button>
+      </bard-sidenav>
+      <bard-sidenav-content id="content" aria-hidden="true">
+        <infinite-scroller data-test-id="chat-history-container">
+          <div class="temporary-chat-header"><span class="info-text">Temporary Chat</span></div>
+          <model-response>
+            <generated-image class="luminous-layout">
+              <single-image class="generated-image large">
+                <div class="image-container">
+                  <div class="overlay-container">
+                    <button class="image-button"><img src="blob:https://gemini.google.com/fixture" alt=", AI generated"></button>
+                    <animate-button><button aria-label="Animate image">Animate</button></animate-button>
+                    <copy-button><button aria-label="Copy image">Copy</button></copy-button>
+                    <download-generated-image-button><button aria-label="Download full size image">Download</button></download-generated-image-button>
+                  </div>
+                </div>
+              </single-image>
+            </generated-image>
+            <election-info-disclaimer>Disclaimer</election-info-disclaimer>
+            <message-actions>
+              <button aria-label="Redo">Redo</button>
+              <button aria-label="Show more options">More</button>
+            </message-actions>
+          </model-response>
+        </infinite-scroller>
+      </bard-sidenav-content>`);
+    const closeBtn = document.querySelector('#close-sb');
+    const content = document.querySelector('#content');
+    let closed = 0;
+    closeBtn.onclick = () => {
+      closed++;
+      closeBtn.setAttribute('hidden', '');
+      content.removeAttribute('aria-hidden');
+    };
+    // Never spoof verified while bard-sidenav-content is aria-hidden="true"
+    assert.equal(adapter.privateState().verified, false);
+    // dismissSidebar collapses the overlay drawer and restores verification
+    assert.equal(adapter.dismissSidebar(), true);
+    assert.equal(closed, 1);
+    assert.equal(adapter.privateState().verified, true);
+
+    const [msg] = adapter.messages();
+    assert.equal(msg.hasLiveResult, true);
+    const response = document.querySelector('model-response');
+    const omit = adapter.activityRoots(response);
+    assert.equal(omit.has(response.querySelector('animate-button')), true);
+    assert.equal(omit.has(response.querySelector('copy-button')), true);
+    assert.equal(omit.has(response.querySelector('download-generated-image-button')), true);
+    assert.equal(omit.has(response.querySelector('election-info-disclaimer')), true);
+    assert.equal(omit.has(response.querySelector('button.image-button')), false);
+    assert.equal(omit.has(response.querySelector('img')), false);
+  }
+
+  // Non-temporary chat: dismissSidebar(false) never closes the user's sidebar
+  {
+    const { document, adapter } = geminiPage(`
+      <bard-sidenav><button id="close-sb" aria-label="Close sidebar" aria-expanded="true"></button></bard-sidenav>
+      <bard-sidenav-content aria-hidden="true"><infinite-scroller data-test-id="chat-history-container"></infinite-scroller></bard-sidenav-content>`);
+    let clicks = 0;
+    document.querySelector('#close-sb').onclick = () => clicks++;
+    assert.equal(adapter.dismissSidebar(), false);
+    assert.equal(clicks, 0);
+  }
+
+  // Plain Gemini code block with Download code + Copy code buttons does not trigger hasLiveResult
+  {
+    const { adapter } = geminiPage(`
+      <div class="temporary-chat-header"><span class="info-text">Temporary Chat</span></div>
+      <model-response>
+        <message-content>
+          <div class="markdown markdown-main-panel">
+            <code-block>
+              <div class="code-header">
+                <span>html</span>
+                <button aria-label="Download code"></button>
+                <button aria-label="Copy code"></button>
+              </div>
+              <pre><code>&lt;h1&gt;Sailfish&lt;/h1&gt;</code></pre>
+            </code-block>
+          </div>
+        </message-content>
+      </model-response>`);
+    const [msg] = adapter.messages();
+    assert.equal(msg.hasLiveResult, undefined);
+  }
+});
+
 test('shared answer reader and widget detection preserve authored buttons like Listen to sample', () => {
   const { document, window } = parseHTML('<html><body><div class="font-claude-message"><div class="standard-markdown"><p>Audio guide</p><button>Listen to sample</button></div></div></body></html>');
   const claude = createAdapter('claude', document, window);

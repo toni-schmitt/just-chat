@@ -113,6 +113,7 @@ export function themeAnswer(root, frameStyles, choiceStyles, omitSelector) {
   function controlState(el) {
     const field = el.localName === 'label' && el.control?.matches('input:is([type=radio],[type=checkbox])') ? el.control : el;
     if (field === el && !el.matches(buttons)) return;
+    if (field === el && el.matches('button,[role=button]') && !el.innerText?.trim() && el.querySelector('img')) return;
     if (field.matches(':disabled,[data-disabled]:not([data-disabled=false])') || field.closest('[aria-disabled=true]')) return 'disabled';
     if (field.matches('input:is([type=radio],[type=checkbox])')) return field.checked ? 'selected' : 'control';
     const attr = stateAttrs.find(name => field.hasAttribute(name));

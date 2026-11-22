@@ -157,6 +157,96 @@ export async function verifyPrivateSessions(context) {
     }
     return ok === providers.length;
   }
+  if (process.argv.includes('--gemini-image')) {
+    const prompt = 'Generate an infographic image showing a smartphone with left edge swipe and right edge swipe gestures.';
+    await dispatch('new', { provider: 'gemini' });
+    await waitFor(() => state().current.verified && state().current.composerReady, 18000, 'Native private mode was not verified.');
+    await submit(context.shellContents, prompt);
+    let sawGenerating = false;
+    let sawImageActivity = false;
+    let droppedAfterAssistant = false;
+    let settledSince = 0;
+    const deadline = Date.now() + 120000;
+    while (Date.now() < deadline) {
+      await delay(350);
+      const c = state().current;
+      if (c?.generating) sawGenerating = true;
+      if (c?.activity && /image/i.test(c.activity)) sawImageActivity = true;
+      const hasAssistant = Boolean(c?.messages?.some(m => m.role === 'assistant'));
+      if (hasAssistant && !c?.verified) droppedAfterAssistant = true;
+      if (hasAssistant && !c?.generating && c?.verified) {
+        const projected = await context.shellContents.executeJavaScript(`(() => {
+          const slot = document.querySelector('.inline-result[data-live][data-projected]');
+          const sr = slot?.querySelector('.widget-content')?.shadowRoot;
+          const img = sr?.querySelector('img');
+          const box = img?.getBoundingClientRect();
+          return Boolean(img && img.complete && img.naturalWidth > 0 && box && box.width >= 120 && box.height >= 120);
+        })()`).catch(() => false);
+        if (projected) {
+          settledSince ||= Date.now();
+          if (Date.now() - settledSince > 2500) break;
+        } else {
+          settledSince = 0;
+        }
+      } else {
+        settledSince = 0;
+      }
+    }
+    if (!settledSince) throw new Error('Gemini did not project a generated image inline.');
+    if (droppedAfterAssistant) throw new Error('Gemini Temporary Chat verification dropped after the assistant image appeared.');
+    const inlineAudit = await context.shellContents.executeJavaScript(`(() => {
+      const slot = document.querySelector('.inline-result[data-live][data-projected]');
+      const sr = slot?.querySelector('.widget-content')?.shadowRoot;
+      const img = sr?.querySelector('img');
+      const box = img?.getBoundingClientRect();
+      return {
+        verified: document.querySelector('#session-status').classList.contains('verified'),
+        statusLabel: document.querySelector('#status-label').textContent,
+        imgSize: box ? [Math.round(box.width), Math.round(box.height)] : null,
+        naturalSize: img ? [img.naturalWidth, img.naturalHeight] : null,
+        hasAnimateChrome: Boolean(sr?.querySelector('[aria-label="Animate image"]')),
+        hasCopyChrome: Boolean(sr?.querySelector('[aria-label="Copy image"]')),
+        hasDownloadChrome: Boolean(sr?.querySelector('[aria-label="Download full size image"]')),
+      };
+    })()`);
+    if (!inlineAudit.verified || inlineAudit.hasAnimateChrome || inlineAudit.hasCopyChrome || inlineAudit.hasDownloadChrome) {
+      throw new Error('Inline Gemini image audit failed: ' + JSON.stringify(inlineAudit));
+    }
+    await context.shellContents.executeJavaScript(`(() => {
+      const sr = document.querySelector('.inline-result[data-live][data-projected] .widget-content').shadowRoot;
+      (sr.querySelector('button[data-jc-image-button]') || sr.querySelector('img')).click();
+    })()`);
+    await waitFor(() => context.shellContents.executeJavaScript(`(() => {
+      const sr = document.querySelector('.inline-result[data-live][data-projected] .widget-content')?.shadowRoot;
+      const modalImg = sr?.querySelector('dialog.diagram-view:modal img');
+      return Boolean(modalImg && modalImg.getBoundingClientRect().width >= 200);
+    })()`), 5000, 'Clicking the Gemini generated image did not open the zoomable viewer modal.');
+    const zoomLabel = await context.shellContents.executeJavaScript(`(() => {
+      const sr = document.querySelector('.inline-result[data-live][data-projected] .widget-content').shadowRoot;
+      sr.querySelector('dialog.diagram-view [aria-label="Zoom in"]').click();
+      return sr.querySelector('dialog.diagram-view [aria-label="Reset zoom"]').textContent;
+    })()`);
+    if (zoomLabel !== '125%') throw new Error('Image modal zoom did not advance to 125%: ' + zoomLabel);
+    await context.shellContents.executeJavaScript(`(() => {
+      const sr = document.querySelector('.inline-result[data-live][data-projected] .widget-content').shadowRoot;
+      sr.querySelector('dialog.diagram-view button').click();
+    })()`);
+    await waitFor(() => context.shellContents.executeJavaScript(`(() => {
+      const sr = document.querySelector('.inline-result[data-live][data-projected] .widget-content')?.shadowRoot;
+      return !sr?.querySelector('dialog.diagram-view') && Boolean(sr?.querySelector('img')) && document.querySelector('#session-status').classList.contains('verified');
+    })()`), 5000, 'Closing the image modal did not return cleanly to the verified chat.');
+    // Also verify View original answer ('result') panel persists and returning to chat stays verified.
+    const liveKey = Object.values(state().current.liveKeys || {}).at(-1);
+    await dispatch('panel', { id: state().current.id, mode: 'result', key: liveKey });
+    await delay(1000);
+    if (state().current.panel !== 'result' || !state().current.verified) {
+      throw new Error('Original answer panel did not stay open and verified.');
+    }
+    await dispatch('panel', { id: state().current.id, mode: '' });
+    await waitFor(() => state().current.verified && state().current.composerReady, 5000, 'Returning from original answer did not restore verified composer.');
+    console.log('Gemini generated image check passed:', JSON.stringify({ sawGenerating, sawImageActivity, inlineAudit, zoomLabel }));
+    return true;
+  }
   if (process.argv.includes('--sailfish-matrix')) {
     const { verifyMatrix } = await import('./sailfish-matrix.js');
     return verifyMatrix(context, submit, providers);
