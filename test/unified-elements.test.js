@@ -342,3 +342,75 @@ test('collectWidget rejects malformed bound frame layouts cleanly instead of thr
   const badStyle = collectWidget(root, ids, () => ({ layout: { styles: [], tree: { tag: 'div', attrs: {}, style: 99, children: [] } }, handles: new Map() }));
   assert.equal(badStyle, null);
 });
+
+test('collectWidget preserves native pixels for blob bitmaps and uses high single-image budget while upscaling SVGs', () => {
+  const { document, window } = parseHTML('<html><body><div id="root"><img id="photo" alt="Infographic"><img id="icon" alt="Icon"></div></body></html>');
+  window.devicePixelRatio = 2;
+  window.getComputedStyle = () => ({ display: 'block', visibility: 'visible', getPropertyValue: () => '' });
+  const root = document.querySelector('#root');
+  root.getBoundingClientRect = () => ({ width: 700, height: 400 });
+  const photo = document.querySelector('#photo');
+  Object.defineProperties(photo, {
+    complete: { value: true },
+    naturalWidth: { value: 1024 },
+    naturalHeight: { value: 559 },
+    currentSrc: { value: 'blob:https://gemini.google.com/generated-1' }
+  });
+  photo.getBoundingClientRect = () => ({ width: 648, height: 354 });
+  const icon = document.querySelector('#icon');
+  Object.defineProperties(icon, {
+    complete: { value: true },
+    naturalWidth: { value: 24 },
+    naturalHeight: { value: 24 },
+    currentSrc: { value: 'data:image/png;base64,AA==' }
+  });
+  icon.getBoundingClientRect = () => ({ width: 24, height: 24 });
+
+  const draws = [];
+  const origCreate = document.createElement.bind(document);
+  document.createElement = tag => {
+    const el = origCreate(tag);
+    if (tag === 'canvas') {
+      el.getContext = () => ({ drawImage: (_node, _x, _y, w, h) => { draws.push({ w, h }); } });
+      el.toDataURL = (mime, quality) => {
+        if (mime === 'image/png') return 'data:image/png;base64,' + 'A'.repeat(600000);
+        return `data:image/webp;base64,${quality === 0.94 ? 'B'.repeat(200000) : 'C'.repeat(100000)}`;
+      };
+    }
+    return el;
+  };
+
+  const ids = new WeakMap(); ids.next = 1; ids.images = new WeakMap();
+  const result = collectWidget(root, ids);
+  assert.ok(result?.layout);
+  assert.deepEqual(draws[0], { w: 1024, h: 559 }, 'blob bitmap stays at exact 1:1 native pixels on 2x display');
+  assert.ok(result.layout.tree.children[0].raster.startsWith('data:image/png;base64,'), 'single large image keeps lossless PNG within 1.1 MB budget');
+
+  // Vector SVG images still sample at displayScale * dpr
+  const { document: svgDoc, window: svgWin } = parseHTML('<html><body><div id="root"><img id="vec" alt="Diagram"></div></body></html>');
+  svgWin.devicePixelRatio = 2;
+  svgWin.getComputedStyle = () => ({ display: 'block', visibility: 'visible', getPropertyValue: () => '' });
+  const svgRoot = svgDoc.querySelector('#root');
+  svgRoot.getBoundingClientRect = () => ({ width: 700, height: 500 });
+  const vec = svgDoc.querySelector('#vec');
+  Object.defineProperties(vec, {
+    complete: { value: true },
+    naturalWidth: { value: 80 },
+    naturalHeight: { value: 100 },
+    currentSrc: { value: 'data:image/svg+xml,%3Csvg%3E%3C/svg%3E' }
+  });
+  vec.getBoundingClientRect = () => ({ width: 360, height: 450 });
+  const svgDraws = [];
+  const origSvgCreate = svgDoc.createElement.bind(svgDoc);
+  svgDoc.createElement = tag => {
+    const el = origSvgCreate(tag);
+    if (tag === 'canvas') {
+      el.getContext = () => ({ drawImage: (_node, _x, _y, w, h) => { svgDraws.push({ w, h }); } });
+      el.toDataURL = () => 'data:image/png;base64,AAAA';
+    }
+    return el;
+  };
+  const svgIds = new WeakMap(); svgIds.next = 1; svgIds.images = new WeakMap();
+  collectWidget(svgRoot, svgIds);
+  assert.deepEqual(svgDraws[0], { w: 720, h: 900 }, 'SVG image still upscales to display pixels on 2x display');
+});

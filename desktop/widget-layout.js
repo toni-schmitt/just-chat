@@ -19,7 +19,14 @@ export function collectWidget(root, ids, embedded) {
   const styles = [], seen = new Map(), controls = new Map();
   let count = 0, pending=false, hasVisual=false, partial=false;
   let missingFrames=0, paintedFrames=0;
-  const imageBudget = Math.min(240000, Math.floor(1000000 / Math.max(1,root.querySelectorAll('img,canvas').length)));
+  const drawableCount = [...root.querySelectorAll('img,canvas')].filter(el => {
+    if (ids.omit?.has(el)) return false;
+    for (let p = el.parentElement; p && p !== root; p = p.parentElement) if (ids.omit?.has(p)) return false;
+    const w = el.localName === 'canvas' ? el.width : el.naturalWidth;
+    const h = el.localName === 'canvas' ? el.height : el.naturalHeight;
+    return !w || !h || Math.max(w, h) > 64;
+  }).length;
+  const imageBudget = Math.min(1100000, Math.floor(1200000 / Math.max(1, drawableCount)));
   const heightIndex=widgetStyles.indexOf('height');
   const leftIndex=widgetStyles.indexOf('left');
   const translateIndex=widgetStyles.indexOf('translate');
@@ -130,14 +137,24 @@ export function collectWidget(root, ids, embedded) {
     partial=true;
     return label || null;
   }
-  function rasterizeDrawable(node, natW, natH, isBitmap) {
-    const rect = node.getBoundingClientRect(), dpr = node.ownerDocument.defaultView.devicePixelRatio;
+  function isVectorImage(node) {
+    const src = node.currentSrc || node.getAttribute?.('src') || '';
+    return /^data:image\/svg\+xml[;,]/i.test(src) || /\.svg(?:$|[?#])/i.test(src);
+  }
+  function drawableSize(node, natW, natH, isBitmap) {
+    const rect = node.getBoundingClientRect(), dpr = node.ownerDocument.defaultView.devicePixelRatio || 1;
     const longest = Math.max(natW, natH);
-    const compactScale = Math.min(1, 960 / longest);
     const displayScale = Math.max((rect.width || natW) / natW, (rect.height || natH) / natH) * dpr;
-    const scale = Math.min(3072 / longest, Math.max(compactScale, isBitmap ? Math.min(displayScale, 1) : displayScale));
-    const width = Math.max(1, Math.round(natW * scale));
-    const height = Math.max(1, Math.round(natH * scale));
+    const scale = isBitmap
+      ? Math.min(1, 2048 / longest)
+      : Math.min(3072 / longest, Math.max(Math.min(1, 960 / longest), displayScale));
+    return {
+      width: Math.max(1, Math.round(natW * scale)),
+      height: Math.max(1, Math.round(natH * scale))
+    };
+  }
+  function rasterizeDrawable(node, natW, natH, isBitmap) {
+    const { width, height } = drawableSize(node, natW, natH, isBitmap);
     const canvas = node.ownerDocument.createElement('canvas');
     function draw(w, h) {
       canvas.width = w; canvas.height = h;
@@ -147,11 +164,14 @@ export function collectWidget(root, ids, embedded) {
       draw(width, height);
       let data = canvas.toDataURL('image/png');
       if (data.length > imageBudget) {
-        data = canvas.toDataURL('image/webp', 0.88);
-        while (data.length > imageBudget && Math.max(canvas.width, canvas.height) > 64) {
-          const ratio = Math.min(0.75, Math.sqrt(imageBudget / data.length));
-          draw(Math.max(1, Math.round(canvas.width * ratio)), Math.max(1, Math.round(canvas.height * ratio)));
+        data = canvas.toDataURL('image/webp', 0.94);
+        if (data.length > imageBudget) {
           data = canvas.toDataURL('image/webp', 0.88);
+          while (data.length > imageBudget && Math.max(canvas.width, canvas.height) > 64) {
+            const ratio = Math.min(0.75, Math.sqrt(imageBudget / data.length));
+            draw(Math.max(1, Math.round(canvas.width * ratio)), Math.max(1, Math.round(canvas.height * ratio)));
+            data = canvas.toDataURL('image/webp', 0.88);
+          }
         }
       }
       return { width, height, data };
@@ -260,16 +280,10 @@ export function collectWidget(root, ids, embedded) {
     } else if (name === 'img') {
       if (!node.complete) { ids.watchImage?.(node); return null; }
       if (!node.naturalWidth) return originalPart(node.alt);
-      const rect = node.getBoundingClientRect(), dpr = node.ownerDocument.defaultView.devicePixelRatio;
-      const longest = Math.max(node.naturalWidth,node.naturalHeight);
-      const compactScale = Math.min(1,960/longest);
       // An SVG image can have a small intrinsic viewport and still paint
       // sharply at any size. Sample it at the size the reader actually sees.
-      const displayScale = Math.max(rect.width/node.naturalWidth,rect.height/node.naturalHeight)*dpr;
-      const bitmap = /^data:image\/(?:png|jpeg|webp|gif|avif)[;,]/i.test(node.currentSrc);
-      const scale = Math.min(3072/longest,Math.max(compactScale,bitmap ? Math.min(displayScale,1) : displayScale));
-      const width = Math.max(1,Math.round(node.naturalWidth*scale));
-      const height = Math.max(1,Math.round(node.naturalHeight*scale));
+      const bitmap = !isVectorImage(node);
+      const { width, height } = drawableSize(node, node.naturalWidth, node.naturalHeight, bitmap);
       raster = ids.images.get(node);
       if (raster?.src !== node.currentSrc || raster.width !== width || raster.height !== height || raster.budget !== imageBudget) {
         const painted = rasterizeDrawable(node, node.naturalWidth, node.naturalHeight, bitmap);

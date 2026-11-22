@@ -204,6 +204,8 @@ export async function verifyPrivateSessions(context) {
         statusLabel: document.querySelector('#status-label').textContent,
         imgSize: box ? [Math.round(box.width), Math.round(box.height)] : null,
         naturalSize: img ? [img.naturalWidth, img.naturalHeight] : null,
+        mime: img?.src?.match(/^data:([^;,]+)/)?.[1] || null,
+        bytes: img?.src?.length || 0,
         hasAnimateChrome: Boolean(sr?.querySelector('[aria-label="Animate image"]')),
         hasCopyChrome: Boolean(sr?.querySelector('[aria-label="Copy image"]')),
         hasDownloadChrome: Boolean(sr?.querySelector('[aria-label="Download full size image"]')),
@@ -244,7 +246,17 @@ export async function verifyPrivateSessions(context) {
     }
     await dispatch('panel', { id: state().current.id, mode: '' });
     await waitFor(() => state().current.verified && state().current.composerReady, 5000, 'Returning from original answer did not restore verified composer.');
-    console.log('Gemini generated image check passed:', JSON.stringify({ sawGenerating, sawImageActivity, inlineAudit, zoomLabel }));
+    const sourceAudit = await context.guestContents?.executeJavaScript?.(`(() => {
+      const img = document.querySelector('generated-image img, single-image img');
+      const host = img?.closest('generated-image, single-image');
+      return img ? {
+        naturalSize: [img.naturalWidth, img.naturalHeight],
+        srcScheme: img.currentSrc.split(':')[0],
+        hasSrcset: Boolean(img.srcset),
+        dataAttrs: [...(host?.attributes || [])].map(a => a.name).filter(n => n.startsWith('data-'))
+      } : null;
+    })()`).catch(() => null);
+    console.log('Gemini generated image check passed:', JSON.stringify({ sawGenerating, sawImageActivity, inlineAudit, sourceAudit, zoomLabel }));
     return true;
   }
   if (process.argv.includes('--sailfish-matrix')) {
