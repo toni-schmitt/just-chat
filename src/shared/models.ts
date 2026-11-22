@@ -1,0 +1,361 @@
+import { z } from 'zod';
+import { validateFormat, type AnswerFormatNode } from './answer-format.ts';
+import {
+  conversationIdSchema,
+  providerIdSchema,
+  type ConversationId,
+  type ProviderId,
+} from './ids.ts';
+import { type ProviderConfig } from './providers.ts';
+
+export const appearanceModeSchema = z.enum(['system', 'light', 'dark']);
+export type AppearanceMode = z.infer<typeof appearanceModeSchema>;
+
+export const setupStepSchema = z.enum(['welcome', 'connect', 'complete']);
+export type SetupStep = z.infer<typeof setupStepSchema>;
+
+export const setupStateSchema = z.discriminatedUnion('step', [
+  z.object({ step: z.literal('welcome'), confirmed: z.array(providerIdSchema) }),
+  z.object({ step: z.literal('connect'), confirmed: z.array(providerIdSchema) }),
+  z.object({ step: z.literal('complete'), confirmed: z.array(providerIdSchema) }),
+]);
+export type SetupState = z.infer<typeof setupStateSchema>;
+
+export type AppScreen = 'setup' | 'home' | 'provider' | 'archive' | 'privacy';
+
+export type PanelMode = '' | 'inline' | 'result' | 'recovery' | 'file';
+
+export const composerControlKindSchema = z.enum(['model', 'effort']);
+export type ComposerControlKind = z.infer<typeof composerControlKindSchema>;
+
+export type ComposerControl =
+  | {
+      kind: ComposerControlKind;
+      label: string;
+      controlType: 'menu';
+      disabled: boolean;
+    }
+  | {
+      kind: ComposerControlKind;
+      label: string;
+      controlType: 'toggle';
+      disabled: boolean;
+      active: boolean;
+    };
+
+export interface ComposerControlOption {
+  label: string;
+  description: string;
+  selected: boolean;
+  disabled: boolean;
+}
+
+interface UserMessage {
+  role: 'user';
+  content: string;
+}
+
+export interface AssistantMessage {
+  role: 'assistant';
+  content: string;
+  format?: AnswerFormatNode[];
+  hasLiveResult?: true;
+}
+
+export type ChatMessage = UserMessage | AssistantMessage;
+
+interface SnapshotUserMessage extends UserMessage {
+  turnKey?: string;
+}
+
+export interface SnapshotAssistantMessage extends AssistantMessage {
+  turnKey?: string;
+  liveKey?: string;
+  completeTurn?: true;
+}
+
+export type SnapshotMessage = SnapshotUserMessage | SnapshotAssistantMessage;
+
+export interface ConversationRecord {
+  version: 1;
+  id: ConversationId;
+  provider: ProviderId;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: ChatMessage[];
+}
+
+export interface RecordSummary {
+  id: ConversationId;
+  provider: ProviderId;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  count: number;
+  preview: string;
+}
+
+export const boundsSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  width: z.number(),
+  height: z.number(),
+});
+export type Bounds = z.infer<typeof boundsSchema>;
+
+export interface AuthViewState {
+  id: string;
+  provider: ProviderId;
+  loading: boolean;
+  error: string;
+  host: string;
+}
+
+export interface CurrentSessionState {
+  id: ConversationId;
+  sessionId: string;
+  provider: ProviderId;
+  title: string;
+  verified: boolean;
+  evidence: string;
+  loading: boolean;
+  preparedPrefix: string;
+  messages: ChatMessage[];
+  liveKeys: Record<number, string>;
+  panel: PanelMode;
+  fileTitle: string;
+  filePreviewId?: string;
+  openingFile?: string;
+  panelVersion: number;
+  resultKey: string;
+  resultHeight: number;
+  composerReady: boolean;
+  generating: boolean;
+  sending: boolean;
+  activity: string;
+  usageLimit: string;
+  controls: ComposerControl[];
+  checkingAfterSend: boolean;
+  missingMessage: string;
+  deliveryIssue: string;
+  savedAt: string | null;
+  count: number;
+  resumed: boolean;
+  baselineCount: number;
+  contextReady: boolean;
+  needsContext: boolean;
+}
+
+export interface PublicState {
+  providers: ProviderConfig[];
+  records: RecordSummary[];
+  screen: AppScreen;
+  notice: string;
+  error: string;
+  archivePath: string;
+  appearance: AppearanceMode;
+  setup: SetupState;
+  auth: AuthViewState | null;
+  current: CurrentSessionState | null;
+}
+
+const providerConfigSchema: z.ZodType<ProviderConfig> = z.object({
+  id: providerIdSchema,
+  name: z.string(),
+  signInURL: z.string(),
+  url: z.string(),
+  hosts: z.array(z.string()).readonly(),
+  privateName: z.string(),
+  instruction: z.string(),
+  retention: z.string(),
+  policy: z.string(),
+});
+
+const composerControlSchema: z.ZodType<ComposerControl> = z.discriminatedUnion('controlType', [
+  z.object({
+    kind: composerControlKindSchema,
+    label: z.string(),
+    controlType: z.literal('menu'),
+    disabled: z.boolean(),
+  }),
+  z.object({
+    kind: composerControlKindSchema,
+    label: z.string(),
+    controlType: z.literal('toggle'),
+    disabled: z.boolean(),
+    active: z.boolean(),
+  }),
+]);
+
+export const composerControlOptionSchema: z.ZodType<ComposerControlOption> = z.object({
+  label: z.string(),
+  description: z.string(),
+  selected: z.boolean(),
+  disabled: z.boolean(),
+});
+
+export const MAX_CONVERSATION_MESSAGES = 2000;
+export const MAX_CONVERSATION_TEXT = 2_000_000;
+
+const rawChatMessageSchema = z.discriminatedUnion('role', [
+  z.object({ role: z.literal('user'), content: z.string() }),
+  z.object({
+    role: z.literal('assistant'),
+    content: z.string(),
+    format: z.unknown().optional(),
+    hasLiveResult: z.literal(true).optional(),
+  }),
+]);
+
+const chatMessageSchema: z.ZodType<ChatMessage> = rawChatMessageSchema.transform(
+  (item, ctx): ChatMessage => {
+    if (item.role === 'user') return { role: 'user', content: item.content };
+    const message: AssistantMessage = { role: 'assistant', content: item.content };
+    if (item.format !== undefined) {
+      try {
+        const format = validateFormat(item.format);
+        if (format.length) message.format = format;
+      } catch {
+        ctx.addIssue({ code: 'custom', message: 'Invalid rich text format.' });
+        return z.NEVER;
+      }
+    }
+    if (item.hasLiveResult === true) message.hasLiveResult = true;
+    return message;
+  },
+);
+
+const chatMessagesSchema: z.ZodType<ChatMessage[]> = z
+  .array(chatMessageSchema)
+  .max(MAX_CONVERSATION_MESSAGES)
+  .superRefine((messages, ctx) => {
+    let totalText = 0;
+    for (const msg of messages) {
+      totalText += msg.content.length;
+      if (totalText > MAX_CONVERSATION_TEXT) {
+        ctx.addIssue({ code: 'custom', message: 'Conversation exceeds the 2 MB text limit.' });
+        return;
+      }
+    }
+  });
+
+export const conversationRecordSchema: z.ZodType<ConversationRecord> = z.object({
+  version: z.literal(1),
+  id: conversationIdSchema,
+  provider: providerIdSchema,
+  title: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  messages: chatMessagesSchema,
+});
+
+const recordSummarySchema: z.ZodType<RecordSummary> = z.object({
+  id: conversationIdSchema,
+  provider: providerIdSchema,
+  title: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  count: z.number(),
+  preview: z.string(),
+});
+
+const authViewStateSchema: z.ZodType<AuthViewState> = z.object({
+  id: z.string(),
+  provider: providerIdSchema,
+  loading: z.boolean(),
+  error: z.string(),
+  host: z.string(),
+});
+
+const rawCurrentSessionStateSchema = z.object({
+  id: conversationIdSchema,
+  sessionId: z.string(),
+  provider: providerIdSchema,
+  title: z.string(),
+  verified: z.boolean(),
+  evidence: z.string(),
+  loading: z.boolean(),
+  preparedPrefix: z.string(),
+  messages: chatMessagesSchema,
+  liveKeys: z.record(z.string(), z.string()),
+  panel: z.enum(['', 'inline', 'result', 'recovery', 'file']),
+  fileTitle: z.string(),
+  filePreviewId: z.string().optional(),
+  openingFile: z.string().optional(),
+  panelVersion: z.number(),
+  resultKey: z.string(),
+  resultHeight: z.number(),
+  composerReady: z.boolean(),
+  generating: z.boolean(),
+  sending: z.boolean(),
+  activity: z.string(),
+  usageLimit: z.string(),
+  controls: z.array(composerControlSchema),
+  checkingAfterSend: z.boolean(),
+  missingMessage: z.string(),
+  deliveryIssue: z.string(),
+  savedAt: z.string().nullable(),
+  count: z.number(),
+  resumed: z.boolean(),
+  baselineCount: z.number(),
+  contextReady: z.boolean(),
+  needsContext: z.boolean(),
+});
+
+const currentSessionStateSchema: z.ZodType<CurrentSessionState> =
+  rawCurrentSessionStateSchema.transform((raw): CurrentSessionState => {
+    const liveKeys: Record<number, string> = {};
+    for (const [key, value] of Object.entries(raw.liveKeys)) {
+      const idx = Number(key);
+      if (Number.isInteger(idx) && idx >= 0) liveKeys[idx] = value;
+    }
+    const base: CurrentSessionState = {
+      id: raw.id,
+      sessionId: raw.sessionId,
+      provider: raw.provider,
+      title: raw.title,
+      verified: raw.verified,
+      evidence: raw.evidence,
+      loading: raw.loading,
+      preparedPrefix: raw.preparedPrefix,
+      messages: raw.messages,
+      liveKeys,
+      panel: raw.panel,
+      fileTitle: raw.fileTitle,
+      panelVersion: raw.panelVersion,
+      resultKey: raw.resultKey,
+      resultHeight: raw.resultHeight,
+      composerReady: raw.composerReady,
+      generating: raw.generating,
+      sending: raw.sending,
+      activity: raw.activity,
+      usageLimit: raw.usageLimit,
+      controls: raw.controls,
+      checkingAfterSend: raw.checkingAfterSend,
+      missingMessage: raw.missingMessage,
+      deliveryIssue: raw.deliveryIssue,
+      savedAt: raw.savedAt,
+      count: raw.count,
+      resumed: raw.resumed,
+      baselineCount: raw.baselineCount,
+      contextReady: raw.contextReady,
+      needsContext: raw.needsContext,
+    };
+    if (raw.filePreviewId !== undefined) base.filePreviewId = raw.filePreviewId;
+    if (raw.openingFile !== undefined) base.openingFile = raw.openingFile;
+    return base;
+  });
+
+export const publicStateSchema: z.ZodType<PublicState> = z.object({
+  providers: z.array(providerConfigSchema),
+  records: z.array(recordSummarySchema),
+  screen: z.enum(['setup', 'home', 'provider', 'archive', 'privacy']),
+  notice: z.string(),
+  error: z.string(),
+  archivePath: z.string(),
+  appearance: appearanceModeSchema,
+  setup: setupStateSchema,
+  auth: authViewStateSchema.nullable(),
+  current: currentSessionStateSchema.nullable(),
+});

@@ -1,0 +1,1114 @@
+import { answerTags, sourceURL, type AnswerFormatNode } from '../shared/answer-format.ts';
+import { CLAUDE_ID, type ConversationId } from '../shared/ids.ts';
+import { type JustChatInvoke } from '../shared/ipc.ts';
+import {
+  type ChatMessage,
+  type ComposerControlKind,
+  type ComposerControlOption,
+  type CurrentSessionState,
+} from '../shared/models.ts';
+import { type ProviderConfig } from '../shared/providers.ts';
+
+function createEl<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
+}
+
+const copyIconSVG =
+  '<svg class="chat-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+const checkIconSVG =
+  '<svg class="chat-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>';
+const chevronIconSVG =
+  '<svg class="chat-icon composer-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>';
+const effortIconSVG =
+  '<svg class="chat-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h8m4 0h4M4 17h3m4 0h9"/><circle cx="14" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>';
+
+const copyButtonTimers = new WeakMap<HTMLButtonElement, ReturnType<typeof setTimeout>>();
+
+function copyButton(
+  label: string,
+  value: string | ((button: HTMLButtonElement) => string),
+): HTMLButtonElement {
+  const button = createEl('button', 'chat-link chat-copy');
+  button.type = 'button';
+  button.innerHTML = `${copyIconSVG}<span></span>`;
+  const span = button.querySelector('span');
+  if (span) span.textContent = label;
+  button.onclick = () => {
+    void (async () => {
+      const labelSpan = button.querySelector('span');
+      try {
+        await navigator.clipboard.writeText(typeof value === 'function' ? value(button) : value);
+        if (button.firstElementChild) button.firstElementChild.outerHTML = checkIconSVG;
+        if (labelSpan) labelSpan.textContent = 'Copied';
+      } catch {
+        if (labelSpan) labelSpan.textContent = 'Select text to copy';
+      }
+      clearTimeout(copyButtonTimers.get(button));
+      copyButtonTimers.set(
+        button,
+        setTimeout(() => {
+          if (button.firstElementChild) button.firstElementChild.outerHTML = copyIconSVG;
+          if (labelSpan) labelSpan.textContent = label;
+        }, 1400),
+      );
+    })();
+  };
+  return button;
+}
+
+export function answerBody(message: ChatMessage, invoke: JustChatInvoke): HTMLDivElement {
+  const format = message.role === 'assistant' ? message.format : undefined;
+  const root = createEl('div', format ? 'answer-body' : 'transcript-text');
+  if (!format) {
+    root.textContent = message.content;
+    return root;
+  }
+  const sources = new Map<string, HTMLAnchorElement>();
+  function append(parent: Element, item: AnswerFormatNode, math = false): void {
+    if (typeof item === 'string') {
+      parent.append(item);
+      return;
+    }
+    if (!answerTags.has(item.tag)) return;
+    const inMath = math || item.tag === 'math';
+    const node = inMath
+      ? document.createElementNS('http://www.w3.org/1998/Math/MathML', item.tag)
+      : document.createElement(item.tag);
+    for (const child of item.children) append(node, child, inMath);
+    if (typeof item.start === 'number' && Number.isInteger(item.start)) {
+      node.setAttribute('start', String(item.start));
+    }
+    if (typeof item.colspan === 'number' && Number.isInteger(item.colspan)) {
+      node.setAttribute('colspan', String(item.colspan));
+    }
+    if (typeof item.rowspan === 'number' && Number.isInteger(item.rowspan)) {
+      node.setAttribute('rowspan', String(item.rowspan));
+    }
+    if (node instanceof HTMLAnchorElement) {
+      const validHref = sourceURL(item.href);
+      if (validHref) {
+        node.href = validHref;
+        if (item.citation) {
+          node.className = 'chat-citation';
+          sources.set(validHref, node);
+        }
+        node.onclick = event => {
+          event.preventDefault();
+          void invoke('source', { url: validHref }).catch(() => undefined);
+        };
+      }
+    }
+    if (item.tag === 'pre') {
+      const wrap = createEl('div', 'chat-code');
+      const codeChild = item.children.find(
+        child => typeof child !== 'string' && child.tag === 'code',
+      );
+      const language =
+        codeChild && typeof codeChild !== 'string' && codeChild.language
+          ? codeChild.language
+          : 'Code';
+      const head = createEl('div', 'chat-code-head', language);
+      head.append(
+        copyButton(
+          'Copy code',
+          button => button.closest('.chat-code')?.querySelector('pre')?.textContent ?? '',
+        ),
+      );
+      wrap.append(head, node);
+      parent.append(wrap);
+    } else if (item.tag === 'table') {
+      const wrap = createEl('div', 'chat-table');
+      wrap.append(node);
+      parent.append(wrap);
+    } else {
+      parent.append(node);
+    }
+  }
+  format.forEach(item => {
+    append(root, item);
+  });
+  if (sources.size) {
+    const details = createEl('details', 'chat-sources');
+    details.append(
+      createEl('summary', '', sources.size === 1 ? '1 source' : `${String(sources.size)} sources`),
+    );
+    const list = createEl('ul');
+    for (const [href, citation] of sources) {
+      const link = createEl('a', '', `${citation.textContent.trim()} · ${new URL(href).hostname}`);
+      link.href = href;
+      link.onclick = citation.onclick;
+      const row = createEl('li');
+      row.append(link);
+      list.append(row);
+    }
+    details.append(list);
+    root.append(details);
+  }
+  return root;
+}
+
+// Keep the streamed paragraph, selection and disclosure controls in place.
+function patchBody(current: ChildNode, next: ChildNode): void {
+  if (current.isEqualNode(next)) return;
+  if (current.nodeType !== next.nodeType || current.nodeName !== next.nodeName) {
+    current.replaceWith(next);
+    return;
+  }
+  if (current instanceof Text && next instanceof Text) {
+    if (current.data !== next.data) current.data = next.data;
+    return;
+  }
+  if (!(current instanceof Element) || !(next instanceof Element)) {
+    current.replaceWith(next);
+    return;
+  }
+  for (const name of current.getAttributeNames()) {
+    if (!next.hasAttribute(name) && !(current.localName === 'details' && name === 'open')) {
+      current.removeAttribute(name);
+    }
+  }
+  for (const attr of next.attributes) {
+    if (current.getAttribute(attr.name) !== attr.value) {
+      current.setAttribute(attr.name, attr.value);
+    }
+  }
+  if (current.localName === 'button') {
+    current.replaceWith(next);
+    return;
+  }
+  if (current instanceof HTMLElement && next instanceof HTMLElement) {
+    current.onclick = next.onclick;
+  }
+  const children = [...next.childNodes];
+  children.forEach((child, index) => {
+    const existing = current.childNodes[index];
+    if (existing) patchBody(existing, child);
+    else current.append(child);
+  });
+  while (current.childNodes.length > children.length) current.lastChild?.remove();
+}
+
+export function chatPage(): string {
+  return `<section class="unified-chat">
+    <div class="chat-scroll"><div class="chat-thread"></div>
+    <section class="live-panel" hidden><header><strong id="panel-title"></strong><button type="button" id="close-panel" class="shell-tool"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m5-5-5 5 5 5"/></svg>Back to conversation</button></header><div id="live-region"></div></section></div>
+    <div class="typing-row" hidden><span class="typing-mark" aria-hidden="true">
+      <svg class="typing-orb" viewBox="0 0 80 64"><circle cx="40" cy="27" r="18"/></svg>
+      <svg viewBox="0 0 80 64"><ellipse cx="40" cy="36" rx="33" ry="6"/><path d="M16 46q24 8 48 0M24 54q16 4 32 0"/></svg></span>
+      <span>Writing a reply</span>
+      <time class="reply-timer"></time>
+    </div>
+    <span class="chat-sr" id="reply-state" role="status"></span>
+    <div class="chat-bottom"><p id="chat-status" role="status"></p><button type="button" class="chat-link" id="edit-missing" hidden>Edit message</button><button type="button" class="chat-link" id="recover-chat" hidden>Open provider setup</button>
+    <div class="composer-menu" role="menu" hidden></div>
+    <form class="chat-composer"><textarea id="chat-draft" rows="2" aria-label="Message"></textarea><div class="composer-bar"><button class="send-chat" type="submit" aria-label="Send message" title="Send message">↑</button><div class="composer-controls" hidden></div></div></form></div>
+    </section>`;
+}
+
+interface ActivityEntry {
+  readonly promptIndex: number;
+  readonly row: HTMLDetailsElement;
+  readonly label: HTMLSpanElement;
+  readonly tasks: HTMLUListElement;
+}
+
+interface OpenControlMenu {
+  readonly kind: ComposerControlKind;
+  button: HTMLButtonElement;
+  readonly seq: number;
+}
+
+interface SlotRebindState {
+  rebindTimer: ReturnType<typeof setTimeout> | null;
+  expiredLayout: boolean;
+}
+
+export interface ChatController {
+  update(chatState: CurrentSessionState, currentProvider: ProviderConfig): void;
+}
+
+// Drafts belong to the active provider session, including trips to Settings or History.
+export function createChat(invoke: JustChatInvoke): ChatController {
+  let draft = '';
+  let prepared = false;
+  let currentId: ConversationId | null = null;
+  let sessionId = '';
+  let pending = false;
+  let chat: CurrentSessionState | null = null;
+  let provider: ProviderConfig | null = null;
+  let mounted: HTMLElement | null = null;
+  let rendered: (string | null)[] = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let lastTurn = '';
+  let quietAt = 0;
+  let waitingAt = 0;
+  let composerMissingAt = 0;
+  let wasGenerating = false;
+  let restored = '';
+  let failedText = '';
+  let editedMissing = '';
+  let writing = false;
+  let echo: ChatMessage | null = null;
+  let echoIndex = 0;
+  const activities = new Map<number, ActivityEntry>();
+  let activeActivity: ActivityEntry | undefined;
+  let replyClock: ReturnType<typeof setInterval> | undefined;
+  let openMenu: OpenControlMenu | null = null;
+  let controlBusy = false;
+  let menuSeq = 0;
+  let controlsSig = '';
+  let pendingControlFocus: ComposerControlKind | '' = '';
+  const optionsCache = new Map<ComposerControlKind, ComposerControlOption[]>();
+  const slotRebind = new WeakMap<HTMLElement, SlotRebindState>();
+
+  function getSlotRebind(slot: HTMLElement): SlotRebindState {
+    let state = slotRebind.get(slot);
+    if (!state) {
+      state = { rebindTimer: null, expiredLayout: false };
+      slotRebind.set(slot, state);
+    }
+    return state;
+  }
+
+  function stopReplyClock(): void {
+    clearInterval(replyClock);
+    replyClock = undefined;
+  }
+
+  function updateReplyClock(clock: Element | null, busy: boolean): void {
+    if (!clock) return;
+    if (!busy) {
+      stopReplyClock();
+      if (clock.textContent) clock.textContent = '';
+    } else if (replyClock === undefined) {
+      const started = performance.now();
+      const tick = (): void => {
+        const seconds = Math.floor((performance.now() - started) / 1000);
+        clock.textContent = `${String(Math.floor(seconds / 60))}:${String(seconds % 60).padStart(2, '0')}`;
+      };
+      tick();
+      replyClock = setInterval(tick, 1000);
+    }
+  }
+
+  function stopActivity(keep: boolean): void {
+    if (!activeActivity) return;
+    const { promptIndex, row, label, tasks } = activeActivity;
+    if (keep && (provider?.id === CLAUDE_ID || tasks.children.length > 0)) {
+      label.textContent = 'Reply complete';
+      label.removeAttribute('title');
+      row.classList.remove('active');
+    } else {
+      row.remove();
+      activities.delete(promptIndex);
+    }
+    activeActivity = undefined;
+  }
+
+  function updateActivity(
+    thread: Element,
+    turns: HTMLElement[],
+    displayed: readonly ChatMessage[],
+    busy: boolean,
+  ): HTMLDetailsElement | null {
+    if (!chat || !provider) return null;
+    const promptIndex = displayed.findLastIndex(message => message.role === 'user');
+    if (activeActivity && (activeActivity.promptIndex !== promptIndex || !busy)) {
+      stopActivity(displayed[activeActivity.promptIndex + 1]?.role === 'assistant');
+    }
+    const wantsRow =
+      provider.id === CLAUDE_ID ? promptIndex >= 0 || chat.generating : Boolean(chat.activity);
+    if (busy && !activeActivity && wantsRow) {
+      activeActivity = activities.get(promptIndex);
+      if (activeActivity) {
+        const { label, tasks } = activeActivity;
+        label.textContent = tasks.lastElementChild?.textContent ?? '';
+      } else {
+        const row = createEl('details', 'reply-activity');
+        const summary = createEl('summary');
+        const label = createEl('span', 'current-task');
+        const indicator = createEl('span', 'activity-indicator');
+        indicator.setAttribute('aria-hidden', 'true');
+        const chevron = createEl('i');
+        indicator.append(chevron);
+        const tasks = createEl('ul');
+        summary.setAttribute('aria-disabled', 'true');
+        summary.tabIndex = -1;
+        summary.onclick = event => {
+          if (!tasks.children.length) event.preventDefault();
+        };
+        summary.append(label, indicator);
+        row.append(summary, tasks);
+        activeActivity = { promptIndex, row, label, tasks };
+        activities.set(promptIndex, activeActivity);
+      }
+      activeActivity.row.classList.add('active');
+    }
+    if (activeActivity && chat.activity) {
+      const { label, tasks } = activeActivity;
+      if (label.textContent !== chat.activity) {
+        label.textContent = label.title = chat.activity;
+        tasks.append(createEl('li', '', chat.activity));
+        if (tasks.children.length > 8) tasks.firstElementChild?.remove();
+        tasks.previousElementSibling?.removeAttribute('aria-disabled');
+        tasks.previousElementSibling?.removeAttribute('tabindex');
+      }
+    }
+    for (const [index, { row }] of activities) {
+      const next = turns[index + 1] ?? null;
+      if (row.parentElement !== thread || row.nextElementSibling !== next) {
+        thread.insertBefore(row, next);
+      }
+    }
+    return activeActivity?.row ?? null;
+  }
+
+  function restore(text: string): void {
+    draft = text;
+    if (mounted?.isConnected) {
+      const input = mounted.querySelector('textarea');
+      if (input) {
+        input.value = draft;
+        input.focus();
+      }
+      syncSend();
+    }
+  }
+
+  async function panel(mode: '' | 'result' | 'recovery', key?: string): Promise<void> {
+    if (!currentId) return;
+    closeControlMenu();
+    try {
+      await invoke(
+        'panel',
+        key !== undefined ? { id: currentId, mode, key } : { id: currentId, mode },
+      );
+      if (mode) {
+        const closeBtn = mounted?.querySelector('#close-panel');
+        if (closeBtn instanceof HTMLElement) closeBtn.focus();
+      } else {
+        mounted?.querySelector('textarea')?.focus();
+      }
+    } catch {
+      // handled by invoke toast
+    }
+  }
+
+  function closeControlMenu(restoreFocus = false): void {
+    if (!openMenu) return;
+    const trigger = openMenu.button;
+    openMenu = null;
+    const menu = mounted?.querySelector('.composer-menu');
+    if (menu instanceof HTMLElement) {
+      menu.hidden = true;
+      menu.replaceChildren();
+    }
+    if (trigger.isConnected) {
+      trigger.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) trigger.focus();
+    }
+  }
+
+  function positionControlMenu(menu: HTMLElement, button: HTMLButtonElement): void {
+    const bottom = mounted?.querySelector('.chat-bottom');
+    if (!bottom || !button.isConnected) return;
+    const bRect = bottom.getBoundingClientRect();
+    const tRect = button.getBoundingClientRect();
+    const maxLeft = Math.max(0, bRect.width - 260);
+    const left = Math.min(maxLeft, Math.max(0, tRect.left - bRect.left));
+    menu.style.left = `${String(left)}px`;
+    menu.style.bottom = `${String(Math.max(48, Math.round(bRect.bottom - tRect.top + 8)))}px`;
+  }
+
+  function paintMenuOptions(
+    menu: HTMLElement,
+    kind: ComposerControlKind,
+    options: readonly ComposerControlOption[],
+    loading = false,
+  ): void {
+    const active = document.activeElement;
+    const activeEl =
+      active instanceof Element && menu.contains(active)
+        ? active.closest('.composer-option')
+        : null;
+    const focusedLabel =
+      activeEl instanceof HTMLElement ? (activeEl.dataset['optionLabel'] ?? '') : '';
+    menu.replaceChildren();
+    if (loading && !options.length) {
+      menu.append(createEl('div', 'composer-menu-empty', 'Loading options…'));
+      return;
+    }
+    if (!options.length) {
+      menu.append(createEl('div', 'composer-menu-empty', 'No other options available'));
+      return;
+    }
+    let restoreTarget: HTMLButtonElement | null = null;
+    for (const option of options) {
+      const btn = createEl('button', 'composer-option');
+      btn.type = 'button';
+      btn.dataset['optionLabel'] = option.label;
+      btn.setAttribute('role', 'menuitemradio');
+      btn.setAttribute('aria-checked', String(option.selected));
+      btn.disabled = option.disabled;
+      const copy = createEl('span', 'composer-option-copy');
+      copy.append(createEl('span', 'composer-option-label', option.label));
+      if (option.description)
+        copy.append(createEl('span', 'composer-option-desc', option.description));
+      btn.append(copy);
+      if (option.selected) {
+        const check = createEl('span', 'composer-option-check');
+        check.setAttribute('aria-hidden', 'true');
+        check.innerHTML = checkIconSVG;
+        btn.append(check);
+      }
+      btn.onclick = () => {
+        void chooseControl(kind, option.label, true);
+      };
+      if (focusedLabel && option.label === focusedLabel && !btn.disabled) restoreTarget = btn;
+      menu.append(btn);
+    }
+    if (focusedLabel) {
+      const fallback = menu.querySelector('.composer-option:not(:disabled)');
+      if (restoreTarget) restoreTarget.focus();
+      else if (fallback instanceof HTMLElement) fallback.focus();
+    }
+  }
+
+  async function chooseControl(
+    kind: ComposerControlKind,
+    label: string,
+    restoreTriggerFocus = false,
+  ): Promise<void> {
+    const id = currentId;
+    const session = sessionId;
+    if (!id) return;
+    if (restoreTriggerFocus) pendingControlFocus = kind;
+    closeControlMenu();
+    controlBusy = true;
+    controlsSig = '';
+    if (mounted && chat && provider) {
+      renderControls(mounted, ['recovery', 'result', 'file'].includes(chat.panel));
+    }
+    try {
+      await invoke('control-select', { id, kind, label });
+      if (session === sessionId) optionsCache.clear();
+    } catch {
+      // handled by invoke toast
+    } finally {
+      if (session === sessionId) {
+        controlBusy = false;
+        controlsSig = '';
+        if (chat && provider) update(chat, provider);
+        if (pendingControlFocus === kind) {
+          pendingControlFocus = '';
+          const trigger = mounted?.querySelector(
+            `.composer-pill[data-control-kind="${kind}"]:not(:disabled)`,
+          );
+          if (trigger instanceof HTMLElement) trigger.focus();
+        }
+      }
+    }
+  }
+
+  async function toggleControlMenu(
+    kind: ComposerControlKind,
+    button: HTMLButtonElement,
+  ): Promise<void> {
+    if (openMenu?.kind === kind) {
+      closeControlMenu();
+      return;
+    }
+    closeControlMenu();
+    const menu = mounted?.querySelector('.composer-menu');
+    const id = currentId;
+    if (!(menu instanceof HTMLElement) || !id) return;
+    const seq = ++menuSeq;
+    const session = sessionId;
+    openMenu = { kind, button, seq };
+    button.setAttribute('aria-expanded', 'true');
+    menu.setAttribute('aria-label', kind === 'model' ? 'Choose model' : 'Choose thinking effort');
+    const cached = optionsCache.get(kind) ?? [];
+    paintMenuOptions(menu, kind, cached, true);
+    menu.hidden = false;
+    positionControlMenu(menu, button);
+    const currentMenu = (): OpenControlMenu | null => openMenu;
+    try {
+      const result = await invoke('control-options', { id, kind });
+      if (session !== sessionId || currentMenu()?.seq !== seq) return;
+      const options = result.options;
+      optionsCache.set(kind, options);
+      paintMenuOptions(menu, kind, options, false);
+      positionControlMenu(menu, button);
+    } catch {
+      if (session === sessionId && currentMenu()?.seq === seq) closeControlMenu();
+    }
+  }
+
+  function renderControls(root: Element, separate: boolean): void {
+    const host = root.querySelector('.composer-controls');
+    if (!(host instanceof HTMLElement) || !chat) return;
+    const list = chat.verified && !separate ? chat.controls : [];
+    const locked =
+      pending ||
+      writing ||
+      chat.sending ||
+      chat.generating ||
+      !chat.verified ||
+      controlBusy ||
+      separate;
+    if (locked || !list.some(item => item.kind === openMenu?.kind)) closeControlMenu();
+    const sig = JSON.stringify([list, locked, openMenu?.kind ?? '', controlBusy]);
+    if (sig === controlsSig) return;
+    controlsSig = sig;
+    host.hidden = !list.length;
+    host.replaceChildren();
+    for (const control of list) {
+      const btn = createEl('button', 'composer-pill');
+      btn.type = 'button';
+      btn.dataset['controlKind'] = control.kind;
+      btn.disabled = locked || control.disabled;
+      const labelPrefix = control.kind === 'model' ? 'Model' : 'Thinking';
+      btn.setAttribute('aria-label', `${labelPrefix}: ${control.label}`);
+      btn.title = `${labelPrefix}: ${control.label}`;
+      if (control.kind === 'effort') {
+        const ico = createEl('span', 'composer-pill-icon');
+        ico.setAttribute('aria-hidden', 'true');
+        ico.innerHTML = effortIconSVG;
+        btn.append(ico);
+      }
+      btn.append(createEl('span', 'composer-pill-label', control.label));
+      if (control.controlType === 'toggle') {
+        btn.setAttribute('aria-pressed', String(control.active));
+        btn.onclick = () => {
+          void chooseControl(control.kind, control.label);
+        };
+      } else {
+        btn.setAttribute('aria-haspopup', 'menu');
+        const isOpen = openMenu?.kind === control.kind;
+        btn.setAttribute('aria-expanded', String(isOpen));
+        if (isOpen && openMenu) openMenu.button = btn;
+        const chev = createEl('span', 'composer-pill-icon');
+        chev.setAttribute('aria-hidden', 'true');
+        chev.innerHTML = chevronIconSVG;
+        btn.append(chev);
+        btn.onclick = () => {
+          void toggleControlMenu(control.kind, btn);
+        };
+      }
+      host.append(btn);
+    }
+  }
+
+  function update(chatState: CurrentSessionState, currentProvider: ProviderConfig): void {
+    chat = chatState;
+    provider = currentProvider;
+    const root = document.querySelector('.unified-chat');
+    if (!(root instanceof HTMLElement)) return;
+    const input = root.querySelector('textarea');
+    const form = root.querySelector('form');
+    const scroll = root.querySelector('.chat-scroll');
+    const thread = root.querySelector('.chat-thread');
+    if (
+      !(input instanceof HTMLTextAreaElement) ||
+      !(form instanceof HTMLFormElement) ||
+      !(scroll instanceof HTMLElement) ||
+      !(thread instanceof HTMLElement)
+    ) {
+      return;
+    }
+
+    if (sessionId !== chat.sessionId) {
+      thread.replaceChildren();
+      rendered = [];
+      scroll.scrollTop = 0;
+      sessionId = chat.sessionId;
+      currentId = chat.id;
+      draft = '';
+      pending = false;
+      prepared = false;
+      lastTurn = '';
+      quietAt = 0;
+      waitingAt = 0;
+      composerMissingAt = 0;
+      wasGenerating = false;
+      echo = null;
+      editedMissing = '';
+      restored = '';
+      failedText = '';
+      closeControlMenu();
+      optionsCache.clear();
+      controlBusy = false;
+      controlsSig = '';
+      pendingControlFocus = '';
+      stopReplyClock();
+      stopActivity(false);
+      activities.clear();
+    }
+    if (chat.preparedPrefix && !prepared) {
+      draft = chat.preparedPrefix + draft;
+      prepared = true;
+    }
+
+    if (root !== mounted) {
+      stopReplyClock();
+      mounted = root;
+      rendered = [];
+      controlsSig = '';
+      document.addEventListener('pointerdown', event => {
+        if (!openMenu || !mounted?.isConnected) return;
+        const target = event.target;
+        if (
+          target instanceof Node &&
+          (mounted.querySelector('.composer-menu')?.contains(target) ||
+            (target instanceof Element && target.closest('.composer-pill')))
+        ) {
+          return;
+        }
+        closeControlMenu();
+      });
+      document.addEventListener('keydown', event => {
+        if (!openMenu || !mounted?.isConnected) return;
+        const menu = mounted.querySelector('.composer-menu');
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          closeControlMenu(true);
+          return;
+        }
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          if (
+            !menu?.contains(document.activeElement) &&
+            document.activeElement !== openMenu.button
+          ) {
+            return;
+          }
+          const items = [
+            ...(menu?.querySelectorAll('.composer-option:not(:disabled)') ?? []),
+          ].filter((el): el is HTMLElement => el instanceof HTMLElement);
+          if (!items.length) return;
+          event.preventDefault();
+          const active = document.activeElement;
+          const idx = active instanceof HTMLElement ? items.indexOf(active) : -1;
+          const nextIdx =
+            idx < 0
+              ? event.key === 'ArrowDown'
+                ? 0
+                : items.length - 1
+              : (idx + (event.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
+          items[nextIdx]?.focus();
+        }
+      });
+      input.oninput = () => {
+        draft = input.value;
+        restored = '';
+        syncSend();
+      };
+      input.onkeydown = event => {
+        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+          event.preventDefault();
+          form.requestSubmit();
+        }
+      };
+      form.onsubmit = event => {
+        event.preventDefault();
+        const submitBtn = form.querySelector('button');
+        if (
+          !chat ||
+          !provider ||
+          !currentId ||
+          (submitBtn instanceof HTMLButtonElement && submitBtn.disabled)
+        ) {
+          return;
+        }
+        closeControlMenu();
+        const sent = draft;
+        const id = currentId;
+        const session = sessionId;
+        echoIndex = chat.messages.length;
+        echo = !(chat.missingMessage === sent && chat.messages.at(-1)?.content === sent)
+          ? { role: 'user', content: sent }
+          : null;
+        pending = true;
+        input.value = '';
+        draft = '';
+        editedMissing = '';
+        restored = '';
+        failedText = '';
+        input.focus({ preventScroll: true });
+        update(chat, provider);
+        void (async () => {
+          try {
+            await window.justChat.invoke('send', { id, text: sent });
+          } catch (error: unknown) {
+            if (session === sessionId) {
+              echo = null;
+              if (draft) failedText = sent;
+              else restore(sent);
+              const msg = error instanceof Error ? error.message : String(error);
+              restored = msg.replace(/^Error invoking remote method '[^']+': Error: /, '');
+            }
+          } finally {
+            if (session === sessionId) {
+              pending = false;
+              const activeChat = chat;
+              const activeProvider = provider;
+              update(activeChat, activeProvider);
+            }
+          }
+        })();
+      };
+      const editMissingBtn = root.querySelector('#edit-missing');
+      if (editMissingBtn instanceof HTMLButtonElement) {
+        editMissingBtn.onclick = event => {
+          void (async () => {
+            if (!chat || !provider) return;
+            const value = failedText || chat.missingMessage;
+            if (!value) return;
+            if (draft) {
+              const target = event.target;
+              try {
+                await navigator.clipboard.writeText(value);
+                if (target instanceof HTMLElement) target.textContent = 'Copied';
+              } catch {
+                if (target instanceof HTMLElement) target.textContent = 'Copy failed. Try again';
+              }
+            } else {
+              editedMissing = chat.missingMessage;
+              failedText = '';
+              restore(value);
+              update(chat, provider);
+            }
+          })();
+        };
+      }
+      const recoverBtn = root.querySelector('#recover-chat');
+      if (recoverBtn instanceof HTMLButtonElement) {
+        recoverBtn.onclick = () => {
+          void panel('recovery');
+        };
+      }
+      const closePanelBtn = root.querySelector('#close-panel');
+      if (closePanelBtn instanceof HTMLButtonElement) {
+        closePanelBtn.onclick = () => {
+          void panel('');
+        };
+      }
+    }
+
+    const previousCount = rendered.length;
+    const atBottom = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 2;
+    let newestPrompt: HTMLElement | undefined;
+    let contentChanged = false;
+    const didContentChange = (): boolean => contentChanged;
+    const turns = [...thread.children].filter(
+      (node): node is HTMLElement =>
+        node instanceof HTMLElement && node.classList.contains('chat-turn'),
+    );
+    if (chat.messages.length > echoIndex || chat.missingMessage || chat.deliveryIssue) echo = null;
+    const displayed = echo ? [...chat.messages, echo] : chat.messages;
+    if (!displayed.length) {
+      if (!thread.querySelector('.chat-empty')) {
+        turns.length = 0;
+        const empty = createEl('div', 'chat-empty');
+        const mark = createEl('img');
+        mark.src = '../../assets/stillpoint.svg';
+        mark.alt = '';
+        empty.append(mark, createEl('h2', '', `Chat with ${provider.name}`));
+        thread.replaceChildren(empty);
+        rendered = [];
+      }
+    } else {
+      thread.querySelector('.chat-empty')?.remove();
+      const activeChat = chat;
+      const activeProvider = provider;
+      displayed.forEach((message, i) => {
+        const key = activeChat.liveKeys[i];
+        const signature = JSON.stringify([message, key]);
+        if (rendered[i] === signature) return;
+        contentChanged = true;
+        const turn = createEl('article', `chat-turn ${message.role}`);
+        turn.setAttribute('aria-label', message.role === 'user' ? 'You' : 'Reply');
+        const body = answerBody(message, invoke);
+        const actions = createEl('div', 'answer-actions');
+        const hasLiveResult = message.role === 'assistant' && message.hasLiveResult === true;
+        if (hasLiveResult && key) {
+          const slot = createEl('div', 'inline-result');
+          slot.dataset['key'] = key;
+          slot.tabIndex = 0;
+          slot.setAttribute('role', 'group');
+          slot.setAttribute('aria-label', 'Interactive result');
+          slot.onkeydown = event => {
+            if (event.target === slot && (event.key === 'Enter' || event.key === ' ')) {
+              event.preventDefault();
+              slot.dispatchEvent(new Event('activate-result', { bubbles: true }));
+            }
+          };
+          const activate = createEl('button', 'chat-link', 'Show controls');
+          activate.onclick = () => {
+            slot.dispatchEvent(new Event('activate-result', { bubbles: true }));
+          };
+          slot.append(body, activate);
+          turn.append(slot);
+        } else {
+          turn.append(body);
+          if (hasLiveResult && i < activeChat.baselineCount) {
+            actions.append(
+              createEl(
+                'span',
+                'chat-link',
+                'Interactive controls are unavailable in this saved reply.',
+              ),
+            );
+          }
+        }
+        if (key && message.role === 'assistant') {
+          const original = createEl('button', 'chat-link', 'View original answer');
+          original.classList.toggle('partial-original', hasLiveResult);
+          original.onclick = () => {
+            void panel('result', key);
+          };
+          actions.append(original);
+        }
+        if (message.role === 'assistant') {
+          actions.append(copyButton('Copy answer', message.content));
+          turn.append(actions);
+        }
+        const previous = turns[i];
+        if (previous?.className === turn.className) {
+          const oldSlot = previous.querySelector('.inline-result');
+          const newSlot = turn.querySelector('.inline-result');
+          const oldBody = previous.querySelector('.answer-body,.transcript-text');
+          // The provider may replace the streaming node with a new final node.
+          // Keep the displayed card in this turn until that node supplies its layout.
+          const oldSlotHtml = oldSlot instanceof HTMLElement ? oldSlot : null;
+          const oldSlotState = oldSlotHtml ? getSlotRebind(oldSlotHtml) : null;
+          const hasWidget = Boolean(
+            activeChat.verified && oldSlotHtml?.querySelector('.widget-content'),
+          );
+          const awaitingSource =
+            hasWidget && !newSlot && message.role === 'assistant' && !oldSlotState?.expiredLayout;
+          if (
+            oldSlotHtml &&
+            oldSlotState &&
+            awaitingSource &&
+            !oldSlotState.rebindTimer &&
+            !activeChat.generating &&
+            key &&
+            !hasLiveResult
+          ) {
+            oldSlotState.rebindTimer = setTimeout(() => {
+              const latestMsg = chat?.messages[i];
+              if (
+                oldSlotHtml.isConnected &&
+                !(latestMsg?.role === 'assistant' && latestMsg.hasLiveResult)
+              ) {
+                oldSlotState.expiredLayout = true;
+                rendered[i] = null;
+                if (chat && provider) update(chat, activeProvider);
+              }
+            }, 1500);
+          } else if (oldSlotState && hasWidget && newSlot) {
+            if (oldSlotState.rebindTimer) clearTimeout(oldSlotState.rebindTimer);
+            oldSlotState.rebindTimer = null;
+          }
+          if (
+            (!oldSlotHtml && !newSlot) ||
+            (oldSlotHtml && newSlot && (hasWidget || oldSlotHtml.dataset['key'] === key)) ||
+            awaitingSource
+          ) {
+            if (newSlot && oldSlotHtml && key && oldSlotHtml.dataset['key'] !== key) {
+              oldSlotHtml.dataset['key'] = key;
+            }
+            if (oldBody) patchBody(oldBody, body);
+            const existing = previous.querySelector('.answer-actions');
+            if (existing) existing.replaceWith(actions);
+          } else {
+            previous.replaceChildren(...turn.childNodes);
+          }
+        } else {
+          if (previous) previous.replaceWith(turn);
+          else thread.append(turn);
+          turns[i] = turn;
+        }
+        if (i >= previousCount && message.role === 'user') newestPrompt = turns[i];
+        rendered[i] = signature;
+      });
+      for (const turn of turns.splice(displayed.length)) turn.remove();
+      rendered.length = displayed.length;
+    }
+
+    const separate = ['recovery', 'result', 'file'].includes(chat.panel);
+    const chatBottom = root.querySelector('.chat-bottom');
+    if (chatBottom instanceof HTMLElement) chatBottom.hidden = separate;
+    thread.hidden = separate;
+    scroll.classList.toggle('panel-open', separate);
+    const livePanel = root.querySelector('.live-panel');
+    if (livePanel instanceof HTMLElement) livePanel.hidden = !separate;
+    const panelTitle = root.querySelector('#panel-title');
+    if (panelTitle) {
+      panelTitle.textContent =
+        chat.panel === 'recovery' ? `${provider.name} setup` : chat.fileTitle || 'Original answer';
+    }
+    const checkingSend =
+      !chat.verified &&
+      (pending || chat.sending || chat.checkingAfterSend) &&
+      !chat.deliveryIssue &&
+      !chat.missingMessage;
+    const emptyEl = thread.querySelector('.chat-empty');
+    if (emptyEl instanceof HTMLElement) {
+      emptyEl.hidden = Boolean(pending || chat.sending || chat.missingMessage);
+    }
+
+    const last = chat.messages.at(-1);
+    const signature = JSON.stringify([chat.count, last?.content]);
+    const now = Date.now();
+    if (signature !== lastTurn) {
+      const streaming =
+        chat.generating || pending || chat.sending || waitingAt > 0 || now < quietAt;
+      if (provider.id !== CLAUDE_ID) {
+        quietAt = lastTurn && last?.role === 'assistant' && streaming ? now + 1800 : 0;
+      }
+      lastTurn = signature;
+      waitingAt = last?.role === 'user' ? now : 0;
+    }
+    if (provider.id === CLAUDE_ID && chat.generating) quietAt = 0;
+    if (wasGenerating && !chat.generating) {
+      quietAt = provider.id === CLAUDE_ID && activeActivity ? now + 400 : 0;
+    }
+    wasGenerating = chat.generating;
+    // A saved user turn can be the last item before a resumed chat sends its first message.
+    const limited = Boolean(chat.usageLimit) && !chat.generating;
+    if (limited) {
+      waitingAt = 0;
+      quietAt = 0;
+    }
+    const waiting =
+      !limited && waitingAt > 0 && (!chat.resumed || (chat.contextReady && !chat.preparedPrefix));
+    const stalled =
+      waiting && !chat.generating && !chat.sending && !pending && now >= waitingAt + 90000;
+    const busy =
+      (chat.verified || checkingSend) &&
+      !chat.deliveryIssue &&
+      !chat.missingMessage &&
+      !restored &&
+      !limited &&
+      (pending || chat.sending || chat.generating || (waiting && !stalled) || now < quietAt);
+    const missingComposerIdle =
+      chat.verified && !chat.composerReady && !chat.loading && !busy && !checkingSend;
+    if (missingComposerIdle) composerMissingAt ||= now;
+    else composerMissingAt = 0;
+    const composerLost = Boolean(composerMissingAt && now >= composerMissingAt + 1500);
+    const recoverEl = root.querySelector('#recover-chat');
+    if (recoverEl instanceof HTMLElement) {
+      recoverEl.hidden =
+        chat.loading || checkingSend || separate || (chat.verified && !composerLost);
+    }
+    const typing = !separate && busy;
+    const activity = updateActivity(thread, turns, displayed, busy);
+    const dots = root.querySelector('.typing-row');
+    const announcement = root.querySelector('#reply-state');
+    if (dots instanceof HTMLElement) {
+      dots.hidden = !typing;
+      updateReplyClock(dots.querySelector('.reply-timer'), busy);
+    }
+    const label = typing
+      ? 'Writing a reply'
+      : chat.verified && !chat.deliveryIssue && last?.role === 'assistant'
+        ? 'Reply complete'
+        : '';
+    if (announcement && announcement.textContent !== label) announcement.textContent = label;
+    writing = typing;
+    thread.classList.toggle('writing', writing);
+    clearTimeout(timer);
+    const deadlines = [
+      waiting && !stalled ? waitingAt + 90000 : 0,
+      quietAt,
+      composerMissingAt && !composerLost ? composerMissingAt + 1500 : 0,
+    ].filter(d => d > now);
+    if (deadlines.length) {
+      timer = setTimeout(
+        () => {
+          if (mounted?.isConnected && chat && provider) update(chat, provider);
+        },
+        Math.min(...deadlines) - now + 1,
+      );
+    }
+    const missing = Boolean(chat.missingMessage && chat.missingMessage !== editedMissing);
+    const editMissingEl = root.querySelector('#edit-missing');
+    if (editMissingEl instanceof HTMLElement) editMissingEl.hidden = !missing && !failedText;
+    const statusText =
+      chat.deliveryIssue ||
+      restored ||
+      (chat.usageLimit
+        ? chat.usageLimit
+        : missing
+          ? 'Your message hasn’t appeared in this chat yet.'
+          : chat.loading
+            ? 'Opening private chat…'
+            : !chat.verified && !checkingSend
+              ? 'Turn on private mode to send a message.'
+              : composerLost
+                ? 'Just Chat couldn’t find the message box. Open provider setup to check.'
+                : chat.needsContext
+                  ? 'Add your saved messages to continue.'
+                  : !chat.composerReady && !displayed.length
+                    ? 'Opening the message box…'
+                    : stalled
+                      ? 'No reply yet.'
+                      : '');
+    const statusEl = root.querySelector('#chat-status');
+    if (statusEl instanceof HTMLElement) {
+      statusEl.textContent = statusText;
+      statusEl.dataset['tone'] =
+        chat.usageLimit && (statusText === chat.usageLimit || statusText === chat.deliveryIssue)
+          ? 'limit'
+          : '';
+    }
+    input.placeholder = `Message ${provider.name}…`;
+    if (input.value !== draft) input.value = draft;
+    renderControls(root, separate);
+    syncSend();
+    if (newestPrompt && !separate && !root.closest('[hidden]')) {
+      const distance =
+        (activity ?? newestPrompt).getBoundingClientRect().bottom -
+        scroll.getBoundingClientRect().bottom;
+      if (distance > 0) scroll.scrollTop += distance + 16;
+    } else if (
+      atBottom &&
+      !separate &&
+      !root.closest('[hidden]') &&
+      (provider.id !== CLAUDE_ID ||
+        (didContentChange() && !turns.at(-1)?.querySelector('.inline-result'))) &&
+      (chat.generating || writing || quietAt > now)
+    ) {
+      scroll.scrollTop = scroll.scrollHeight;
+    }
+  }
+
+  function syncSend(): void {
+    if (!mounted || !chat) return;
+    const editMissingEl = mounted.querySelector('#edit-missing');
+    if (editMissingEl) editMissingEl.textContent = draft ? 'Copy message' : 'Edit message';
+    const sendBtn = mounted.querySelector('.send-chat');
+    if (sendBtn instanceof HTMLButtonElement) {
+      sendBtn.disabled =
+        pending ||
+        writing ||
+        chat.sending ||
+        chat.generating ||
+        !chat.verified ||
+        !chat.composerReady ||
+        chat.needsContext ||
+        !draft.trim() ||
+        ['result', 'recovery', 'file'].includes(chat.panel);
+    }
+  }
+
+  return { update };
+}

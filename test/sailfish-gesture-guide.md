@@ -69,8 +69,4 @@ banner up indefinitely, but only for notifications that explicitly ask never to 
 (`expireTimeout == 0`), which few apps do (`usr/lib64/qt5/qml/Sailfish/Lipstick/Notifications.qml:31`).
 ```
 
-
-
-
-
 Make this more interactive and visual so it is easier to understand and read

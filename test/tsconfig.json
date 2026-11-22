@@ -1,0 +1,16 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "types": ["node"],
+    "rootDir": ".",
+    "outDir": "../.tsbuild/test",
+    "tsBuildInfoFile": "../.tsbuild/test.tsbuildinfo"
+  },
+  "references": [
+    { "path": "../src/shared" },
+    { "path": "../src/desktop" },
+    { "path": "../src/preload" }
+  ],
+  "include": ["./**/*.ts"]
+}

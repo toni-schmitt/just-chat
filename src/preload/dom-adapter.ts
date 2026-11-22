@@ -1,0 +1,2772 @@
+import { answerTags } from '../shared/answer-format.ts';
+import { CHATGPT_ID, CLAUDE_ID, GEMINI_ID, MISTRAL_ID, type ProviderId } from '../shared/ids.ts';
+import { nativeConversationKey } from '../shared/providers.ts';
+import { firstNonEmpty, matchesSubmittedText } from '../shared/strings.ts';
+import {
+  type ComposerControl,
+  type ComposerControlKind,
+  type ComposerControlOption,
+  type SnapshotAssistantMessage,
+  type SnapshotMessage,
+} from '../shared/models.ts';
+import {
+  getElementInnerText,
+  getElementTitle,
+  getFirstSelectedOption,
+  hasCheckVisibility,
+  isDisabledElement,
+  isElement,
+  isHTMLAnchorElement,
+  isHTMLIFrameElement,
+  isHTMLInputElement,
+  isHTMLOptionElement,
+  isHTMLSelectElement,
+  isHTMLTextAreaElement,
+  isTextNode,
+  tryClickElement,
+  tryFocusElement,
+  tryHidePopover,
+  tryInsertTextCommand,
+  tryShowPopover,
+} from './dom-guards.ts';
+import { readAnswer } from './provider-answer.ts';
+
+interface PrivateStateInfo {
+  readonly verified: boolean;
+  readonly evidence: string;
+}
+
+export interface FileCardInfo {
+  readonly title: string;
+  readonly subtitle: string;
+}
+
+interface AdapterEventLike {
+  readonly type?: string;
+  readonly key?: string;
+  readonly shiftKey?: boolean;
+  readonly isComposing?: boolean;
+  readonly target: EventTarget | null;
+}
+
+export interface AdapterWindowLike {
+  readonly location?: { readonly pathname: string; readonly origin?: string };
+  readonly crypto?: { readonly randomUUID?: () => string };
+  readonly getComputedStyle?: (element: Element) => CSSStyleDeclaration;
+  readonly getSelection?: () => Selection | null;
+  readonly HTMLTextAreaElement?: typeof HTMLTextAreaElement;
+  readonly Event?: typeof Event;
+  readonly PointerEvent?: new (type: string, init?: PointerEventInit) => Event;
+  readonly MouseEvent?: typeof MouseEvent;
+  readonly KeyboardEvent?: typeof KeyboardEvent;
+}
+
+interface CapturedSnapshot {
+  readonly routeKey: string;
+  readonly messages: SnapshotMessage[];
+  readonly stale: boolean;
+}
+
+export interface ProviderDomAdapter {
+  privateState(): PrivateStateInfo;
+  enablePrivate(): boolean;
+  deferAnnouncement(): void;
+  dismissSidebar(force?: boolean): boolean;
+  syncRouteNodes(): void;
+  snapshot(withKeys?: boolean): CapturedSnapshot;
+  messages(withKeys?: boolean): SnapshotMessage[];
+  fill(value: string): boolean;
+  send(value: string, expiresAt: number, expectedRouteKey?: string): Promise<void>;
+  generating(status?: Element | null): boolean;
+  accountChanged(): boolean;
+  usageLimit(): string;
+  composerControls(): ComposerControl[];
+  readControlOptions(kind: ComposerControlKind): Promise<ComposerControlOption[]>;
+  selectControl(kind: ComposerControlKind, targetLabel: string): Promise<boolean>;
+  showResult(key: string, inline: boolean): Element;
+  closeResult(): void;
+  resultOpen(): boolean;
+  composer(): Element | undefined;
+  fileCard(node: Element): string | undefined;
+  fileCardInfo(node: Element): FileCardInfo | null;
+  activityRoots(root: Element): Set<Element>;
+  claudeStatus(): Element | undefined;
+  claudeActivity(group?: Element): string;
+  currentActivity(group?: Element | null): string;
+  readonly claudeStatusSelector: string;
+  isSendEvent(event: AdapterEventLike): boolean;
+  isSaveEvent(event: AdapterEventLike): boolean;
+}
+
+// A launch URL is a hint, never proof of private mode.
+export function createAdapter(
+  provider: ProviderId,
+  doc: Document,
+  win: AdapterWindowLike,
+): ProviderDomAdapter {
+  const baseMessages =
+    '[data-message-author-role], [data-message-role], [data-testid="user-message"], [data-testid="assistant-message"], .font-user-message, .font-claude-message, [data-testid="user-message-content"], [data-testid="assistant-message-content"], [data-message-author="assistant"], [data-message-author="user"]';
+  const chatgptTurns =
+    '[data-user-message-bubble], [data-response-body], [data-dil-response], [data-markdown-text-style], .thread-scroll-container .bg-user-message, .thread-scroll-container [data-turn="assistant"], .thread-scroll-container .markdown, [data-turn="user"], [data-turn="assistant"]';
+  const geminiMessages =
+    'user-query, model-response, [data-test-id="user-query"], [data-test-id="model-response"]';
+  const messageSelector =
+    provider === CHATGPT_ID
+      ? `${baseMessages}, ${chatgptTurns}`
+      : provider === GEMINI_ID
+        ? `${baseMessages}, ${geminiMessages}`
+        : baseMessages;
+
+  const text = (node: Element): string => getElementInnerText(node).trim();
+  const visible = (node: Element): boolean => {
+    if (node.closest('[hidden], [aria-hidden="true"]')) return false;
+    if (hasCheckVisibility(node)) return node.checkVisibility({ visibilityProperty: true });
+    const style = win.getComputedStyle?.(node);
+    return !style || (style.display !== 'none' && style.visibility !== 'hidden');
+  };
+  const chrome = (node: Element): boolean =>
+    !node.closest(
+      `${messageSelector}, article[data-testid^="conversation-turn"], [contenteditable="true"], textarea, dialog, [role="dialog"], [aria-modal="true"], [data-just-chat-result]`,
+    );
+  const all = (selector: string): Element[] => [...doc.querySelectorAll(selector)].filter(visible);
+  const firstMatching = (selectors: readonly string[]): Element | undefined => {
+    for (const selector of selectors) {
+      const match = all(selector).find(
+        node =>
+          !node.closest(
+            `${messageSelector}, dialog, [role="dialog"], [aria-modal="true"], [data-just-chat-result]`,
+          ),
+      );
+      if (match) return match;
+    }
+    return undefined;
+  };
+  const composer = (): Element | undefined =>
+    provider === GEMINI_ID
+      ? firstMatching([
+          'input-area-v2 rich-textarea .ql-editor[contenteditable="true"]',
+          'input-area-v2 rich-textarea [contenteditable="true"]',
+          'rich-textarea .ql-editor[contenteditable="true"]',
+          'rich-textarea [contenteditable="true"][role="textbox"]',
+          'rich-textarea [contenteditable="true"]',
+          '.ql-editor[contenteditable="true"][role="textbox"]',
+          '[contenteditable="true"][role="textbox"]',
+        ])
+      : all(
+          provider === CHATGPT_ID
+            ? '#prompt-textarea, textarea[data-testid="prompt-textarea"], textarea#pending-home-input, form .ProseMirror[contenteditable="true"]'
+            : provider === CLAUDE_ID
+              ? '[contenteditable="true"][role="textbox"], .ProseMirror[contenteditable="true"], [data-testid="chat-input"][contenteditable="true"], fieldset textarea[placeholder]'
+              : 'textarea[placeholder], [contenteditable="true"][role="textbox"], .ProseMirror[contenteditable="true"]',
+        )[0];
+
+  const deferredAnnouncements = new WeakSet<Element>();
+  const openedGeminiMenus = new WeakSet<Element>();
+  const collapsedSidebarAt = new WeakMap<Element, number>();
+
+  function dismissSidebar(force = false): boolean {
+    if (provider !== GEMINI_ID) return false;
+    const closeBtn = all(
+      'button[aria-label="Close sidebar"], [data-test-id="side-nav-menu-button"][aria-expanded="true"], [data-testid="side-nav-menu-button"][aria-expanded="true"]',
+    ).find(
+      btn => chrome(btn) && !isDisabledElement(btn) && btn.getAttribute('aria-disabled') !== 'true',
+    );
+    if (!closeBtn) return false;
+    const now = Date.now();
+    if (now - (collapsedSidebarAt.get(closeBtn) ?? 0) < 400) return false;
+    let shouldClose = force;
+    if (!shouldClose) {
+      // Once Temporary Chat is active (via its in-thread header, or verified while
+      // an overlay drawer hides bard-sidenav-content), collapse Gemini's open sidebar
+      // so narrow inline layout widths cannot trap main content behind aria-hidden.
+      const overlayHidden = Boolean(doc.querySelector('bard-sidenav-content[aria-hidden="true"]'));
+      const activeHeader = [
+        ...doc.querySelectorAll(
+          '[data-test-id="chat-history-container"] > .temporary-chat-header, .temporary-chat-header',
+        ),
+      ].find(
+        el =>
+          chrome(el) &&
+          /^temporary chat$/i.test(text(el)) &&
+          !el.closest('[hidden]') &&
+          (!hasCheckVisibility(el) || el.checkVisibility({ visibilityProperty: true })),
+      );
+      if (activeHeader) {
+        shouldClose =
+          visible(activeHeader) ||
+          Boolean(activeHeader.closest('bard-sidenav-content[aria-hidden="true"]'));
+      } else if (overlayHidden) {
+        shouldClose =
+          privateState().verified ||
+          [
+            ...doc.querySelectorAll('bard-sidenav-content[aria-hidden="true"] button[aria-label]'),
+          ].some(
+            btn =>
+              chrome(btn) &&
+              !btn.closest('[hidden]') &&
+              /^(?:turn off|disable|exit|leave|close) temporary(?: chat| mode)?$/i.test(
+                (btn.getAttribute('aria-label') ?? '').trim(),
+              ),
+          );
+      }
+    }
+    if (!shouldClose) return false;
+    collapsedSidebarAt.set(closeBtn, now);
+    clickElement(closeBtn);
+    return true;
+  }
+  function announcementButton(): Element | undefined {
+    const pathname = win.location?.pathname.replace(/\/$/, '') ?? '';
+    if (provider !== MISTRAL_ID || !['/work/temporary-chat', '/incognito'].includes(pathname)) {
+      return undefined;
+    }
+    for (const dialog of all('dialog[open],[role="dialog"],[aria-modal="true"]')) {
+      if (
+        dialog.closest(messageSelector) ||
+        !text(dialog).includes('New Connectors, powered by MCP')
+      ) {
+        continue;
+      }
+      const buttons = [...dialog.querySelectorAll('button')].filter(visible);
+      if (buttons.some(button => text(button) === 'View Connectors')) {
+        const later = buttons.find(button => text(button) === 'Later');
+        if (later) return later;
+      }
+    }
+    return undefined;
+  }
+
+  function clickElement(el: Element): void {
+    tryClickElement(el);
+  }
+
+  function deferAnnouncement(): void {
+    const later = announcementButton();
+    if (later && !isDisabledElement(later) && !deferredAnnouncements.has(later)) {
+      deferredAnnouncements.add(later);
+      clickElement(later);
+    }
+  }
+
+  function privateState(): PrivateStateInfo {
+    if (provider === MISTRAL_ID) {
+      // Vibe renders a native exit link only while its Temporary Chat is active.
+      const route = win.location?.pathname.replace(/\/$/, '') ?? '';
+      const onTemporaryRoute = route === '/work/temporary-chat' || route === '/incognito';
+      const exit = onTemporaryRoute
+        ? all('a[href][aria-label]').find(link => {
+            const aria = link.getAttribute('aria-label') ?? '';
+            return (
+              chrome(link) &&
+              !link.closest('[role="menu"], [role="menuitem"]') &&
+              /^exit (?:temporary chat|incognito(?: chat)?)$/i.test(aria)
+            );
+          })
+        : undefined;
+      return exit && !announcementButton()
+        ? {
+            verified: true,
+            evidence: firstNonEmpty(exit.getAttribute('aria-label'), 'Temporary Chat'),
+          }
+        : { verified: false, evidence: 'Waiting for Mistral’s Temporary Chat controls' };
+    }
+    if (provider === GEMINI_ID) {
+      const geminiTempControlLabel =
+        /^(?:(?:turn on|turn off|start|enable|disable|exit|leave|close|toggle|new)\s+(?:a\s+)?)?temporary(?:\s+chat|\s+mode)?$/i;
+      const isOffControl = (el: Element): boolean =>
+        el.getAttribute('aria-pressed') === 'false' ||
+        el.getAttribute('aria-checked') === 'false' ||
+        el.getAttribute('aria-selected') === 'false' ||
+        el.getAttribute('data-state') === 'off' ||
+        el.getAttribute('data-active') === 'false';
+      const controls = all('button, [role="switch"], [role="checkbox"], [role="button"]').filter(
+        control =>
+          chrome(control) &&
+          !control.closest(
+            'a[href], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"]',
+          ),
+      );
+      let explicitOff = false;
+      let sidebarExplicitOff = false;
+      for (const control of controls) {
+        const aria = (control.getAttribute('aria-label') ?? '').trim();
+        const title = (control.getAttribute('title') ?? '').trim();
+        const txt = text(control);
+        const isTempControl =
+          control.matches('[data-test-id="temp-chat-button"], [data-testid="temp-chat-button"]') ||
+          [aria, title, txt].some(label => Boolean(label) && geminiTempControlLabel.test(label));
+        if (!isTempControl) continue;
+        if (isOffControl(control)) {
+          if (control.closest('bard-sidenav, side-navigation-content, nav, [role="navigation"]')) {
+            sidebarExplicitOff = true;
+          } else {
+            explicitOff = true;
+          }
+          continue;
+        }
+        const ariaCurrent = control.getAttribute('aria-current') ?? '';
+        if (
+          control.getAttribute('aria-pressed') === 'true' ||
+          control.getAttribute('aria-checked') === 'true' ||
+          control.getAttribute('aria-selected') === 'true' ||
+          ariaCurrent === 'true' ||
+          ariaCurrent === 'page' ||
+          control.getAttribute('data-state') === 'on' ||
+          control.getAttribute('data-active') === 'true'
+        ) {
+          return { verified: true, evidence: 'temporary control is enabled' };
+        }
+        if (/^(?:turn off|disable|exit|leave|close) temporary(?: chat| mode)?$/i.test(aria)) {
+          return { verified: true, evidence: 'Native temporary mode control' };
+        }
+      }
+      if (explicitOff) return { verified: false, evidence: 'Temporary chat toggle is off' };
+      // Dedicated active-only top-bar indicators remain visible during an active
+      // Temporary Chat even after the sidebar "Temporary chat" launcher becomes unpressed.
+      const activeTopBarLabels = all(
+        'top-bar-actions *, [data-test-id="chat-history-container"] > .temporary-chat-header, .temporary-chat-header, [data-test-id="temporary-chat-label"], [data-testid="temporary-chat-label"], [data-test-id="temp-chat-indicator"], [data-test-id="temp-chat-header"], temp-chat-header, temporary-chat-indicator',
+      );
+      for (const label of activeTopBarLabels) {
+        if (!chrome(label) || !/^temporary chat$/i.test(text(label))) continue;
+        if (
+          label.closest(
+            'a[href], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"]',
+          )
+        ) {
+          continue;
+        }
+        const interactive = label.closest(
+          'button, [role="button"], [role="switch"], [role="checkbox"]',
+        );
+        if (interactive) {
+          if (!label.closest('top-bar-actions .center-section') || isOffControl(interactive)) {
+            continue;
+          }
+        }
+        return { verified: true, evidence: text(label) };
+      }
+      if (sidebarExplicitOff) return { verified: false, evidence: 'Temporary chat toggle is off' };
+      const labels = all('header *, [role="banner"] *');
+      for (const label of labels) {
+        if (
+          chrome(label) &&
+          /^temporary chat$/i.test(text(label)) &&
+          !label.closest(
+            'button, a, [role="button"], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"]',
+          )
+        ) {
+          return { verified: true, evidence: text(label) };
+        }
+      }
+      const banners = all(
+        '[data-test-id="temp-chat-banner"], [data-test-id="temporary-chat-banner"], temp-chat-banner, temporary-chat-banner',
+      );
+      for (const banner of banners) {
+        if (
+          chrome(banner) &&
+          /\btemporary chat/i.test(text(banner)) &&
+          !banner.closest(
+            'button, a, [role="button"], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"]',
+          )
+        ) {
+          return { verified: true, evidence: 'Temporary chat' };
+        }
+      }
+      return { verified: false, evidence: 'Waiting for Gemini’s Temporary chat indicator' };
+    }
+    const privateWord = provider === CLAUDE_ID ? 'incognito' : 'temporary';
+    const exactLabel = provider === CLAUDE_ID ? /^incognito chat$/i : /^temporary chat$/i;
+    const controls = all('button, [role="switch"], [role="checkbox"]').filter(chrome);
+    for (const control of controls) {
+      const label =
+        `${control.getAttribute('aria-label') ?? ''} ${control.getAttribute('title') ?? ''} ${text(control)}`.trim();
+      if (!new RegExp(`\\b${privateWord}\\b`, 'i').test(label)) continue;
+      if (
+        control.getAttribute('aria-pressed') === 'true' ||
+        control.getAttribute('aria-checked') === 'true' ||
+        control.getAttribute('data-state') === 'on'
+      ) {
+        return { verified: true, evidence: `${privateWord} control is enabled` };
+      }
+      if (
+        new RegExp(`^(turn off|disable|exit) ${privateWord}( chat| mode)?$`, 'i').test(
+          control.getAttribute('aria-label') ?? '',
+        )
+      ) {
+        return { verified: true, evidence: `Native ${privateWord} mode control` };
+      }
+    }
+    // Restrict label detection to UI landmarks, outside the conversation, so a
+    // user/model message containing "Incognito chat" cannot unlock sending.
+    const labels = all(
+      'header *, nav *, [role="banner"] *, h1, [data-testid="incognito-chat-label"], [data-testid="temporary-chat-label"]',
+    );
+    for (const label of labels) {
+      if (
+        chrome(label) &&
+        exactLabel.test(text(label)) &&
+        !label.closest('button, [role="menu"], [role="menuitem"]')
+      ) {
+        return { verified: true, evidence: text(label) };
+      }
+    }
+    return { verified: false, evidence: 'Waiting for a native private-mode indicator' };
+  }
+
+  function enablePrivate(): boolean {
+    deferAnnouncement();
+    if (privateState().verified) return true;
+    if (announcementButton()) return false;
+    if (provider === GEMINI_ID) {
+      const signedOut = all('button, a, [role="button"]').some(
+        control =>
+          chrome(control) &&
+          /^(?:sign in|log in|anmelden|einloggen|se connecter|iniciar sesión)$/i.test(
+            firstNonEmpty(control.getAttribute('aria-label'), text(control)).trim(),
+          ),
+      );
+      if (signedOut) return false;
+      const controls = all('button, [role="switch"], [role="menuitem"], [role="button"]').filter(
+        control => chrome(control) && !control.closest('a[href]'),
+      );
+      const target = controls.find(control => {
+        if (isDisabledElement(control) || control.getAttribute('aria-disabled') === 'true') {
+          return false;
+        }
+        const label = firstNonEmpty(
+          control.getAttribute('aria-label'),
+          control.getAttribute('title'),
+          text(control),
+        ).trim();
+        const ariaCurrent = control.getAttribute('aria-current') ?? '';
+        const inactive =
+          control.getAttribute('aria-pressed') !== 'true' &&
+          control.getAttribute('aria-checked') !== 'true' &&
+          control.getAttribute('aria-selected') !== 'true' &&
+          ariaCurrent !== 'true' &&
+          ariaCurrent !== 'page';
+        if (!inactive) return false;
+        return (
+          control.matches('[data-test-id="temp-chat-button"], [data-testid="temp-chat-button"]') ||
+          /^(?:start|enable|turn on|new|toggle|open) (?:a )?temporary(?: chat| mode)?$/i.test(
+            label,
+          ) ||
+          /^temporary(?: chat)?$/i.test(label)
+        );
+      });
+      if (target) {
+        clickElement(target);
+        return true;
+      }
+      const sidebarOpen = all(
+        'button[aria-label="Close sidebar"], [aria-label="Close sidebar"]',
+      ).some(chrome);
+      const menu = !sidebarOpen
+        ? controls.find(
+            control =>
+              !isDisabledElement(control) &&
+              control.getAttribute('aria-disabled') !== 'true' &&
+              !openedGeminiMenus.has(control) &&
+              (control.matches(
+                '[data-test-id="side-nav-menu-button"][aria-expanded="false"], [data-testid="side-nav-menu-button"][aria-expanded="false"], [data-test-id="side-nav-sparkle-button"], side-nav-sparkle-button button',
+              ) ||
+                (/^(?:main menu|expand menu|open menu|open navigation|open sidebar)$/i.test(
+                  firstNonEmpty(
+                    control.getAttribute('aria-label'),
+                    control.getAttribute('title'),
+                  ).trim(),
+                ) &&
+                  control.getAttribute('aria-expanded') !== 'true')),
+          )
+        : undefined;
+      if (menu) {
+        openedGeminiMenus.add(menu);
+        clickElement(menu);
+      }
+      return false;
+    }
+    const word = provider === CLAUDE_ID ? 'incognito' : 'temporary';
+    const controls = all('button, [role="switch"], [role="menuitem"]').filter(chrome);
+    const target = controls.find(control => {
+      const label = firstNonEmpty(
+        control.getAttribute('aria-label'),
+        control.getAttribute('title'),
+        text(control),
+      ).trim();
+      return (
+        new RegExp(`^(start|enable|turn on|new|toggle) (an? )?${word}( chat| mode)?$`, 'i').test(
+          label,
+        ) ||
+        (new RegExp(`^${word}( chat)?$`, 'i').test(label) &&
+          (control.getAttribute('aria-pressed') === 'false' ||
+            control.getAttribute('aria-checked') === 'false'))
+      );
+    });
+    if (target) clickElement(target);
+    return Boolean(target);
+  }
+
+  const keys = new WeakMap<Element, string>();
+  let sequence = 0;
+  let liveNodes = new Map<string, Element>();
+  const documentKey = win.crypto?.randomUUID?.() ?? String(Math.random());
+  function nodeKey(node: Element): string {
+    const existing = keys.get(node);
+    if (existing !== undefined) return existing;
+    const created = `${documentKey}-${String(++sequence)}`;
+    keys.set(node, created);
+    return created;
+  }
+
+  function boundKey(raw: string): string {
+    if (raw.length <= 240) return raw;
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ ch, 0x85ebca6b) >>> 0;
+    }
+    const suffix = `~${h1.toString(36)}-${h2.toString(36)}`;
+    return `${raw.slice(0, 240 - suffix.length)}${suffix}`;
+  }
+
+  function turnKey(node: Element, role: 'user' | 'assistant'): string {
+    const message =
+      node.closest('[data-message-id], [data-response-id]') ??
+      node.querySelector('[data-message-author-role][data-message-id]');
+    const turn = node.closest('[data-turn-id],article[data-testid^="conversation-turn-"]');
+    const uniqueTurnId = turn?.getAttribute('data-turn-id')?.trim() ?? '';
+    const positionalTurn =
+      !uniqueTurnId &&
+      turn !== null &&
+      /^conversation-turn-[0-9]+$/.test(turn.getAttribute('data-testid') ?? '');
+    const turnIdentity = uniqueTurnId || (positionalTurn ? nodeKey(turn) : '');
+    const native = firstNonEmpty(
+      provider === CHATGPT_ID ? turnIdentity : null,
+      message?.getAttribute('data-message-id'),
+      message?.getAttribute('data-response-id'),
+      turnIdentity,
+    );
+    return boundKey(native ? `${documentKey}/${role}/${native}` : nodeKey(node));
+  }
+
+  const widgetSelector =
+    'iframe,canvas,video,audio,img,form,input,select,[role="tablist"],[role="switch"],[data-testid*="artifact" i],[data-test-id*="artifact" i],immersive-entry-chip';
+  const fileSelector =
+    '[data-testid*="file-card"],[data-testid*="artifact"],[data-test-id*="immersive"],[data-test-id*="canvas"],[data-test-id*="artifact"],immersive-entry-chip,a[href],button,[role="button"],[tabindex],[class*="cursor-pointer"]';
+  const proseSelector =
+    '.markdown,.markdown-main-panel,.prose,.standard-markdown,.progressive-markdown,[data-markdown-text-style],[data-testid="message-content"],message-content';
+  const claudeStatusSelector = provider === CLAUDE_ID ? '[data-cds="TurnStatus"]' : '';
+  const puaGlyph = /^[\uE000-\uF8FF\u{F0000}-\u{FFFFD}]$/u;
+  const replyActionPattern =
+    /^(?:(?:copy (?:answer|response|message|text|markdown|to clipboard)|download code|read aloud|retry|regenerate|rewrite|try again|switch model|change model|good response|bad response|thumbs? (?:up|down)|give (?:positive|negative) feedback|(?:not )?helpful|like|dislike|report(?: issue)?|share(?:\s*&\s*export| message| link)?|(?:show )?more (?:actions|options|menu)|edit(?: message| prompt)?|branch(?: in new chat)?|continue generating)\b|(?:listen|redo(?: response)?|modify response|double-check response|export to docs|draft in gmail|show drafts|view other drafts)$)/i;
+  const progressPattern =
+    /^(?:(?:show|hide) (?:thinking|thoughts?)\b|thinking\b|thought for \d+|reasoned for \d+|reasoning\b|searching\b|searched \d+|analyzing\b|analyzed\b|(?:read|created|used|ran|running|creating|reading|publishing|writing|browsing|checking|viewing) (?:a |an |\d+ |the )?.*(?:file|tool|command|artifact|source|site|page|web|code))|\b\d+\s*(?:m(?:\s*\d+s)?|s)\s*[⌄⌃]?$/i;
+  const diagramControlPattern = /^(?:code view|preview|expand preview|full\s?screen|zoom)/i;
+
+  function claudeStatus(): Element | undefined {
+    if (!claudeStatusSelector) return undefined;
+    const userSelector =
+      '[data-message-author-role="user"],[data-message-role="user"],[data-message-author="user"],[data-testid^="user-message"],.font-user-message';
+    const allMsgs = all(messageSelector).filter(
+      node => !node.parentElement?.closest(messageSelector),
+    );
+    for (const node of [...allMsgs].reverse()) {
+      if (node.matches(userSelector)) break;
+      const groups = node.querySelectorAll(`${claudeStatusSelector}[data-state="busy"]`);
+      if (groups.length) return groups[groups.length - 1];
+    }
+    return undefined;
+  }
+
+  function claudeActivity(group: Element | undefined = claudeStatus()): string {
+    if (!group) return '';
+    const title = group
+      .querySelector(':scope > [data-cds-row-title]')
+      ?.getAttribute('data-cds-row-title')
+      ?.trim();
+    const spoken = group.querySelector(':scope > [role="status"]')?.textContent.trim();
+    if (title) return title;
+    if (spoken) return spoken;
+    return '';
+  }
+
+  function cleanActivityLabel(raw: string): string {
+    let label = raw.replace(/\s+/g, ' ').trim();
+    if (!label) return '';
+    const half = Math.floor(label.length / 2);
+    if (label.length % 2 === 0 && half >= 4 && label.slice(0, half) === label.slice(half)) {
+      label = label.slice(0, half);
+    }
+    label = label
+      .replace(/\s+\d+\s*(?:m(?:\s*\d+s)?|s)\s*[⌄⌃›»]?$/i, '')
+      .replace(/\s*[⌄⌃›»]$/, '')
+      .trim();
+    return label.slice(0, 160);
+  }
+
+  function currentActivity(group: Element | null | undefined = claudeStatus()): string {
+    if (provider === CLAUDE_ID) return claudeActivity(group ?? undefined);
+    const userSelector =
+      '[data-message-author-role="user"],[data-message-role="user"],[data-message-author="user"],[data-testid^="user-message"],[data-user-message-bubble],.bg-user-message,.font-user-message,user-query,[data-test-id="user-query"]';
+    const allMsgs = all(messageSelector).filter(
+      node => !node.parentElement?.closest(messageSelector),
+    );
+    const latest = allMsgs.at(-1);
+    if (!latest || latest.matches(userSelector)) return '';
+    const turn =
+      latest.closest(
+        'article[data-testid^="conversation-turn"],[data-turn="assistant"],[data-turn-id]',
+      ) ?? latest;
+    const statusNodes = [
+      ...turn.querySelectorAll(
+        '[data-testid*="thinking" i],[data-testid*="reasoning" i],[data-testid*="thought" i],[data-testid*="tool-use" i],[data-testid*="tool-call" i],[data-testid*="search-status" i],[data-testid*="web-search-status" i],[data-test-id*="thinking" i],[data-test-id*="reasoning" i],[data-test-id*="thought-header" i],[data-test-id*="tool-use" i],[data-test-id*="tool-call" i],[data-test-id*="search-status" i],model-thoughts button,model-thoughts [role="status"],button,[role="button"],summary',
+      ),
+    ].filter(el => visible(el) && !el.closest(`${proseSelector},pre,code,iframe`));
+    for (const el of [...statusNodes].reverse()) {
+      const raw = firstNonEmpty(el.getAttribute('aria-label'), text(el))
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (
+        !raw ||
+        raw.length > 180 ||
+        diagramControlPattern.test(raw) ||
+        replyActionPattern.test(raw)
+      ) {
+        continue;
+      }
+      if (/^(?:show|hide)\s+(?:thinking|thoughts?)$/i.test(raw)) return 'Thinking';
+      if (
+        /^(?:thinking\b|thought for \d+|reasoned for \d+|reasoning\b|searching\b|searched \d+|analyzing\b|analyzed\b|(?:running|creating|reading|writing|browsing|checking|using) )/i.test(
+          raw,
+        )
+      ) {
+        const cleaned = cleanActivityLabel(raw);
+        if (cleaned) return cleaned;
+      }
+    }
+    return '';
+  }
+
+  function isDiagramContainer(el: Element): boolean {
+    const scope = el.closest('section,article,figure,div');
+    if (!scope) return false;
+    const buttons = [...scope.querySelectorAll('button,[role="button"]')];
+    return buttons.some(b =>
+      diagramControlPattern.test(
+        firstNonEmpty(b.getAttribute('aria-label'), getElementTitle(b), text(b)).trim(),
+      ),
+    );
+  }
+
+  function isCodeHeaderCopy(button: Element): boolean {
+    const parent = button.parentElement;
+    if (!parent) return false;
+    if (parent.parentElement?.querySelector('pre')) return true;
+    const next = parent.nextElementSibling;
+    return Boolean(next && (next.matches('pre') || next.querySelector('pre')));
+  }
+
+  function activityRoots(root: Element): Set<Element> {
+    const omit = new Set<Element>(
+      claudeStatusSelector ? root.querySelectorAll(claudeStatusSelector) : [],
+    );
+    for (const el of root.querySelectorAll(
+      '[data-testid*="thinking" i],[data-testid*="reasoning" i],[data-testid*="thought" i],[data-testid*="tool-use" i],[data-testid*="tool-call" i],[data-testid*="tool-activity" i],[data-testid*="search-status" i],[data-testid*="web-search-status" i],[data-testid*="message-actions" i],[data-testid*="response-actions" i],[data-testid*="action-bar" i],[data-testid*="turn-action" i],[data-testid*="feedback" i],[data-testid="copy-turn-action-button"],[data-testid="good-response-turn-action-button"],[data-testid="bad-response-turn-action-button"],[data-testid="voice-play-turn-action-button"],model-thoughts,message-actions,response-actions,tts-control,feedback-buttons,thumb-up-button,thumb-down-button,[data-test-id*="thought" i],[data-test-id*="thinking" i],[data-test-id*="tool-use" i],[data-test-id*="tool-call" i],[data-test-id*="message-actions" i],[data-test-id*="response-actions" i],[data-test-id*="feedback" i],[data-test-id*="copy-button" i],[data-test-id*="more-menu" i],[data-test-id*="share" i]',
+    )) {
+      if (!el.closest('pre,code')) omit.add(el);
+    }
+    if (provider === GEMINI_ID) {
+      for (const el of root.querySelectorAll(
+        '.cdk-visually-hidden, animate-button, download-generated-image-button, generated-image copy-button, generated-image mat-menu, election-info-disclaimer, finance-info-disclaimer, sensitive-memories-banner, freemium-rag-disclaimer',
+      )) {
+        if (!el.closest('pre,code')) omit.add(el);
+      }
+    }
+    for (const button of root.querySelectorAll(
+      'button,[role="button"],summary,[aria-expanded],[aria-controls]',
+    )) {
+      if (button.closest(`${proseSelector},pre,code`)) continue;
+      const aria = firstNonEmpty(
+        button.getAttribute('aria-label'),
+        button.getAttribute('title'),
+      ).trim();
+      const rawText = text(button);
+      const label = [aria, rawText].filter(Boolean).join(' ').replace(/\s+/g, ' ');
+      if (diagramControlPattern.test(aria) || diagramControlPattern.test(rawText)) continue;
+      const progress = progressPattern.test(label);
+      const bareCopy =
+        /^copy$/i.test(label) && !isDiagramContainer(button) && !isCodeHeaderCopy(button);
+      const replyAction = replyActionPattern.test(label) || bareCopy;
+      if (!progress && !replyAction) continue;
+      omit.add(button.closest('details') ?? button);
+      if (progress) {
+        const controlsId = button.getAttribute('aria-controls');
+        const body = controlsId ? doc.getElementById(controlsId) : null;
+        if (body && root.contains(body)) omit.add(body);
+        const sibling = button.nextElementSibling;
+        if (
+          sibling &&
+          (sibling.matches('[role="region"],[data-state="open"]') ||
+            (/^(?:thought|reasoned) for \d+/i.test(label) &&
+              sibling.textContent.trim().startsWith(label)))
+        ) {
+          omit.add(sibling);
+        }
+      }
+    }
+    // Omit trailing icon-only provider action bars (e.g., Claude's PUA-glyph
+    // copy/feedback row) without touching authored widgets or diagram toolbars.
+    for (const group of root.querySelectorAll('div,footer,nav')) {
+      if (omit.has(group) || group.closest(`${proseSelector},pre,code,table,form,svg`)) continue;
+      const buttons = [...group.children].filter(el => el.matches('button,[role="button"]'));
+      if (buttons.length < 2 || buttons.length !== group.children.length) continue;
+      const allActionChrome = buttons.every(b => {
+        if (omit.has(b)) return true;
+        const aria = firstNonEmpty(b.getAttribute('aria-label'), b.getAttribute('title')).trim();
+        const t = text(b);
+        if (diagramControlPattern.test(aria) || diagramControlPattern.test(t)) return false;
+        if (
+          replyActionPattern.test(aria) ||
+          replyActionPattern.test(t) ||
+          /^copy$/i.test(aria || t)
+        ) {
+          return true;
+        }
+        const width =
+          typeof b.getBoundingClientRect === 'function' ? b.getBoundingClientRect().width : 0;
+        return (!t || puaGlyph.test(t)) && !aria && width <= 44;
+      });
+      if (allActionChrome) omit.add(group);
+    }
+    // Omit standalone provider timestamps (e.g. Mistral's trailing "10:51pm").
+    if (provider === MISTRAL_ID) {
+      for (const el of root.querySelectorAll('time,span,div,p')) {
+        if (
+          omit.has(el) ||
+          el.childElementCount ||
+          el.closest(`${proseSelector},pre,code,table,svg`)
+        ) {
+          continue;
+        }
+        if (/^\d{1,2}:\d{2}\s*[ap]m$/i.test(text(el))) omit.add(el);
+      }
+    }
+    return omit;
+  }
+
+  function fileCardInfo(node: Element): FileCardInfo | null {
+    if (!node.matches(fileSelector)) return null;
+    if (isHTMLAnchorElement(node)) {
+      const href = node.href || (node.getAttribute('href') ?? '');
+      if (/^https?:/i.test(href)) {
+        const parsed = URL.parse(href);
+        if (!parsed || parsed.origin !== win.location?.origin) return null;
+      }
+    }
+    if (
+      provider === GEMINI_ID &&
+      node.matches('immersive-entry-chip') &&
+      node.querySelector('button,[role="button"],a[href]')
+    ) {
+      return null;
+    }
+    const label = text(node);
+    const metadata = [
+      label,
+      node.getAttribute('aria-label'),
+      getElementTitle(node),
+      node.getAttribute('download'),
+    ]
+      .filter((v): v is string => Boolean(v))
+      .join(' ');
+    const rawHref = node.getAttribute('href') ?? '';
+    const sandboxFile =
+      node.matches('a[href^="sandbox:"]') && /\.(?:html?|svg)(?:[?#]|$)/i.test(rawHref);
+    const downloadLink = node.matches('a[download]') && /\.(?:html?|svg)\b/i.test(metadata);
+    const geminiCanvas =
+      provider === GEMINI_ID &&
+      (node.matches(
+        'immersive-entry-chip,[data-test-id*="immersive"],[data-test-id*="canvas"],[data-test-id*="artifact"]',
+      ) ||
+        Boolean(node.closest('immersive-entry-chip'))) &&
+      metadata.length < 450 &&
+      /\b(?:code|interactive|artifact|canvas|preview|open)\b|\.(?:html?|svg|jsx|tsx)\b/i.test(
+        metadata,
+      );
+    const providerCard =
+      ((provider === CLAUDE_ID ||
+        provider === GEMINI_ID ||
+        node.matches(
+          '[data-testid*="file"],[data-testid*="artifact"],[data-test-id*="file"],[data-test-id*="artifact"]',
+        )) &&
+        metadata.length < 450 &&
+        /\b(?:code|interactive|artifact|canvas)\s*[·•]?\s*(?:html|svg|react|jsx|tsx)\b|\.(?:html?|svg)\b/i.test(
+          metadata,
+        )) ||
+      geminiCanvas;
+    if (!sandboxFile && !downloadLink && !providerCard) return null;
+    const lines = label
+      .split('\n')
+      .map(l => l.trim())
+      .filter(Boolean);
+    const rawTitle = firstNonEmpty(
+      lines.find(
+        line =>
+          /[\p{L}\d]/u.test(line) &&
+          !/^(?:code|interactive|artifact|canvas)\s*[·•]?\s*(?:html|svg|react|jsx|tsx|preview|interactive)?$/i.test(
+            line,
+          ),
+      ),
+      node.getAttribute('aria-label'),
+      node.getAttribute('download'),
+      getElementTitle(node),
+    ).trim();
+    const title = rawTitle
+      .replace(
+        /\s+(?:code|interactive|artifact|canvas)\s*[·•]\s*(?:html|svg|react|jsx|tsx|preview|interactive)$/i,
+        '',
+      )
+      .trim()
+      .slice(0, 180);
+    if (!title) return null;
+    const subtitle = /\breact|jsx|tsx\b/i.test(metadata)
+      ? 'Interactive preview'
+      : /\.svg\b|\bsvg\b/i.test(metadata)
+        ? 'SVG preview'
+        : /\bcode\s*[·•]?\s*html\b/i.test(metadata)
+          ? 'HTML preview'
+          : /\bcanvas\b/i.test(metadata)
+            ? 'Interactive preview'
+            : sandboxFile || downloadLink
+              ? 'Interactive HTML'
+              : 'HTML';
+    return { title, subtitle };
+  }
+
+  function fileCard(node: Element): string | undefined {
+    return fileCardInfo(node)?.title;
+  }
+
+  function containsWidget(root: Element, turn: Element, omit: Set<Element>): boolean {
+    const candidates = (scope: Element, selector: string): Element[] =>
+      [...scope.querySelectorAll(selector)].filter(node => {
+        if (!omit.size) return true;
+        for (let owner: Element | null = node; owner; owner = owner.parentElement) {
+          if (omit.has(owner)) return false;
+          if (owner === turn) break;
+        }
+        return true;
+      });
+    const extra =
+      'iframe,canvas,[data-testid*="artifact" i],[data-test-id*="artifact" i],immersive-entry-chip';
+    if (
+      omit.size
+        ? candidates(root, widgetSelector).length || candidates(turn, extra).length
+        : Boolean(root.querySelector(widgetSelector) ?? turn.querySelector(extra))
+    ) {
+      return true;
+    }
+    if (candidates(turn, fileSelector).some(el => Boolean(fileCard(el)))) return true;
+    const diagrams = candidates(root, 'svg').some(
+      svg =>
+        typeof svg.getBoundingClientRect === 'function' && svg.getBoundingClientRect().width >= 80,
+    );
+    return (
+      diagrams ||
+      candidates(root, 'button, [role="button"]').some(button => {
+        const label = firstNonEmpty(
+          button.getAttribute('aria-label'),
+          getElementTitle(button),
+          text(button),
+        ).trim();
+        return (
+          Boolean(label) &&
+          !/^(?:(?:copy|download code|read aloud|good response|bad response|retry|regenerate|rewrite|(?:show )?more actions|(?:show )?more options|share|edit|thumbs? (?:up|down)|give (?:positive|negative) feedback|switch model)\b|(?:listen|redo(?: response)?|modify response|double-check response|export to docs|draft in gmail|show drafts|view other drafts|more menu)$)/i.test(
+            label,
+          )
+        );
+      })
+    );
+  }
+
+  function readableWithoutOmit(root: Element, omit: ReadonlySet<Element>): string {
+    if (isHTMLIFrameElement(root)) return root.title.trim();
+    const parts: string[] = [];
+    const skipMedia = new Set([
+      'canvas',
+      'svg',
+      'img',
+      'input',
+      'select',
+      'textarea',
+      'annotation',
+    ]);
+    type Frame =
+      | { readonly kind: 'node'; readonly node: Node }
+      | { readonly kind: 'sep'; readonly value: string };
+    const stack: Frame[] = [];
+    for (let i = root.childNodes.length - 1; i >= 0; i--) {
+      const child = root.childNodes[i];
+      if (child) stack.push({ kind: 'node', node: child });
+    }
+    while (stack.length > 0) {
+      const frame = stack.pop();
+      if (!frame) break;
+      if (frame.kind === 'sep') {
+        parts.push(frame.value);
+        continue;
+      }
+      const { node } = frame;
+      if (node.nodeType === 3) {
+        if (node.textContent) parts.push(node.textContent);
+        continue;
+      }
+      if (
+        !isElement(node) ||
+        omit.has(node) ||
+        node.matches(
+          'script, style, template, noscript, [hidden], [aria-hidden="true"], [data-testid*="copy" i], .katex-html',
+        )
+      ) {
+        continue;
+      }
+      if (node.localName === 'iframe') {
+        const title = isHTMLIFrameElement(node)
+          ? node.title.trim()
+          : (node.getAttribute('title') ?? '').trim();
+        if (title) parts.push(`${title}\n`);
+        continue;
+      }
+      if (skipMedia.has(node.localName)) continue;
+      if (node.matches('button,[role="button"]')) {
+        const btnLabel = firstNonEmpty(node.getAttribute('aria-label'), node.textContent).trim();
+        if (replyActionPattern.test(btnLabel) || /^copy$/i.test(btnLabel)) continue;
+      }
+      if (/^(p|li|tr|pre|h[1-6]|br|div)$/.test(node.localName)) {
+        stack.push({ kind: 'sep', value: '\n' });
+      } else if (/^(td|th)$/.test(node.localName)) {
+        stack.push({ kind: 'sep', value: ' ' });
+      }
+      for (let i = node.childNodes.length - 1; i >= 0; i--) {
+        const child = node.childNodes[i];
+        if (child) stack.push({ kind: 'node', node: child });
+      }
+    }
+    return parts
+      .join('')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  type StaleTranscript = readonly (readonly [string, string])[];
+  interface StaleTranscriptEntry {
+    readonly originRouteKey: string | null;
+    readonly transcript: StaleTranscript;
+  }
+  interface NativeIdMap {
+    readonly messageId: string | null;
+    readonly turnId: string | null;
+    readonly dataId: string | null;
+  }
+  interface RouteOwnerInfo {
+    readonly routeKey: string;
+    readonly text: string;
+    readonly nativeIds: NativeIdMap;
+    readonly disjointAssistant: boolean;
+  }
+  interface QuarantinedNodeInfo {
+    readonly originRouteKey: string | null;
+    readonly nativeIds: NativeIdMap;
+    readonly text: string;
+    readonly contentOnly: boolean;
+  }
+  const MAX_STALE_TRANSCRIPTS = 8;
+  const MAX_STALE_NATIVE_IDS = 512;
+  const elementRouteOwners = new WeakMap<Element, RouteOwnerInfo>();
+  const quarantinedStaleNodes = new WeakMap<Element, QuarantinedNodeInfo>();
+  let observedRouteKey = nativeConversationKey(win.location?.pathname ?? '', provider);
+  const visitedPersistentRoutes = new Set<string>();
+  const routeOwnedState = new Map<
+    string,
+    {
+      readonly nativeIds: Set<string>;
+      readonly establishedAssistantIds: Set<string>;
+      readonly firstUserText: string | null;
+      readonly hasEstablishedExchange: boolean;
+    }
+  >();
+  let ownedRouteNativeIds = new Set<string>();
+  let establishedAssistantNativeIds = new Set<string>();
+  let firstAcceptedUserTextOnRoute: string | null = null;
+  let hasEstablishedExchangeOnRoute = false;
+  let promotedFromNewTo: string | null = null;
+  let lastObservedTranscript: StaleTranscript | null = null;
+  let allowedFirstPromptOnRoute: { readonly routeKey: string; readonly text: string } | null = null;
+  const staleRouteTranscripts: StaleTranscriptEntry[] = [];
+  const staleNativeIds = new Map<string, string | null>();
+
+  function isPersistentRouteKey(key: string): boolean {
+    return key !== 'new' && key !== 'temporary' && !key.startsWith('other:');
+  }
+
+  function readNativeIds(node: Element): NativeIdMap {
+    const read = (attr: string): string | null => (node.getAttribute(attr) ?? '').trim() || null;
+    return {
+      messageId: read('data-message-id'),
+      turnId: read('data-turn-id'),
+      dataId: read('data-id'),
+    };
+  }
+
+  function nativeIdKeys(ids: NativeIdMap): string[] {
+    const keys: string[] = [];
+    if (ids.messageId) keys.push(`data-message-id:${ids.messageId}`);
+    if (ids.turnId) keys.push(`data-turn-id:${ids.turnId}`);
+    if (ids.dataId) keys.push(`data-id:${ids.dataId}`);
+    return keys;
+  }
+
+  function hasAnyKey(keys: readonly string[], set: ReadonlySet<string>): boolean {
+    return keys.some(k => set.has(k));
+  }
+
+  function recordStaleNativeIds(ids: ReadonlySet<string>, originRouteKey: string | null): void {
+    for (const idKey of ids) {
+      staleNativeIds.delete(idKey);
+      staleNativeIds.set(idKey, originRouteKey);
+    }
+    while (staleNativeIds.size > MAX_STALE_NATIVE_IDS) {
+      const oldest = staleNativeIds.keys().next().value;
+      if (oldest === undefined) break;
+      staleNativeIds.delete(oldest);
+    }
+  }
+
+  function groupedAssistantTurnFor(node: Element): Element | null {
+    if (provider !== CHATGPT_ID) return null;
+    const turn = node.closest('[data-turn-id]');
+    if (!turn) return null;
+    if (
+      turn.querySelector(
+        '[data-user-message-bubble],[data-message-author-role="user"],[data-message-role="user"]',
+      )
+    ) {
+      return null;
+    }
+    return turn;
+  }
+
+  function nodeAndTurnNativeIdKeys(node: Element): string[] {
+    const keys = nativeIdKeys(readNativeIds(node));
+    const turn = groupedAssistantTurnFor(node);
+    if (turn && turn !== node) {
+      for (const key of nativeIdKeys(readNativeIds(turn))) {
+        if (!keys.includes(key)) keys.push(key);
+      }
+    }
+    return keys;
+  }
+
+  function staleNativeIdOrigin(
+    node: Element,
+    routeKey: string,
+  ): { readonly stale: boolean; readonly originRouteKey: string | null } {
+    for (const idKey of nodeAndTurnNativeIdKeys(node)) {
+      if (!staleNativeIds.has(idKey)) continue;
+      const origin = staleNativeIds.get(idKey) ?? null;
+      if (origin === null || origin !== routeKey) {
+        return { stale: true, originRouteKey: origin };
+      }
+    }
+    return { stale: false, originRouteKey: null };
+  }
+
+  function isReplacedNativeId(prev: NativeIdMap, cur: NativeIdMap): boolean {
+    if (prev.messageId && cur.messageId) return prev.messageId !== cur.messageId;
+    if (prev.turnId && cur.turnId) return prev.turnId !== cur.turnId;
+    if (prev.dataId && cur.dataId) return prev.dataId !== cur.dataId;
+    return false;
+  }
+
+  function isAssistantOverlappingStale(content: string, routeKey: string): boolean {
+    return staleRouteTranscripts.some(
+      e =>
+        (e.originRouteKey === null || e.originRouteKey !== routeKey) &&
+        e.transcript.some(
+          ([sRole, sContent]) =>
+            sRole === 'assistant' &&
+            sContent.length > 0 &&
+            (content === sContent || content.startsWith(sContent) || sContent.startsWith(content)),
+        ),
+    );
+  }
+
+  function quarantineNodes(
+    nodes: readonly Element[],
+    originRouteKey: string | null,
+    contentOnly: boolean,
+  ): void {
+    for (const node of nodes) {
+      const existing = quarantinedStaleNodes.get(node);
+      if (!existing || (existing.contentOnly && !contentOnly)) {
+        quarantinedStaleNodes.set(node, {
+          originRouteKey,
+          nativeIds: readNativeIds(node),
+          text: text(node),
+          contentOnly,
+        });
+      }
+    }
+  }
+
+  function matchesAnyStaleTurnText(curText: string, routeKey: string): boolean {
+    if (!curText) return false;
+    for (const entry of staleRouteTranscripts) {
+      if (entry.originRouteKey !== null && entry.originRouteKey === routeKey) continue;
+      for (const [sRole, sContent] of entry.transcript) {
+        if (!sContent) continue;
+        if (curText === sContent) return true;
+        if (sRole === 'assistant') {
+          const overlapLen = Math.min(curText.length, sContent.length);
+          if (
+            (curText.startsWith(sContent) || sContent.startsWith(curText)) &&
+            (curText.startsWith(sContent) || overlapLen >= 16)
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  function isQuarantinedNodeStillStale(node: Element, routeKey: string): boolean {
+    const q = quarantinedStaleNodes.get(node);
+    if (!q) return false;
+    // Returning to the node's own persistent conversation route releases its quarantine.
+    if (q.originRouteKey !== null && q.originRouteKey === routeKey) {
+      quarantinedStaleNodes.delete(node);
+      return false;
+    }
+    const curIds = readNativeIds(node);
+    const curText = text(node);
+    // Require affirmative evidence (comparable provider message ID replaced + new text) before
+    // releasing an ownership-quarantined container; ID-less or generic-id nodes stay quarantined.
+    if (isReplacedNativeId(q.nativeIds, curIds) && curText !== q.text) {
+      quarantinedStaleNodes.delete(node);
+      return false;
+    }
+    // Re-evaluate content-only quarantines as a fresh node streams: once a streaming prefix grows
+    // past and diverges from every outgoing stale turn, release it; wholesale rewrites of a
+    // quarantined node (e.g. loading -> finished preview) stay quarantined without a new native ID.
+    if (
+      q.contentOnly &&
+      curText !== q.text &&
+      curText.startsWith(q.text) &&
+      !matchesAnyStaleTurnText(curText, routeKey)
+    ) {
+      quarantinedStaleNodes.delete(node);
+      return false;
+    }
+    return true;
+  }
+
+  function pushStaleTranscript(originRouteKey: string | null, transcript: StaleTranscript): void {
+    if (!transcript.length) return;
+    staleRouteTranscripts.push({ originRouteKey, transcript });
+    if (staleRouteTranscripts.length > MAX_STALE_TRANSCRIPTS) {
+      staleRouteTranscripts.splice(0, staleRouteTranscripts.length - MAX_STALE_TRANSCRIPTS);
+    }
+  }
+
+  interface StaleTurnMatch {
+    readonly matched: boolean;
+    readonly originRouteKey: string | null;
+    readonly staleIndices: readonly number[];
+    readonly hasStaleAssistant: boolean;
+    readonly establishedNativeAssistantIndices: ReadonlySet<number>;
+  }
+
+  const EMPTY_NUMBER_SET: ReadonlySet<number> = new Set<number>();
+
+  function matchingStaleTurns(
+    incoming: readonly { role: string; content: string }[],
+    routeKey: string,
+    firstUserOwnedByRoute: boolean,
+    firstUserMatchesSend: boolean,
+    ownedIndices: ReadonlySet<number>,
+    establishedOwnedAssistantIndices: ReadonlySet<number>,
+    providerNativeIdIndices: ReadonlySet<number>,
+  ): StaleTurnMatch {
+    if (!incoming.length || !staleRouteTranscripts.length) {
+      return {
+        matched: false,
+        originRouteKey: null,
+        staleIndices: [],
+        hasStaleAssistant: false,
+        establishedNativeAssistantIndices: EMPTY_NUMBER_SET,
+      };
+    }
+    const allOwnedByRoute = incoming.every((msg, idx) =>
+      msg.role === 'user' ? ownedIndices.has(idx) : establishedOwnedAssistantIndices.has(idx),
+    );
+    if (allOwnedByRoute) {
+      return {
+        matched: false,
+        originRouteKey: null,
+        staleIndices: [],
+        hasStaleAssistant: false,
+        establishedNativeAssistantIndices: EMPTY_NUMBER_SET,
+      };
+    }
+    const firstTurnOwnedByRoute = firstUserOwnedByRoute || establishedOwnedAssistantIndices.has(0);
+    const allIndices = incoming.map((_, i) => i);
+    const anyAssistant = incoming.some(m => m.role === 'assistant');
+    const establishedNativeAssistantIndices = new Set<number>();
+    for (const entry of staleRouteTranscripts) {
+      // Returning to the same persistent conversation route restores that conversation.
+      if (entry.originRouteKey !== null && entry.originRouteKey === routeKey) continue;
+      const stale = entry.transcript;
+      // 1. Exact ordered subsequence of an outgoing transcript (full or partial remount).
+      if (!firstTurnOwnedByRoute && incoming.length <= stale.length) {
+        let cursor = 0;
+        for (const [role, content] of stale) {
+          const next = incoming[cursor];
+          if (next?.role === role && next.content === content) {
+            cursor++;
+            if (cursor === incoming.length) {
+              return {
+                matched: true,
+                originRouteKey: entry.originRouteKey,
+                staleIndices: allIndices,
+                hasStaleAssistant: anyAssistant,
+                establishedNativeAssistantIndices: EMPTY_NUMBER_SET,
+              };
+            }
+          }
+        }
+      }
+      // 2. Virtualized or full suffix ending in an unanswered outgoing prompt plus its first
+      // streamed assistant reply (e.g. [..., promptA] remounted as [promptA, firstReplyA]).
+      if (
+        !firstTurnOwnedByRoute &&
+        !establishedOwnedAssistantIndices.has(incoming.length - 1) &&
+        incoming.length >= 2 &&
+        incoming.length - 1 <= stale.length &&
+        stale.at(-1)?.[0] === 'user' &&
+        incoming.at(-1)?.role === 'assistant'
+      ) {
+        const prefixLen = incoming.length - 1;
+        const startOffset = stale.length - prefixLen;
+        let suffixMatches = true;
+        for (let i = 0; i < prefixLen; i++) {
+          const msg = incoming[i];
+          const prev = stale[startOffset + i];
+          if (!msg || prev?.[0] !== msg.role || prev[1] !== msg.content) {
+            suffixMatches = false;
+            break;
+          }
+        }
+        if (suffixMatches) {
+          return {
+            matched: true,
+            originRouteKey: entry.originRouteKey,
+            staleIndices: allIndices,
+            hasStaleAssistant: true,
+            establishedNativeAssistantIndices: EMPTY_NUMBER_SET,
+          };
+        }
+      }
+      // 3. Aligned slice ending in a streaming/edited assistant tail (including a lone
+      // assistant tail remount aligned against any assistant turn of the outgoing transcript).
+      if (
+        !firstTurnOwnedByRoute &&
+        !establishedOwnedAssistantIndices.has(incoming.length - 1) &&
+        incoming.length <= stale.length
+      ) {
+        const tailIndex = incoming.length - 1;
+        const tail = incoming[tailIndex];
+        if (tail?.role === 'assistant') {
+          for (let start = 0; start <= stale.length - incoming.length; start++) {
+            const staleTail = stale[start + tailIndex];
+            if (staleTail?.[0] !== 'assistant' || staleTail[1].length === 0) continue;
+            const exact = tail.content === staleTail[1];
+            const extendsStale = tail.content.startsWith(staleTail[1]);
+            const prefixOfStale =
+              staleTail[1].startsWith(tail.content) &&
+              ((tailIndex > 0 && !firstUserMatchesSend) || tail.content.length >= 16);
+            if (!exact && !extendsStale && !prefixOfStale) continue;
+            let prefixMatches = true;
+            for (let i = 0; i < tailIndex; i++) {
+              const msg = incoming[i];
+              const prev = stale[start + i];
+              if (!msg || prev?.[0] !== msg.role || prev[1] !== msg.content) {
+                prefixMatches = false;
+                break;
+              }
+            }
+            if (prefixMatches) {
+              return {
+                matched: true,
+                originRouteKey: entry.originRouteKey,
+                staleIndices: allIndices,
+                hasStaleAssistant: true,
+                establishedNativeAssistantIndices: EMPTY_NUMBER_SET,
+              };
+            }
+          }
+        }
+      }
+      // 4. Mixed viewport containing freshly remounted outgoing turn(s) alongside genuinely
+      // new incoming turn(s) (e.g. [remountedReplyA, promptB], [promptB, remountedReplyA]).
+      if (incoming.length >= 2) {
+        let lastUserIndex = -1;
+        for (let i = incoming.length - 1; i >= 0; i--) {
+          if (incoming[i]?.role === 'user') {
+            lastUserIndex = i;
+            break;
+          }
+        }
+        const lastUserMsg = lastUserIndex >= 0 ? incoming[lastUserIndex] : undefined;
+        const lastUserMatchesStalePrompt = Boolean(
+          lastUserMsg &&
+          staleRouteTranscripts.some(
+            e =>
+              (e.originRouteKey === null || e.originRouteKey !== routeKey) &&
+              e.transcript.some(([r, c]) => r === 'user' && c === lastUserMsg.content),
+          ),
+        );
+        const lastUserIsFollowUp =
+          hasEstablishedExchangeOnRoute &&
+          lastUserIndex >= 0 &&
+          (lastUserIndex >= 2 ||
+            (lastUserIndex === 0 &&
+              firstAcceptedUserTextOnRoute !== null &&
+              lastUserMsg?.content !== firstAcceptedUserTextOnRoute &&
+              !lastUserMatchesStalePrompt));
+        const lastUserMatchesPendingSend = Boolean(
+          lastUserMsg && lastUserIndex === 0 && firstUserMatchesSend && !lastUserMatchesStalePrompt,
+        );
+        const staleIndices: number[] = [];
+        let hasStaleAssistant = false;
+        for (const [i, msg] of incoming.entries()) {
+          if (msg.role === 'assistant') {
+            if (establishedOwnedAssistantIndices.has(i)) continue;
+            if (i < lastUserIndex && ownedIndices.has(i)) continue;
+            // A fresh provider-ID'd reply immediately following a prompt already acknowledged
+            // (or explicitly sent) on this route with distinct non-stale text belongs to this chat
+            // even when its text happens to repeat an earlier native chat's answer.
+            if (
+              lastUserIndex >= 0 &&
+              i === lastUserIndex + 1 &&
+              (ownedIndices.has(lastUserIndex) || lastUserMatchesPendingSend) &&
+              !lastUserMatchesStalePrompt &&
+              providerNativeIdIndices.has(i)
+            ) {
+              establishedNativeAssistantIndices.add(i);
+              continue;
+            }
+            const isFollowUpReply = lastUserIsFollowUp && i === lastUserIndex + 1;
+            const matchesStaleAssistant = stale.some(([sRole, sContent]) => {
+              if (sRole !== 'assistant' || sContent.length === 0) return false;
+              const exact = msg.content === sContent;
+              const extendsStale = msg.content.startsWith(sContent);
+              const prefixOfStale = sContent.startsWith(msg.content);
+              if (isFollowUpReply) {
+                if (exact) return true;
+                if (sContent.length < 16) return false;
+                return extendsStale || (prefixOfStale && msg.content.length >= 16);
+              }
+              if (exact || extendsStale) return true;
+              if (!prefixOfStale) return false;
+              return i === 0 || i < lastUserIndex || msg.content.length >= 16;
+            });
+            if (matchesStaleAssistant) {
+              staleIndices.push(i);
+              hasStaleAssistant = true;
+            }
+          } else if (
+            (!firstUserOwnedByRoute && i === 0) ||
+            (i > 0 && i < lastUserIndex && !ownedIndices.has(i))
+          ) {
+            const matchesStaleUser = stale.some(
+              ([sRole, sContent]) => sRole === 'user' && msg.content === sContent,
+            );
+            if (matchesStaleUser) staleIndices.push(i);
+          }
+        }
+        if (staleIndices.length > 0) {
+          return {
+            matched: true,
+            originRouteKey: entry.originRouteKey,
+            staleIndices,
+            hasStaleAssistant,
+            establishedNativeAssistantIndices: EMPTY_NUMBER_SET,
+          };
+        }
+      }
+    }
+    return {
+      matched: false,
+      originRouteKey: null,
+      staleIndices: [],
+      hasStaleAssistant: false,
+      establishedNativeAssistantIndices,
+    };
+  }
+
+  function updateRouteKey(): string {
+    const nextRoute = nativeConversationKey(win.location?.pathname ?? '', provider);
+    if (nextRoute !== observedRouteKey) {
+      if (isPersistentRouteKey(observedRouteKey)) {
+        visitedPersistentRoutes.add(observedRouteKey);
+      }
+      if (
+        observedRouteKey === 'new' &&
+        nextRoute !== 'new' &&
+        !visitedPersistentRoutes.has(nextRoute)
+      ) {
+        promotedFromNewTo = nextRoute;
+        if (allowedFirstPromptOnRoute?.routeKey === 'new') {
+          allowedFirstPromptOnRoute = {
+            routeKey: nextRoute,
+            text: allowedFirstPromptOnRoute.text,
+          };
+        }
+      } else {
+        if (ownedRouteNativeIds.size > 0) {
+          recordStaleNativeIds(
+            ownedRouteNativeIds,
+            isPersistentRouteKey(observedRouteKey) ? observedRouteKey : null,
+          );
+        }
+        if (isPersistentRouteKey(observedRouteKey) && ownedRouteNativeIds.size > 0) {
+          routeOwnedState.delete(observedRouteKey);
+          routeOwnedState.set(observedRouteKey, {
+            nativeIds: new Set(ownedRouteNativeIds),
+            establishedAssistantIds: new Set(establishedAssistantNativeIds),
+            firstUserText: firstAcceptedUserTextOnRoute,
+            hasEstablishedExchange: hasEstablishedExchangeOnRoute,
+          });
+          if (routeOwnedState.size > 16) {
+            const oldest = routeOwnedState.keys().next().value;
+            if (oldest !== undefined) routeOwnedState.delete(oldest);
+          }
+        }
+        promotedFromNewTo = null;
+        allowedFirstPromptOnRoute = null;
+        const restored = isPersistentRouteKey(nextRoute)
+          ? routeOwnedState.get(nextRoute)
+          : undefined;
+        ownedRouteNativeIds = restored ? new Set(restored.nativeIds) : new Set<string>();
+        establishedAssistantNativeIds = restored
+          ? new Set(restored.establishedAssistantIds)
+          : new Set<string>();
+        firstAcceptedUserTextOnRoute = restored ? restored.firstUserText : null;
+        hasEstablishedExchangeOnRoute = restored ? restored.hasEstablishedExchange : false;
+        if (lastObservedTranscript !== null) {
+          pushStaleTranscript(
+            isPersistentRouteKey(observedRouteKey) ? observedRouteKey : null,
+            lastObservedTranscript,
+          );
+        }
+        lastObservedTranscript = null;
+      }
+      observedRouteKey = nextRoute;
+    }
+    if (isPersistentRouteKey(observedRouteKey)) {
+      visitedPersistentRoutes.add(observedRouteKey);
+    }
+    return observedRouteKey;
+  }
+
+  function messageNodes(): Element[] {
+    return all(messageSelector).filter(
+      node =>
+        !node.parentElement?.closest(messageSelector) && !node.closest('[data-just-chat-file]'),
+    );
+  }
+
+  function isNodeStale(node: Element, routeKey: string): boolean {
+    const owner = elementRouteOwners.get(node);
+    if (!owner) return false;
+    if (owner.routeKey === routeKey) return false;
+    const curIds = readNativeIds(node);
+    const curText = text(node);
+    if (owner.routeKey === 'new' && promotedFromNewTo === routeKey) {
+      elementRouteOwners.set(node, {
+        routeKey,
+        text: curText,
+        nativeIds: curIds,
+        disjointAssistant: owner.disjointAssistant,
+      });
+      return false;
+    }
+    // Require affirmative evidence of container reuse (a shared provider message ID attribute
+    // kind replaced with a different value and changed text). A node owned by an outgoing route
+    // without a shared provider ID (including generic HTML id gaining data-message-id) stays stale.
+    if (isReplacedNativeId(owner.nativeIds, curIds) && curText !== owner.text) {
+      elementRouteOwners.delete(node);
+      return false;
+    }
+    return true;
+  }
+
+  function syncRouteNodes(): void {
+    const routeKey = updateRouteKey();
+    for (const node of messageNodes()) {
+      if (isQuarantinedNodeStillStale(node, routeKey)) continue;
+      const owner = elementRouteOwners.get(node);
+      const curText = text(node);
+      const curIds = readNativeIds(node);
+      if (!owner) {
+        if (!staleRouteTranscripts.length) {
+          elementRouteOwners.set(node, {
+            routeKey,
+            text: curText,
+            nativeIds: curIds,
+            disjointAssistant: false,
+          });
+        }
+      } else if (owner.routeKey === routeKey) {
+        elementRouteOwners.set(node, {
+          routeKey,
+          text: curText,
+          nativeIds: curIds,
+          disjointAssistant: owner.disjointAssistant,
+        });
+      } else if (owner.routeKey === 'new' && promotedFromNewTo === routeKey) {
+        elementRouteOwners.set(node, {
+          routeKey,
+          text: curText,
+          nativeIds: curIds,
+          disjointAssistant: owner.disjointAssistant,
+        });
+      }
+    }
+  }
+
+  function snapshot(withKeys = false): CapturedSnapshot {
+    const routeKey = updateRouteKey();
+    const nodes = messageNodes();
+    // Only quarantine nodes actually identified as belonging to an outgoing route so a mixed
+    // viewport does not permanently poison genuinely new incoming turns.
+    const staleNodes = nodes.filter(
+      node =>
+        isQuarantinedNodeStillStale(node, routeKey) ||
+        isNodeStale(node, routeKey) ||
+        staleNativeIdOrigin(node, routeKey).stale,
+    );
+    if (staleNodes.length > 0) {
+      for (const staleNode of staleNodes) {
+        // Only establish or upgrade ownership-based quarantine when elementRouteOwners or a
+        // recorded outgoing native ID proves the node belongs to another route; preserve
+        // content-only quarantine across repeated reads.
+        if (isNodeStale(staleNode, routeKey)) {
+          const owner = elementRouteOwners.get(staleNode);
+          const origin = owner && isPersistentRouteKey(owner.routeKey) ? owner.routeKey : null;
+          quarantineNodes([staleNode], origin, false);
+        } else {
+          const nativeStale = staleNativeIdOrigin(staleNode, routeKey);
+          if (nativeStale.stale) {
+            quarantineNodes([staleNode], nativeStale.originRouteKey, false);
+          }
+        }
+      }
+      return { routeKey, messages: [], stale: true };
+    }
+    const nextNodes = new Map<string, Element>();
+    const groups = new Set<string>();
+    const result: SnapshotMessage[] = [];
+    const resultNodes: Element[] = [];
+    for (const node of nodes) {
+      const author = firstNonEmpty(
+        node.getAttribute('data-message-author-role'),
+        node.getAttribute('data-message-role'),
+        node.getAttribute('data-message-author'),
+        node.getAttribute('data-turn'),
+      );
+      if (author && author !== 'user' && author !== 'assistant') continue;
+      const role: 'user' | 'assistant' =
+        author === 'user' ||
+        node.matches(
+          '[data-testid="user-message"], [data-testid="user-message-content"], [data-user-message-bubble], .bg-user-message, .font-user-message, user-query, [data-test-id="user-query"]',
+        )
+          ? 'user'
+          : 'assistant';
+      if (role === 'user') {
+        let content = '';
+        if (provider === GEMINI_ID) {
+          const queryLines = [...node.querySelectorAll('.query-text-line')]
+            .filter(visible)
+            .map(text)
+            .filter(Boolean);
+          if (queryLines.length) {
+            content = queryLines.join('\n');
+          } else {
+            const container =
+              node.querySelector('.query-text, [data-test-id="user-query-content"]') ?? node;
+            const clone = container.cloneNode(true);
+            if (isElement(clone)) {
+              for (const sr of clone.querySelectorAll('.cdk-visually-hidden')) sr.remove();
+              content = text(clone);
+            }
+          }
+        } else {
+          const contentNode =
+            node.querySelector(
+              '[data-testid="message-content"], .whitespace-pre-wrap, .rich-text-editor[contenteditable="false"], .query-text, [data-test-id="user-query-content"]',
+            ) ?? node;
+          content = text(contentNode);
+        }
+        if (!content) continue;
+        result.push(withKeys ? { role, content, turnKey: turnKey(node, role) } : { role, content });
+        resultNodes.push(node);
+        continue;
+      }
+      const turn = node.closest(
+        'article[data-testid^="conversation-turn"], [data-turn="assistant"], [data-turn-id], [data-talvt-turn-state]',
+      );
+      // Some layouts group the prompt and response in one turn. Keep the
+      // answer itself unless its provider mounted a separate widget beside it.
+      const extraWidget =
+        turn?.querySelector(
+          'iframe,canvas,[data-testid*="artifact" i],[data-test-id*="artifact" i],immersive-entry-chip',
+        ) ?? null;
+      const assistantTurn =
+        turn !== null &&
+        !turn.querySelector(
+          '[data-user-message-bubble],[data-message-author-role="user"],[data-message-role="user"],user-query,[data-test-id="user-query"]',
+        );
+      const grouped =
+        provider === CHATGPT_ID &&
+        assistantTurn &&
+        turn.matches(
+          '[data-turn="assistant"],[data-turn-id],article[data-testid^="conversation-turn"]',
+        );
+      const key = grouped ? turnKey(turn, role) : turnKey(node, role);
+      if (grouped && groups.has(key)) continue;
+      if (grouped) groups.add(key);
+      const liveRoot =
+        grouped || (assistantTurn && extraWidget !== null && !node.contains(extraWidget))
+          ? turn
+          : node;
+      const parts = [...liveRoot.querySelectorAll(proseSelector)];
+      // Some replies place a named visual between two Markdown blocks.
+      // Keep its provider-supplied title in the transcript and exported text.
+      const omit = activityRoots(liveRoot);
+      const hasLiveResult = containsWidget(node, liveRoot, omit);
+      const makeAncestorChecker = (
+        set: ReadonlySet<Element>,
+        stopAt: Element,
+        includeSelf: boolean,
+      ): ((el: Element) => boolean) => {
+        const memo = new Map<Element, boolean>();
+        const checkSelfOrAncestor = (el: Element): boolean => {
+          const path: Element[] = [];
+          let matched = false;
+          for (let cur: Element | null = el; cur; cur = cur.parentElement) {
+            const cached = memo.get(cur);
+            if (cached !== undefined) {
+              matched = cached;
+              break;
+            }
+            if (set.has(cur)) {
+              matched = true;
+              path.push(cur);
+              break;
+            }
+            path.push(cur);
+            if (cur === stopAt) break;
+          }
+          for (const entry of path) memo.set(entry, matched);
+          return matched;
+        };
+        if (includeSelf) return checkSelfOrAncestor;
+        return (el: Element): boolean => {
+          if (el === stopAt || !el.parentElement) return false;
+          return checkSelfOrAncestor(el.parentElement);
+        };
+      };
+      const rawCandidates = parts.length
+        ? [...liveRoot.querySelectorAll(`${proseSelector},iframe[title]`)].filter(visible)
+        : [liveRoot];
+      const inOmit = omit.size ? makeAncestorChecker(omit, liveRoot, true) : null;
+      const candidates = inOmit ? rawCandidates.filter(el => !inOmit(el)) : rawCandidates;
+      const candidateSet = new Set(candidates);
+      const hasCandidateAncestor = makeAncestorChecker(candidateSet, liveRoot, false);
+      const roots = candidates.filter(part => !hasCandidateAncestor(part));
+      const rootsWithOmit = new Set<Element>();
+      if (omit.size) {
+        const rootSet = new Set(roots);
+        const rootAncestorMemo = new Map<Element, Element | null>();
+        for (const hidden of omit) {
+          const path: Element[] = [];
+          let foundRoot: Element | null = null;
+          for (let cur: Element | null = hidden; cur; cur = cur.parentElement) {
+            const cached = rootAncestorMemo.get(cur);
+            if (cached !== undefined) {
+              foundRoot = cached;
+              break;
+            }
+            if (rootSet.has(cur)) {
+              foundRoot = cur;
+              path.push(cur);
+              break;
+            }
+            path.push(cur);
+            if (cur === liveRoot) break;
+          }
+          for (const entry of path) rootAncestorMemo.set(entry, foundRoot);
+          if (foundRoot) rootsWithOmit.add(foundRoot);
+        }
+      }
+      const readable = (root: Element): string =>
+        isHTMLIFrameElement(root) ? root.title.trim() : text(root);
+      const formatBudget = { remaining: 11000 };
+      const formats = roots.map(root =>
+        readAnswer(
+          isHTMLIFrameElement(root) ? { childNodes: [root] } : root,
+          answerTags,
+          omit,
+          formatBudget,
+        ),
+      );
+      const readableRoot = (root: Element): string =>
+        rootsWithOmit.has(root) ? readableWithoutOmit(root, omit) : readable(root);
+      const content =
+        roots.map(readableRoot).filter(Boolean).join('\n\n') ||
+        (hasLiveResult ? 'Interactive result' : '');
+      if (!content) continue;
+      const message: SnapshotAssistantMessage = { role: 'assistant', content };
+      if (formats.some(Boolean)) {
+        message.format = formats.flatMap((part, i) => {
+          if (part) return part;
+          const rootEl = roots[i];
+          if (!rootEl) return [];
+          const plain = readableRoot(rootEl);
+          return plain ? [plain] : [];
+        });
+      }
+      if (hasLiveResult) message.hasLiveResult = true;
+      if (withKeys) {
+        message.turnKey = key;
+        message.liveKey = key;
+        if (grouped) message.completeTurn = true;
+        nextNodes.set(key, liveRoot);
+      }
+      result.push(message);
+      resultNodes.push(node);
+    }
+    if (result.length === 0) {
+      lastObservedTranscript = null;
+    } else {
+      const firstResult = result[0];
+      const firstNode = resultNodes[0];
+      const firstNativeKeys = firstNode ? nativeIdKeys(readNativeIds(firstNode)) : [];
+      // Require an actual route-bound DOM node or route-owned native message ID before treating
+      // index 0 as owned by this route (never raw text alone).
+      const firstUserOwnedByRoute =
+        firstResult?.role === 'user' &&
+        firstNode !== undefined &&
+        (elementRouteOwners.get(firstNode)?.routeKey === routeKey ||
+          hasAnyKey(firstNativeKeys, ownedRouteNativeIds));
+      const ownedIndices = new Set<number>();
+      const establishedOwnedAssistantIndices = new Set<number>();
+      const providerNativeIdIndices = new Set<number>();
+      for (const [idx, node] of resultNodes.entries()) {
+        const owner = elementRouteOwners.get(node);
+        const nodeNativeKeys = nodeAndTurnNativeIdKeys(node);
+        if (nodeNativeKeys.length > 0) providerNativeIdIndices.add(idx);
+        const isOwned =
+          owner?.routeKey === routeKey || hasAnyKey(nodeNativeKeys, ownedRouteNativeIds);
+        if (isOwned) ownedIndices.add(idx);
+        if (
+          result[idx]?.role === 'assistant' &&
+          ((owner?.routeKey === routeKey && owner.disjointAssistant) ||
+            hasAnyKey(nodeNativeKeys, establishedAssistantNativeIds))
+        ) {
+          establishedOwnedAssistantIndices.add(idx);
+        }
+      }
+      const sentDraft =
+        allowedFirstPromptOnRoute?.routeKey === routeKey
+          ? allowedFirstPromptOnRoute.text
+          : undefined;
+      const firstUserMatchesSend = Boolean(
+        sentDraft &&
+        firstResult?.role === 'user' &&
+        matchesSubmittedText(firstResult.content, sentDraft),
+      );
+      const staleMatch = matchingStaleTurns(
+        result,
+        routeKey,
+        firstUserOwnedByRoute,
+        firstUserMatchesSend,
+        ownedIndices,
+        establishedOwnedAssistantIndices,
+        providerNativeIdIndices,
+      );
+      const canLiftForSend =
+        firstUserMatchesSend &&
+        !staleMatch.hasStaleAssistant &&
+        staleMatch.staleIndices.every(i => i === 0);
+      if (staleMatch.matched && !canLiftForSend) {
+        const matchedNodes = staleMatch.staleIndices
+          .map(i => resultNodes[i])
+          .filter((el): el is Element => el !== undefined);
+        quarantineNodes(
+          matchedNodes.length ? matchedNodes : nodes,
+          staleMatch.originRouteKey,
+          true,
+        );
+        return { routeKey, messages: [], stale: true };
+      }
+      if (firstResult?.role === 'user') {
+        firstAcceptedUserTextOnRoute ??= firstResult.content;
+        allowedFirstPromptOnRoute = null;
+      }
+      const isEstablishedAcceptedAssistant = (idx: number): boolean => {
+        const msg = result[idx];
+        return (
+          msg?.role === 'assistant' &&
+          (!isAssistantOverlappingStale(msg.content, routeKey) ||
+            staleMatch.establishedNativeAssistantIndices.has(idx))
+        );
+      };
+      const hasDisjointAcceptedAssistant = result.some((_, idx) =>
+        isEstablishedAcceptedAssistant(idx),
+      );
+      if (result.some(m => m.role === 'user') && hasDisjointAcceptedAssistant) {
+        hasEstablishedExchangeOnRoute = true;
+      }
+      for (const [idx, node] of resultNodes.entries()) {
+        const idKeys = nodeAndTurnNativeIdKeys(node);
+        const isEstablishedAssistant = isEstablishedAcceptedAssistant(idx);
+        for (const idKey of idKeys) {
+          ownedRouteNativeIds.add(idKey);
+          if (isEstablishedAssistant) establishedAssistantNativeIds.add(idKey);
+        }
+      }
+      lastObservedTranscript = result.map(m => [m.role, m.content] as const);
+    }
+    const disjointNodes = new Set<Element>();
+    for (const [idx, node] of resultNodes.entries()) {
+      const msg = result[idx];
+      const existing = elementRouteOwners.get(node);
+      const idKeys = nodeAndTurnNativeIdKeys(node);
+      if (
+        (existing?.routeKey === routeKey && existing.disjointAssistant) ||
+        (msg?.role === 'assistant' &&
+          (!isAssistantOverlappingStale(msg.content, routeKey) ||
+            hasAnyKey(idKeys, establishedAssistantNativeIds)))
+      ) {
+        disjointNodes.add(node);
+      }
+    }
+    for (const node of nodes) {
+      elementRouteOwners.set(node, {
+        routeKey,
+        text: text(node),
+        nativeIds: readNativeIds(node),
+        disjointAssistant: disjointNodes.has(node),
+      });
+    }
+    if (withKeys) liveNodes = nextNodes;
+    return { routeKey, messages: result, stale: false };
+  }
+
+  function messages(withKeys = false): SnapshotMessage[] {
+    return snapshot(withKeys).messages;
+  }
+
+  let opened: { readonly node: Element; readonly popover: string | null } | null = null;
+  function isPopoverOpen(node: Element): boolean {
+    try {
+      return node.matches(':popover-open');
+    } catch {
+      return false;
+    }
+  }
+  function closeResult(): void {
+    if (!opened) return;
+    const { node, popover } = opened;
+    opened = null;
+    if (isPopoverOpen(node)) {
+      tryHidePopover(node);
+    }
+    if (popover === null) node.removeAttribute('popover');
+    else node.setAttribute('popover', popover);
+    node.removeAttribute('data-just-chat-result');
+  }
+
+  function showResult(key: string, inline: boolean): Element {
+    closeResult();
+    const node = liveNodes.get(key);
+    if (!privateState().verified || !node?.isConnected) {
+      throw new Error('This live answer is no longer available.');
+    }
+    dismissSidebar(true);
+    opened = { node, popover: node.getAttribute('popover') };
+    node.setAttribute('data-just-chat-result', inline ? 'inline' : 'original');
+    node.setAttribute('popover', 'manual');
+    try {
+      tryShowPopover(node);
+    } catch (error: unknown) {
+      closeResult();
+      throw error;
+    }
+    return node;
+  }
+
+  function resultOpen(): boolean {
+    return Boolean(opened?.node.isConnected && isPopoverOpen(opened.node));
+  }
+
+  function accountChanged(): boolean {
+    return (
+      provider === CHATGPT_ID &&
+      all('[role="alert"]').some(
+        node =>
+          !node.closest(
+            '.markdown, .prose, [data-just-chat-result], [data-message-author-role="user"]',
+          ) &&
+          /^your account changed[.!]?\s*send your message again[.!]?(?:\s+retry)?$/i.test(
+            text(node),
+          ),
+      )
+    );
+  }
+
+  const puaStrip = /[\uE000-\uF8FF\u{F0000}-\u{FFFFD}]/gu;
+  const cleanUI = (raw: string): string => raw.replace(puaStrip, '').replace(/\s+/g, ' ').trim();
+  const limitPattern =
+    /\b(?:(?:hit|reached|exceeded)\s+(?:your|the|our|a)\s+(?:[\w\s'.-]{0,35}\s+)?(?:message|chat|usage|daily|hourly|weekly|monthly|session|rate|plan|free|model)?\s*(?:limit|cap|quota)s?|(?:message|usage|rate|session|weekly|daily|hourly)\s+(?:limit|cap|quota)\s+(?:reached|exceeded|hit)|limit for [\w\s.-]{1,30} messages|too many (?:requests|messages)|out of (?:free )?(?:messages|credits|quota)|usage limit|rate limit exceeded)\b/i;
+  const limitExclude =
+    /\b(?:incognito sessions|temporary chats? (?:won['’]t|will not|don['’]t|do not|stay)|aren['’]t used to train|privacy policy|cookie|manage cookies)\b/i;
+
+  function cleanLimitText(raw: string): string {
+    let clean = cleanUI(raw)
+      .replace(
+        /\s*(?:view your usage details|view usage|check usage|upgrade(?: plan| now| to [\w+ .-]+)?|get (?:google ai (?:pro|ultra)|plus|pro|max|more)|learn more|dismiss|close|got it|retry)\.?\s*$/gi,
+        '',
+      )
+      .replace(
+        /\s*(?:view your usage details|view usage|upgrade(?: plan| now| to [\w+ .-]+)?|get (?:google ai (?:pro|ultra)|plus|pro|max|more)|learn more)\.?\s*$/gi,
+        '',
+      )
+      .trim();
+    if (!clean) return '';
+    if (!/[.!?]$/.test(clean)) clean += '.';
+    return clean.slice(0, 180);
+  }
+
+  function usageLimit(): string {
+    const scope = doc.querySelectorAll(
+      '[role="alert"], [role="status"], [data-testid*="limit" i], [data-testid*="usage" i], [data-testid*="rate" i], [data-testid*="quota" i], [data-testid*="cap" i], [data-testid*="banner" i], [data-testid*="warning" i], [data-test-id*="limit" i], [data-test-id*="usage" i], [data-test-id*="rate" i], [data-test-id*="quota" i], [data-test-id*="banner" i], [data-test-id*="warning" i], simple-snack-bar, p, span, div',
+    );
+    const matches: string[] = [];
+    for (const node of scope) {
+      if (node.childElementCount > 5) continue;
+      const raw = node.textContent;
+      if (
+        raw.length < 16 ||
+        raw.length > 340 ||
+        !limitPattern.test(raw) ||
+        limitExclude.test(raw)
+      ) {
+        continue;
+      }
+      if (
+        node.closest(
+          `${messageSelector}, pre, code, table, svg, nav, [contenteditable="true"], textarea, chat-history, .conversation-container, [data-test-id="chat-history-container"]`,
+        ) ||
+        node.querySelector(`${messageSelector}, [contenteditable="true"], textarea`)
+      ) {
+        continue;
+      }
+      if (!visible(node)) continue;
+      const cleaned = cleanLimitText(text(node));
+      if (cleaned && limitPattern.test(cleaned)) matches.push(cleaned);
+    }
+    if (!matches.length) return '';
+    const hasReset = (s: string): boolean =>
+      /\b(?:resets?|try again|available again|until|in \d+)\b/i.test(s);
+    matches.sort((a, b) => Number(hasReset(b)) - Number(hasReset(a)) || a.length - b.length);
+    return matches[0] ?? '';
+  }
+
+  const unsafeMenuAction =
+    /(?:^help$|\b(?:upgrade|subscribe|subscription|billing|pricing|get (?:google ai (?:pro|ultra)|plus|pro|max|team|business)|try gemini advanced|go pro|learn more|manage|settings|account|log out|sign out|delete|remove|save(?: chat| conversation)?|keep(?: this)? chat|turn off|disable|exit|view usage|usage details|get help|help center|help & support|support|feedback|report|share|more models|legacy models)\b)/i;
+  const controlIgnore =
+    /\b(?:incognito|temporary|new chat|send|stop|attach|upload|voice|dictate|microphone|record|history|sidebar|menu|profile|account|settings|sign in|log in|sign out|log out|share|copy|feedback|upgrade|subscribe)\b/i;
+  const modelNamePattern =
+    provider === CLAUDE_ID
+      ? /^(?:claude\s+)?(?:opus|sonnet|haiku)\b/i
+      : provider === CHATGPT_ID
+        ? /^(?:chatgpt|gpt-\d|o[134](?:\b|-)|instant|thinking|pro)\b/i
+        : provider === MISTRAL_ID
+          ? /^(?:mistral|magistral|devstral|codestral|ministral|pixtral|le chat|vibe)\b/i
+          : /^(?:gemini\b|\d+(?:\.\d+)?\s*(?:flash|pro|ultra)\b|flash\b|pro\b|ultra\b|auto\b|fast\b|thinking\b|everyday help\b|deeper analysis\b|code\b)/i;
+  const effortNamePattern =
+    /^(?:low|medium|high|max|minimal|none|off|standard|extended|light|heavy|fast|balanced|thorough|think|thinking|extended thinking|deep think|reasoning|auto|instant)\b/i;
+  const controlIconIgnore = 'mat-icon, svg, [aria-hidden="true"], [hidden], .cdk-visually-hidden';
+
+  function extractControlText(node: Element): string {
+    const chunks: string[] = [];
+    const walk = (n: Node): void => {
+      if (isTextNode(n)) {
+        chunks.push(n.data);
+        return;
+      }
+      if (!isElement(n) || n.matches(controlIconIgnore)) return;
+      const isBlock = /^(?:div|p|li|br)$/.test(n.localName);
+      if (isBlock && chunks.length && !(chunks.at(-1) ?? '').endsWith('\n')) chunks.push('\n');
+      const before = chunks.length;
+      for (const child of n.childNodes) walk(child);
+      if (chunks.length > before) {
+        if (isBlock) chunks.push('\n');
+        else if (!/\s$/.test(chunks.at(-1) ?? '')) chunks.push(' ');
+      }
+    };
+    walk(node);
+    return chunks.join('').replace(puaStrip, '');
+  }
+
+  function selectOptions(selectEl: HTMLSelectElement): HTMLOptionElement[] {
+    const fromCollection = 'options' in selectEl ? [...selectEl.options] : [];
+    if (fromCollection.length) return fromCollection;
+    return [...selectEl.querySelectorAll('option')].filter(isHTMLOptionElement);
+  }
+
+  function controlLabel(el: Element): string {
+    if (isHTMLSelectElement(el)) {
+      const opts = selectOptions(el);
+      const chosen =
+        getFirstSelectedOption(el) ??
+        opts.find(o => o.selected) ??
+        opts.find(o => o.value === el.value) ??
+        opts[0];
+      return cleanUI(chosen?.textContent ?? el.value);
+    }
+    const direct = cleanUI(extractControlText(el));
+    if (direct && direct.length <= 48) return direct;
+    const aria = cleanUI(firstNonEmpty(el.getAttribute('aria-label'), getElementTitle(el)));
+    return aria
+      .replace(
+        /^(?:select|switch|change|choose|toggle|open)\s+(?:model|mode picker|thinking effort|effort|reasoning)\s*:?\s*/i,
+        '',
+      )
+      .slice(0, 48);
+  }
+
+  function isToggleControl(el: Element): boolean {
+    if (isHTMLSelectElement(el)) return false;
+    if (el.matches('[role="switch"], input[type="checkbox"]')) return true;
+    const hasPopup = el.hasAttribute('aria-haspopup') || el.getAttribute('role') === 'combobox';
+    return !hasPopup && (el.hasAttribute('aria-pressed') || el.hasAttribute('aria-checked'));
+  }
+
+  function isControlActive(el: Element): boolean {
+    return (
+      el.getAttribute('aria-pressed') === 'true' ||
+      el.getAttribute('aria-checked') === 'true' ||
+      el.getAttribute('data-state') === 'on' ||
+      el.getAttribute('data-state') === 'checked' ||
+      (isHTMLInputElement(el) && el.checked)
+    );
+  }
+
+  function controlTriggers(): Element[] {
+    return all('button, select, [role="button"], [role="combobox"], [role="switch"]').filter(
+      el =>
+        chrome(el) &&
+        !el.closest(
+          '[role="menu"], [role="listbox"], .mat-mdc-menu-panel, .mat-menu-panel, .mat-mdc-select-panel',
+        ),
+    );
+  }
+
+  function findModelTrigger(triggers: Element[]): Element | null {
+    const directSelectors =
+      provider === CLAUDE_ID
+        ? '[data-testid="model-selector-dropdown"], [data-testid*="model-selector" i], [data-testid*="model-picker" i]'
+        : provider === CHATGPT_ID
+          ? '[data-testid="model-switcher-dropdown-button"], [data-testid*="model-switcher" i], [data-testid*="model-selector" i]'
+          : provider === GEMINI_ID
+            ? '[data-test-id="bard-mode-menu-button"], [data-test-id*="mode-menu" i], [data-test-id*="model-selector" i], [data-test-id*="model-picker" i], [data-testid*="model-selector" i], [data-testid*="model-picker" i], [data-testid*="model-switcher" i], bard-mode-switcher button, bard-mode-switcher [role="button"]'
+            : '[data-testid*="model-selector" i], [data-testid*="model-picker" i], [data-testid*="model-switcher" i]';
+    const direct = triggers.find(el => el.matches(directSelectors));
+    if (direct) return direct;
+    const byAria = triggers.find(el => {
+      const aria = cleanUI(firstNonEmpty(el.getAttribute('aria-label'), getElementTitle(el)));
+      return (
+        /\b(?:model selector|switch model|select model|change model|choose (?:your )?model|model picker|mode picker|current model)\b/i.test(
+          aria,
+        ) ||
+        (el.matches('select, [role="combobox"], [aria-haspopup]') && /\bmodel\b/i.test(aria))
+      );
+    });
+    if (byAria) return byAria;
+    return (
+      triggers.find(el => {
+        if (isToggleControl(el)) return false;
+        const lbl = controlLabel(el);
+        if (!lbl || lbl.length > 44 || controlIgnore.test(lbl)) return false;
+        const popupish =
+          el.localName === 'select' ||
+          el.hasAttribute('aria-haspopup') ||
+          el.hasAttribute('aria-expanded') ||
+          el.getAttribute('role') === 'combobox' ||
+          Boolean(el.closest('form, fieldset, header, input-area-v2, bard-mode-switcher'));
+        return popupish && modelNamePattern.test(lbl);
+      }) ?? null
+    );
+  }
+
+  function findEffortTrigger(triggers: Element[], modelEl: Element | null): Element | null {
+    const pool = triggers.filter(el => el !== modelEl);
+    const liveProgress = /^(?:thought|reasoned) for \d+|\b\d+\s*(?:m(?:\s*\d+s)?|s)\b/i;
+    const direct = pool.find(el => {
+      const tid = firstNonEmpty(el.getAttribute('data-testid'), el.getAttribute('data-test-id'));
+      const aria = cleanUI(firstNonEmpty(el.getAttribute('aria-label'), getElementTitle(el)));
+      const lbl = controlLabel(el);
+      if (liveProgress.test(lbl) || liveProgress.test(aria)) return false;
+      return (
+        /(?:effort|thinking-effort|reasoning-effort|extended-thinking|think-toggle|thinking-toggle|reasoning-toggle|thinking-mode|deep-think)/i.test(
+          tid,
+        ) ||
+        /\b(?:thinking effort|reasoning effort|effort level|extended thinking|deep think|think mode|toggle thinking|toggle reasoning)\b/i.test(
+          aria,
+        )
+      );
+    });
+    if (direct) return direct;
+    return (
+      pool.find(el => {
+        const lbl = controlLabel(el);
+        const aria = cleanUI(firstNonEmpty(el.getAttribute('aria-label'), getElementTitle(el)));
+        if (
+          !lbl ||
+          lbl.length > 32 ||
+          liveProgress.test(lbl) ||
+          liveProgress.test(aria) ||
+          controlIgnore.test(aria)
+        ) {
+          return false;
+        }
+        if (!effortNamePattern.test(lbl)) return false;
+        if (isToggleControl(el)) {
+          return /^(?:think|thinking|extended thinking|deep think|reasoning)\b/i.test(
+            `${lbl} ${aria}`,
+          );
+        }
+        return (
+          el.localName === 'select' ||
+          el.hasAttribute('aria-haspopup') ||
+          el.hasAttribute('aria-expanded') ||
+          el.getAttribute('role') === 'combobox' ||
+          Boolean(el.closest('form, fieldset, input-area-v2, toolbox-drawer'))
+        );
+      }) ?? null
+    );
+  }
+
+  function findControlTrigger(kind: ComposerControlKind): Element | null {
+    const triggers = controlTriggers();
+    const modelEl = findModelTrigger(triggers);
+    return kind === 'model' ? modelEl : findEffortTrigger(triggers, modelEl);
+  }
+
+  function describeControl(kind: ComposerControlKind, el: Element | null): ComposerControl | null {
+    if (!el) return null;
+    const label = controlLabel(el);
+    if (!label) return null;
+    const disabled = isDisabledElement(el) || el.getAttribute('aria-disabled') === 'true';
+    if (isToggleControl(el)) {
+      return { kind, label, controlType: 'toggle', disabled, active: isControlActive(el) };
+    }
+    return { kind, label, controlType: 'menu', disabled };
+  }
+
+  function composerControls(): ComposerControl[] {
+    const triggers = controlTriggers();
+    const modelEl = findModelTrigger(triggers);
+    const effortEl = findEffortTrigger(triggers, modelEl);
+    return [describeControl('model', modelEl), describeControl('effort', effortEl)].filter(
+      (item): item is ComposerControl => item !== null,
+    );
+  }
+
+  const popupSelector =
+    '[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-floating-ui-portal], .mat-mdc-menu-panel, .mat-menu-panel, .mat-mdc-select-panel, gem-menu';
+  function queryPopups(): Element[] {
+    const found = [...doc.querySelectorAll(popupSelector)];
+    try {
+      for (const el of doc.querySelectorAll('[popover]:popover-open')) {
+        if (!found.includes(el)) found.push(el);
+      }
+    } catch {
+      // linkedom does not support :popover-open
+    }
+    return found;
+  }
+
+  const menuItemSelector =
+    '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="radio"], .mat-mdc-menu-item, [mat-menu-item], mat-option, gem-menu-item, button';
+
+  function pointerOpenTrigger(el: Element): void {
+    try {
+      tryFocusElement(el, { preventScroll: true });
+      if (typeof win.PointerEvent === 'function') {
+        el.dispatchEvent(
+          new win.PointerEvent('pointerdown', {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+            pointerType: 'mouse',
+          }),
+        );
+      }
+      if (typeof win.MouseEvent === 'function') {
+        el.dispatchEvent(
+          new win.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }),
+        );
+      }
+      if (typeof win.PointerEvent === 'function') {
+        el.dispatchEvent(
+          new win.PointerEvent('pointerup', {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+            pointerType: 'mouse',
+          }),
+        );
+      }
+      if (typeof win.MouseEvent === 'function') {
+        el.dispatchEvent(
+          new win.MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }),
+        );
+      }
+    } catch {
+      // ignore synthetic dispatch failures
+    }
+    clickElement(el);
+  }
+
+  function findOpenPopups(trigger: Element, before: Set<Element>): Element[] {
+    for (const attr of ['aria-controls', 'aria-owns']) {
+      const id = trigger.getAttribute(attr);
+      const controlled = id ? doc.getElementById(id) : null;
+      if (controlled && visible(controlled) && !controlled.contains(trigger)) return [controlled];
+    }
+    const popups = queryPopups().filter(
+      el => visible(el) && !before.has(el) && !el.contains(trigger),
+    );
+    if (popups.length) return popups;
+    const stray = [
+      ...doc.querySelectorAll(
+        '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], .mat-mdc-menu-item, [mat-menu-item], mat-option, gem-menu-item',
+      ),
+    ].filter(el => visible(el) && !el.contains(trigger));
+    for (const item of stray) {
+      const box =
+        item.closest(
+          '[role="menu"], [role="listbox"], [role="dialog"], .mat-mdc-menu-panel, .mat-menu-panel, .mat-mdc-select-panel, gem-menu',
+        ) ?? item.parentElement;
+      if (box && !before.has(box) && !box.contains(trigger) && !popups.includes(box)) {
+        popups.push(box);
+      }
+    }
+    return popups;
+  }
+
+  function isAllowedOption(label: string, kind: ComposerControlKind, el: Element): boolean {
+    if (!label || unsafeMenuAction.test(label) || isSaveEvent({ target: el })) return false;
+    if (el.closest('a[href]')) return false;
+    if (
+      el.getAttribute('aria-haspopup') === 'menu' &&
+      !modelNamePattern.test(label) &&
+      !effortNamePattern.test(label)
+    ) {
+      return false;
+    }
+    const hasOptionRole = el.matches(
+      '[role="menuitemradio"], [role="option"], [role="radio"], option',
+    );
+    if (kind === 'effort') {
+      return effortNamePattern.test(label) || (hasOptionRole && !controlIgnore.test(label));
+    }
+    const hasMenuRole = hasOptionRole || el.matches('[role="menuitem"]');
+    return modelNamePattern.test(label) || (hasMenuRole && !controlIgnore.test(label));
+  }
+
+  interface MenuItemEntry extends ComposerControlOption {
+    readonly el: Element;
+  }
+
+  function extractMenuItems(
+    popups: Element[],
+    currentLabel: string,
+    kind: ComposerControlKind,
+  ): MenuItemEntry[] {
+    const seen = new Set<string>();
+    const items: MenuItemEntry[] = [];
+    const curNorm = cleanUI(currentLabel).toLowerCase();
+    for (const popup of popups) {
+      const nodes = [...popup.querySelectorAll(menuItemSelector)].filter(
+        el =>
+          visible(el) &&
+          !el.parentElement?.closest(menuItemSelector) &&
+          !el.closest('[role="switch"]'),
+      );
+      for (const el of nodes) {
+        const raw = extractControlText(el);
+        let lines = raw
+          .split('\n')
+          .map(l => l.replace(/\s+/g, ' ').trim())
+          .filter(Boolean);
+        if (lines.length <= 1) {
+          let container: Element = el;
+          let kids = [...container.children].filter(c => !c.matches(controlIconIgnore));
+          let depth = 0;
+          while (kids.length === 1 && kids[0] && kids[0].childElementCount >= 1 && ++depth < 6) {
+            container = kids[0];
+            kids = [...container.children].filter(c => !c.matches(controlIconIgnore));
+          }
+          if (kids.length >= 2) {
+            const parts = kids.map(c => cleanUI(extractControlText(c))).filter(Boolean);
+            if (parts.length >= 2) lines = parts;
+          }
+        }
+        const label = firstNonEmpty(
+          lines[0],
+          cleanUI(firstNonEmpty(el.getAttribute('aria-label'), getElementTitle(el))),
+        ).slice(0, 64);
+        if (!isAllowedOption(label, kind, el)) continue;
+        const norm = label.toLowerCase();
+        if (seen.has(norm)) continue;
+        seen.add(norm);
+        const secondLine = lines[1] ?? '';
+        const description = (secondLine.length <= 90 ? secondLine : '').slice(0, 90);
+        const selected =
+          el.getAttribute('aria-checked') === 'true' ||
+          el.getAttribute('aria-selected') === 'true' ||
+          el.getAttribute('aria-current') === 'true' ||
+          el.getAttribute('data-state') === 'checked' ||
+          el.getAttribute('data-state') === 'on' ||
+          el.classList.contains('is-selected') ||
+          el.classList.contains('mdc-list-item--selected') ||
+          Boolean(
+            el.querySelector(
+              '[data-testid*="check" i], [data-icon="check"], mat-icon[fonticon="check"], mat-icon[data-mat-icon-name="check"], mat-icon[data-mat-icon-name="check_circle"]',
+            ),
+          ) ||
+          Boolean(curNorm && norm === curNorm);
+        const disabled = isDisabledElement(el) || el.getAttribute('aria-disabled') === 'true';
+        items.push({ el, label, description, selected, disabled });
+        if (items.length >= 24) return items;
+      }
+    }
+    return items;
+  }
+
+  async function openControlMenu(trigger: Element): Promise<Element[]> {
+    const before = new Set(queryPopups());
+    clickElement(trigger);
+    for (let attempt = 0; attempt < 15; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 40));
+      const popups = findOpenPopups(trigger, before);
+      if (popups.length) return popups;
+      if (attempt === 2 && trigger.getAttribute('aria-expanded') !== 'true') {
+        pointerOpenTrigger(trigger);
+      }
+    }
+    return [];
+  }
+
+  async function closeControlMenu(trigger: Element, popups: Element[]): Promise<void> {
+    try {
+      if (typeof win.KeyboardEvent === 'function') {
+        const esc = new win.KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        });
+        (popups[0] ?? doc).dispatchEvent(esc);
+        doc.dispatchEvent(
+          new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+        );
+      }
+    } catch {
+      // ignore synthetic keyboard dispatch failures
+    }
+    await new Promise(resolve => setTimeout(resolve, 50));
+    if (trigger.isConnected && trigger.getAttribute('aria-expanded') === 'true') {
+      clickElement(trigger);
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+  }
+
+  async function readControlOptions(kind: ComposerControlKind): Promise<ComposerControlOption[]> {
+    if (!privateState().verified) throw new Error('Private mode is not verified.');
+    const trigger = findControlTrigger(kind);
+    if (!trigger) return [];
+    if (isToggleControl(trigger)) return [];
+    if (isHTMLSelectElement(trigger)) {
+      const opts = selectOptions(trigger);
+      return opts
+        .map(opt => ({
+          opt,
+          label: cleanUI(opt.textContent || opt.label || opt.value).slice(0, 64),
+          description: '',
+          selected: opt.selected,
+          disabled: opt.disabled,
+        }))
+        .filter(({ label, opt }) => isAllowedOption(label, kind, opt))
+        .map(({ label, description, selected, disabled }) => ({
+          label,
+          description,
+          selected,
+          disabled,
+        }))
+        .slice(0, 24);
+    }
+    const currentLabel = controlLabel(trigger);
+    const popups = await openControlMenu(trigger);
+    try {
+      return extractMenuItems(popups, currentLabel, kind).map(
+        ({ label, description, selected, disabled }) => ({
+          label,
+          description,
+          selected,
+          disabled,
+        }),
+      );
+    } finally {
+      await closeControlMenu(trigger, popups);
+    }
+  }
+
+  async function selectControl(kind: ComposerControlKind, targetLabel: string): Promise<boolean> {
+    if (!privateState().verified) throw new Error('Private mode is not verified.');
+    if (generating()) throw new Error('Wait for the current reply to finish.');
+    const trigger = findControlTrigger(kind);
+    if (
+      !trigger ||
+      isDisabledElement(trigger) ||
+      trigger.getAttribute('aria-disabled') === 'true'
+    ) {
+      throw new Error('That option isn’t available right now.');
+    }
+    if (isToggleControl(trigger)) {
+      clickElement(trigger);
+      await new Promise(resolve => setTimeout(resolve, 80));
+      return true;
+    }
+    const wanted = cleanUI(targetLabel).toLowerCase();
+    if (!wanted || unsafeMenuAction.test(wanted)) {
+      throw new Error('That option isn’t available right now.');
+    }
+    if (isHTMLSelectElement(trigger)) {
+      const opts = selectOptions(trigger);
+      const opt = opts.find(o => {
+        const lbl = cleanUI(o.textContent || o.label || o.value);
+        return lbl.toLowerCase() === wanted && isAllowedOption(lbl, kind, o);
+      });
+      if (!opt || opt.disabled) throw new Error('That option isn’t available right now.');
+      for (const o of opts) o.selected = o === opt;
+      try {
+        trigger.value = opt.value;
+      } catch {
+        // linkedom select value assignment may fail on detached option
+      }
+      const EventCtor = win.Event ?? Event;
+      trigger.dispatchEvent(new EventCtor('input', { bubbles: true }));
+      trigger.dispatchEvent(new EventCtor('change', { bubbles: true }));
+      return true;
+    }
+    const currentLabel = controlLabel(trigger);
+    const popups = await openControlMenu(trigger);
+    try {
+      if (!privateState().verified || generating() || !trigger.isConnected) {
+        throw new Error('That option isn’t available right now.');
+      }
+      const items = extractMenuItems(popups, currentLabel, kind);
+      const match = items.find(item => item.label.toLowerCase() === wanted);
+      if (!match || match.disabled || !isAllowedOption(match.label, kind, match.el)) {
+        throw new Error('That option isn’t available right now.');
+      }
+      clickElement(match.el);
+      for (let attempt = 0; attempt < 12; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 40));
+        if (
+          attempt === 2 &&
+          match.el.isConnected &&
+          popups.some(p => p.isConnected && visible(p))
+        ) {
+          pointerOpenTrigger(match.el);
+        }
+        const next = findControlTrigger(kind);
+        if (
+          !next ||
+          cleanUI(controlLabel(next)).toLowerCase() !== cleanUI(currentLabel).toLowerCase()
+        ) {
+          break;
+        }
+      }
+      return true;
+    } finally {
+      await closeControlMenu(trigger, popups);
+    }
+  }
+
+  function generating(status: Element | null | undefined = claudeStatus()): boolean {
+    return (
+      Boolean(status) ||
+      all('[data-is-streaming="true"]').some(node =>
+        Boolean(node.closest(messageSelector) ?? node.querySelector(messageSelector)),
+      ) ||
+      (provider === GEMINI_ID &&
+        all(
+          'pending-response, thinking-dots-animation, model-response[aria-busy="true"], model-response .response-container[aria-busy="true"], model-response [data-test-id="loading-spinner"], model-response .avatar_spinner_animation, model-response mat-spinner, model-response mat-progress-spinner, pending-response mat-progress-spinner',
+        ).length > 0) ||
+      all('button,[role="button"]').some(
+        node =>
+          chrome(node) &&
+          !isDisabledElement(node) &&
+          node.getAttribute('aria-disabled') !== 'true' &&
+          [
+            node.getAttribute('data-testid'),
+            node.getAttribute('data-test-id'),
+            node.getAttribute('aria-label'),
+            getElementTitle(node),
+            text(node),
+          ].some(
+            label =>
+              typeof label === 'string' &&
+              /^(stop generating|stop response|stop streaming|stop-button|stop generation|stop)$/i.test(
+                label.trim(),
+              ),
+          ),
+      )
+    );
+  }
+
+  function readInputValue(input: Element): string {
+    return isHTMLTextAreaElement(input) ? input.value : text(input);
+  }
+
+  async function send(value: string, expiresAt: number, expectedRouteKey?: string): Promise<void> {
+    const startRoute = firstNonEmpty(
+      expectedRouteKey,
+      nativeConversationKey(win.location?.pathname ?? '', provider),
+    );
+    const routeStillMatches = (): boolean =>
+      nativeConversationKey(win.location?.pathname ?? '', provider) === startRoute;
+    if (!routeStillMatches()) {
+      throw new Error('The conversation changed before your message was sent.');
+    }
+    if (snapshot(false).stale) {
+      throw new Error('The new conversation is still loading. Try sending again.');
+    }
+    if (generating()) throw new Error('Wait for the current reply to finish.');
+    if (!privateState().verified) throw new Error('Private mode is not verified.');
+    const initialLimit = usageLimit();
+    if (initialLimit) throw new Error(initialLimit);
+    fill(value);
+    if (!routeStillMatches()) {
+      throw new Error('The conversation changed before your message was sent.');
+    }
+    if (snapshot(false).stale) {
+      throw new Error('The new conversation is still loading. Try sending again.');
+    }
+    // Allow controlled editors to commit the input and replace their voice/send controls.
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const normalized = (str: string): string => str.replace(/\s+/g, ' ').trim();
+    const controls = (): Element[] =>
+      all('button').filter(
+        button =>
+          chrome(button) &&
+          isSendEvent({ target: button }) &&
+          !isDisabledElement(button) &&
+          button.getAttribute('aria-disabled') !== 'true',
+      );
+    let button: Element | undefined;
+    let input: Element | undefined;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if (!routeStillMatches()) {
+        throw new Error('The conversation changed before your message was sent.');
+      }
+      if (snapshot(false).stale) {
+        throw new Error('The new conversation is still loading. Try sending again.');
+      }
+      const limit = usageLimit();
+      if (limit) throw new Error(limit);
+      input = composer();
+      const candidates = controls();
+      button =
+        candidates.find(candidate =>
+          Boolean(
+            input
+              ?.closest('form, input-area-v2, input-container, .input-area-container')
+              ?.contains(candidate),
+          ),
+        ) ?? (candidates.length === 1 ? candidates[0] : undefined);
+      if (button && input && normalized(readInputValue(input)) === normalized(value)) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    if (!routeStillMatches()) {
+      throw new Error('The conversation changed before your message was sent.');
+    }
+    if (snapshot(false).stale) {
+      throw new Error('The new conversation is still loading. Try sending again.');
+    }
+    const finalLimit = usageLimit();
+    if (finalLimit) throw new Error(finalLimit);
+    if (
+      !button ||
+      !privateState().verified ||
+      generating() ||
+      !input ||
+      input !== composer() ||
+      normalized(readInputValue(input)) !== normalized(value)
+    ) {
+      throw new Error('The private chat isn’t ready. Try sending again.');
+    }
+    if (Date.now() >= expiresAt) throw new Error('The message wasn’t sent. Try again.');
+    allowedFirstPromptOnRoute = { routeKey: startRoute, text: value };
+    clickElement(button);
+  }
+
+  function fill(value: string): boolean {
+    if (!privateState().verified) throw new Error('Private mode is not verified.');
+    const input = composer();
+    if (!input) throw new Error('Just Chat couldn’t find the message box.');
+    tryFocusElement(input, { preventScroll: true });
+    if (isHTMLTextAreaElement(input)) {
+      const proto = win.HTMLTextAreaElement?.prototype;
+      if (proto && Reflect.set(proto, 'value', value, input)) {
+        // Native prototype setter applied directly to bypass React's instance value tracker.
+      } else {
+        input.value = value;
+      }
+      const EventCtor = win.Event ?? Event;
+      input.dispatchEvent(new EventCtor('input', { bubbles: true }));
+    } else {
+      const selection = win.getSelection?.();
+      const range = doc.createRange();
+      range.selectNodeContents(input);
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      if (!tryInsertTextCommand(doc, value)) {
+        throw new Error('The provider could not accept this draft.');
+      }
+    }
+    return true;
+  }
+
+  function isSendEvent(event: AdapterEventLike): boolean {
+    const target = event.target;
+    if (!isElement(target)) return false;
+    const input = event.type === 'keydown' || event.type === 'submit' ? composer() : undefined;
+    if (event.type === 'keydown') {
+      return (
+        event.key === 'Enter' &&
+        !event.shiftKey &&
+        !event.isComposing &&
+        Boolean(input && (target === input || input.contains(target)))
+      );
+    }
+    if (event.type === 'submit') return Boolean(input && target.contains(input));
+    const button = target.closest('button');
+    if (!button) return false;
+    const testId = firstNonEmpty(
+      button.getAttribute('data-testid'),
+      button.getAttribute('data-test-id'),
+    );
+    const label = firstNonEmpty(
+      button.getAttribute('aria-label'),
+      testId,
+      getElementTitle(button),
+      text(button),
+    ).trim();
+    if (/^stop\b/i.test(label) || button.classList.contains('stop')) return false;
+    return (
+      /^(send( message| prompt|-button)?|submit( message| prompt)?|send message to .+)$/i.test(
+        label,
+      ) ||
+      testId === 'send-button' ||
+      (provider === GEMINI_ID && button.classList.contains('send-button'))
+    );
+  }
+
+  function isSaveEvent(event: AdapterEventLike): boolean {
+    const target = event.target;
+    const button = isElement(target)
+      ? target.closest(
+          'button, [role="menuitem"], [role="switch"], [role="checkbox"], [role="button"]',
+        )
+      : null;
+    if (!button || button.closest('a[href]')) return false;
+    const label = firstNonEmpty(
+      button.getAttribute('aria-label'),
+      getElementTitle(button),
+      text(button),
+    ).trim();
+    if (
+      /^(?:save(?: chat| conversation)?(?: to history)?|keep(?: this)? chat|convert to real chat|(?:turn off|disable|exit|leave|close) (?:temporary|incognito)(?: chat| mode)?|(?:save to|turn on|enable) gemini apps activity)$/i.test(
+        label,
+      )
+    ) {
+      return true;
+    }
+    const ariaCurrent = button.getAttribute('aria-current') ?? '';
+    return (
+      (button.matches('[data-test-id="temp-chat-button"], [data-testid="temp-chat-button"]') ||
+        /^(?:(?:toggle|start|enable)\s+)?(?:temporary|incognito)(?:\s+chat|\s+mode)?$/i.test(
+          label,
+        )) &&
+      (button.getAttribute('aria-pressed') === 'true' ||
+        button.getAttribute('aria-checked') === 'true' ||
+        button.getAttribute('aria-selected') === 'true' ||
+        ariaCurrent === 'true' ||
+        ariaCurrent === 'page' ||
+        button.getAttribute('data-state') === 'on' ||
+        button.getAttribute('data-active') === 'true')
+    );
+  }
+
+  return {
+    privateState,
+    enablePrivate,
+    deferAnnouncement,
+    dismissSidebar,
+    syncRouteNodes,
+    snapshot,
+    messages,
+    fill,
+    send,
+    generating,
+    accountChanged,
+    usageLimit,
+    composerControls,
+    readControlOptions,
+    selectControl,
+    showResult,
+    closeResult,
+    resultOpen,
+    composer,
+    fileCard,
+    fileCardInfo,
+    activityRoots,
+    claudeStatus,
+    claudeActivity,
+    currentActivity,
+    claudeStatusSelector,
+    isSendEvent,
+    isSaveEvent,
+  };
+}

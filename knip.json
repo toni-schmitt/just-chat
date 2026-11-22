@@ -1,0 +1,15 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "src/desktop/main.ts",
+    "src/preload/preload.ts",
+    "src/preload/provider-preload.ts",
+    "src/preload/widget-frame-runtime.ts",
+    "src/preload/widget-relay-runtime.ts",
+    "src/preload/account-control-check.ts",
+    "src/renderer/app.ts",
+    "src/renderer/history.ts",
+    "test/*.test.ts"
+  ],
+  "project": ["src/**/*.ts", "scripts/**/*.ts", "test/**/*.ts"]
+}

@@ -1,0 +1,819 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  Archive,
+  markdown,
+  matchesSubmittedText,
+  mergeSessionMessages,
+  mergeSnapshot,
+  newConversation,
+  reconcileUserEchoes,
+  restoreSubmittedText,
+  resumePrefix,
+  stripResumePrefix,
+  turnOffset,
+  validateMessages,
+} from '../src/desktop/archive.ts';
+import { type AnswerFormatNode } from '../src/shared/answer-format.ts';
+import { CHATGPT_ID, CLAUDE_ID, MISTRAL_ID } from '../src/shared/ids.ts';
+import { type ChatMessage, type SnapshotMessage } from '../src/shared/models.ts';
+
+const root = fileURLToPath(new URL('../.local/tooling/test-runs/', import.meta.url));
+async function setup(t: TestContext): Promise<Archive> {
+  await mkdir(root, { recursive: true });
+  const directory = await mkdtemp(path.join(root, 'archive-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const archive = new Archive(directory);
+  await archive.init();
+  return archive;
+}
+
+void test('a conversation survives restart in a private, readable JSON file', async t => {
+  const archive = await setup(t);
+  const record = newConversation(CLAUDE_ID);
+  record.title = 'A private thought';
+  record.messages = [
+    { role: 'user', content: 'Grüße 🌱\nA second line.' },
+    { role: 'assistant', content: 'Hello.' },
+  ];
+  await archive.save(record);
+  const reopened = new Archive(archive.directory);
+  assert.deepEqual(await reopened.get(record.id), record);
+  const list = await reopened.list();
+  assert.equal(list[0]?.count, 2);
+  assert.match(await readFile(archive.file(record.id), 'utf8'), /Grüße 🌱/);
+  assert.equal((await stat(archive.file(record.id))).mode & 0o777, 0o600);
+  assert.equal((await stat(archive.directory)).mode & 0o777, 0o700);
+});
+
+void test('DOM virtualization retains captured history and streaming replaces the visible suffix', () => {
+  const previous: ChatMessage[] = [
+    { role: 'user', content: 'First' },
+    { role: 'assistant', content: 'One' },
+    { role: 'user', content: 'Second' },
+    { role: 'assistant', content: 'Part' },
+  ];
+  const visible: ChatMessage[] = [
+    { role: 'user', content: 'Second' },
+    { role: 'assistant', content: 'Partial response finished.' },
+  ];
+  const result = mergeSessionMessages(previous, visible);
+  assert.equal(result.length, 4);
+  assert.equal(result[0]?.content, 'First');
+  assert.equal(result[3]?.content, 'Partial response finished.');
+  assert.equal(mergeSessionMessages(result, result).length, 4);
+  assert.deepEqual(mergeSessionMessages(result, result.slice(0, 2)), result);
+});
+
+void test('queued saves are atomic and retain the latest streamed snapshot', async t => {
+  const archive = await setup(t);
+  const record = newConversation(CHATGPT_ID);
+  const saves = [];
+  for (let index = 0; index < 12; index++) {
+    record.messages = [{ role: 'assistant', content: `Chunk ${String(index)}` }];
+    saves.push(archive.save(record));
+  }
+  await Promise.all(saves);
+  assert.equal((await archive.get(record.id)).messages[0]?.content, 'Chunk 11');
+  assert.deepEqual(await readdir(archive.directory), [`${record.id}.json`]);
+});
+
+void test('path traversal, unknown providers, and invalid message roles are rejected', async t => {
+  const archive = await setup(t);
+  assert.throws(() => archive.file('../config'), /Invalid/);
+  assert.throws(() => newConversation('__proto__'), /Unknown provider/);
+  assert.throws(
+    () => validateMessages([{ role: 'system', content: 'Injected' }]),
+    /Invalid message/,
+  );
+  assert.throws(() => validateMessages([{ role: 'user', content: 'a'.repeat(2_000_001) }]), /2 MB/);
+});
+
+void test('a corrupt archive file does not hide healthy records', async t => {
+  const archive = await setup(t);
+  const healthy = newConversation(MISTRAL_ID);
+  const corrupt = newConversation(CLAUDE_ID);
+  await archive.save(healthy);
+  await writeFile(archive.file(corrupt.id), '{damaged');
+  assert.deepEqual(
+    (await archive.list()).map(record => record.id),
+    [healthy.id],
+  );
+  await archive.remove(healthy.id);
+  assert.equal((await archive.list()).length, 0);
+});
+
+void test('resuming preserves prior messages without duplicating the replayed context', () => {
+  const record = newConversation(CLAUDE_ID);
+  record.messages = [
+    { role: 'user', content: 'My name is River.' },
+    { role: 'assistant', content: 'Hi, River.' },
+  ];
+  const prefix = resumePrefix(record);
+  const next: ChatMessage[] = [
+    { role: 'user', content: prefix + 'What is my name?' },
+    { role: 'assistant', content: 'River.' },
+  ];
+  const merged = mergeSnapshot(record.messages, next, prefix);
+  assert.equal(merged.length, 4);
+  assert.deepEqual(merged[2], { role: 'user', content: 'What is my name?' });
+  assert.match(prefix, /historical conversation context/);
+  assert.match(markdown({ ...record, messages: merged }), /## You\n\nWhat is my name\?/);
+  const collapsed = mergeSnapshot(
+    record.messages,
+    [{ role: 'user', content: prefix.replace(/\s+/g, ' ') + 'What is my name?' }],
+    prefix,
+  );
+  assert.equal(collapsed[2]?.content, 'What is my name?');
+});
+
+void test('format-only updates survive archive reload and live handles stay in the session', async t => {
+  const archive = await setup(t);
+  const record = newConversation(CLAUDE_ID);
+  const plain: ChatMessage = { role: 'assistant', content: 'Source' };
+  const rich: SnapshotMessage = {
+    role: 'assistant',
+    content: 'Source',
+    liveKey: 'session-only',
+    hasLiveResult: true,
+    format: [
+      { tag: 'a', href: 'https://example.com/', children: ['Source'] },
+      { tag: 'a', href: 'javascript:alert(1)', children: ['unsafe'] },
+    ],
+  };
+  record.messages = mergeSessionMessages([plain], [rich]);
+  await archive.save(record);
+  const [message] = (await archive.get(record.id)).messages;
+  assert.ok(message?.role === 'assistant');
+  const firstNode = message.format?.[0];
+  const secondNode = message.format?.[1];
+  assert.ok(firstNode && typeof firstNode !== 'string');
+  assert.ok(secondNode && typeof secondNode !== 'string');
+  assert.equal(firstNode.href, 'https://example.com/');
+  assert.equal(secondNode.href, undefined);
+  assert.equal(message.hasLiveResult, true);
+  assert.equal('liveKey' in message, false);
+});
+
+void test('a virtualized visual replaces its loading message when the provider rewrites the text', () => {
+  const previous: ChatMessage[] = [
+    { role: 'user', content: 'Show me the guide' },
+    { role: 'assistant', content: 'Wiring the controls' },
+  ];
+  const visible: ChatMessage[] = [
+    { role: 'assistant', content: 'Choose a gesture', hasLiveResult: true },
+  ];
+  const offset = turnOffset(['u', 'a'], ['a'], previous, visible);
+  assert.equal(offset, 1);
+  assert.deepEqual(mergeSessionMessages(previous, visible, offset), [previous[0], visible[0]]);
+  assert.equal(turnOffset(['u', 'a'], ['new'], previous, visible), undefined);
+});
+
+void test('a rejected submission and its acknowledged resend occupy one turn across subsequent snapshots', () => {
+  const failed: SnapshotMessage = { role: 'user', content: 'Gesture map', turnKey: 'failed' };
+  const resent: SnapshotMessage = { ...failed, turnKey: 'resent' };
+  const answer: SnapshotMessage = {
+    role: 'assistant',
+    content: 'Guide',
+    turnKey: 'answer',
+    liveKey: 'widget',
+  };
+  const retry = { index: 0, key: 'failed', content: failed.content };
+  const retired = new Set<string>();
+  const pending = reconcileUserEchoes([failed], ['failed'], retired, retry);
+  assert.deepEqual(pending, { messages: [failed], replacementOffset: undefined });
+  const accepted = reconcileUserEchoes([failed, resent, answer], ['failed'], retired, retry);
+  assert.deepEqual(accepted, { messages: [resent, answer], replacementOffset: 0 });
+  assert.deepEqual(
+    mergeSessionMessages([failed], accepted.messages, accepted.replacementOffset),
+    validateMessages([resent, answer]),
+  );
+  assert.deepEqual(
+    reconcileUserEchoes([failed, resent, answer], ['resent', 'answer'], retired).messages,
+    [resent, answer],
+  );
+  assert.deepEqual(reconcileUserEchoes([resent, answer], ['failed'], new Set(), retry), accepted);
+});
+
+void test('consecutive intentional repeats retain their separate identities', () => {
+  const first: SnapshotMessage = { role: 'user', content: 'Again', turnKey: 'first' };
+  const second: SnapshotMessage = { ...first, turnKey: 'second' };
+  const third: SnapshotMessage = { ...first, turnKey: 'third' };
+  assert.deepEqual(reconcileUserEchoes([first, first, second], [], new Set()).messages, [
+    first,
+    second,
+  ]);
+  const retry = { index: 1, key: 'second', content: second.content };
+  assert.deepEqual(
+    reconcileUserEchoes([first, second, third], ['first', 'second'], new Set(), retry).messages,
+    [first, third],
+  );
+  assert.deepEqual(reconcileUserEchoes([first], ['first', 'second'], new Set(), retry).messages, [
+    first,
+  ]);
+  const sent = { text: first.content, start: 1 };
+  const offset = turnOffset(['first'], ['second'], [first], [second], sent);
+  assert.deepEqual(
+    mergeSessionMessages([first], [second], offset),
+    validateMessages([first, second]),
+  );
+});
+
+void test('a collapsed provider echo keeps the submitted prompt across updates', () => {
+  const draft = 'Technical reference\n\nMake this interactive';
+  const saved = new Map<string, string>();
+  const pending = { text: draft };
+  const echo = (): SnapshotMessage => ({
+    role: 'user',
+    turnKey: 'current',
+    content: 'Make this interactive',
+  });
+  const before: SnapshotMessage = { ...echo(), turnKey: 'earlier' };
+  const first: SnapshotMessage[] = [before, echo()];
+  restoreSubmittedText(first, saved, pending, ['earlier']);
+  assert.deepEqual(
+    first.map(m => m.content),
+    [before.content, draft],
+  );
+  const next: SnapshotMessage[] = [
+    echo(),
+    { ...echo(), content: 'An edited message' },
+    { ...echo(), turnKey: 'another' },
+  ];
+  restoreSubmittedText(next, saved, null, ['current']);
+  assert.deepEqual(
+    next.map(m => m.content),
+    [draft, 'An edited message', 'Make this interactive'],
+  );
+});
+
+void test('a new provider node can replace a raw echo with a rendered table', () => {
+  const draft = 'A reference\n\n| Gesture | Action |\n|---|---|\n| Swipe | Home |';
+  const saved = new Map<string, string>();
+  const raw: SnapshotMessage = { role: 'user', turnKey: 'optimistic', content: draft };
+  restoreSubmittedText([raw], saved, { text: draft }, []);
+  const replacement: SnapshotMessage = {
+    role: 'user',
+    turnKey: 'server',
+    content: 'A reference\nGesture Action\nSwipe Home',
+  };
+  restoreSubmittedText([replacement], saved, null, ['optimistic']);
+  assert.equal(replacement.content, draft);
+  assert.equal(
+    mergeSessionMessages([raw], [replacement, { role: 'assistant', content: 'Guide' }]).length,
+    2,
+  );
+});
+
+void test('oversized formatting drops cleanly while keeping reply text and live-result metadata', () => {
+  const hugeFormat = Array.from({ length: 12500 }, () => 'x');
+  const [validated] = validateMessages([
+    { role: 'assistant', content: 'Keep this answer', format: hugeFormat, hasLiveResult: true },
+  ]);
+  assert.ok(validated?.role === 'assistant');
+  assert.equal(validated.content, 'Keep this answer');
+  assert.equal(validated.hasLiveResult, true);
+  assert.equal(validated.format, undefined);
+});
+
+void test('oversized updates exceeding 2 MB reject without overwriting the committed archive', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'just-chat-limit-'));
+  try {
+    const archive = new Archive(dir);
+    await archive.init();
+    const record = newConversation(CLAUDE_ID);
+    const initialChunk = 'a'.repeat(1_200_000);
+    record.messages = [
+      { role: 'user', content: initialChunk },
+      { role: 'assistant', content: 'Committed reply' },
+    ];
+    await archive.save(record);
+
+    const overflowReply = 'b'.repeat(900_000);
+    assert.throws(
+      () =>
+        mergeSnapshot(record.messages, [
+          { role: 'user', content: 'Follow-up that fits' },
+          { role: 'assistant', content: overflowReply },
+        ]),
+      /2 MB text limit/,
+    );
+    const oversizedCopy = structuredClone(record);
+    oversizedCopy.messages.push(
+      { role: 'user', content: 'Follow-up that fits' },
+      { role: 'assistant', content: overflowReply },
+    );
+    await assert.rejects(() => archive.save(oversizedCopy), /2 MB text limit/);
+
+    const committed = await archive.get(record.id);
+    assert.equal(committed.messages.length, 2);
+    assert.equal(committed.messages[0]?.content, initialChunk);
+    assert.equal(committed.messages[1]?.content, 'Committed reply');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+void test('invalid format tags are rejected even after earlier messages exhaust the formatting allowance', () => {
+  const bigValidFormat = [{ tag: 'p', children: ['x'.repeat(1_999_960)] }];
+  assert.ok(JSON.stringify(bigValidFormat).length > 1_999_980);
+  assert.throws(
+    () =>
+      validateMessages([
+        { role: 'assistant', content: 'First', format: bigValidFormat },
+        {
+          role: 'assistant',
+          content: 'Second',
+          format: [{ tag: 'script', children: ['alert(1)'] }],
+        },
+      ]),
+    /Invalid answer formatting/,
+  );
+
+  // Deeply nested valid format trees must not throw RangeError during JSON.stringify.
+  let deep: { tag: string; children: unknown[] } = { tag: 'p', children: ['leaf'] };
+  for (let i = 0; i < 5000; i++) {
+    deep = { tag: 'p', children: [deep] };
+  }
+  const validated = validateMessages([
+    { role: 'assistant', content: 'Plain answer survives', format: [deep] },
+  ]);
+  assert.equal(validated.length, 1);
+  const first = validated[0];
+  assert.ok(first);
+  assert.equal(first.content, 'Plain answer survives');
+  assert.equal(first.role === 'assistant' ? first.format : undefined, undefined);
+});
+
+void test('stripResumePrefix excludes replayed historical context without stripping quoted markers', () => {
+  const record = newConversation(CLAUDE_ID);
+  const marker = `[just-chat-context-end:${record.id}]`;
+  const otherMarker = '[just-chat-context-end:22222222-2222-4222-8222-222222222222]';
+  record.messages = [
+    { role: 'user', content: 'a'.repeat(1_100_000) },
+    { role: 'assistant', content: `Earlier mention of ${otherMarker} and ${marker} in history.` },
+  ];
+  const prefix = resumePrefix(record);
+  const followUp = `Please explain ${marker} and keep this trailing text.`;
+  const outgoing = `${prefix}${followUp}`;
+  assert.ok(outgoing.length > 1_100_000);
+  assert.equal(stripResumePrefix(outgoing, prefix), followUp);
+
+  // Normalized echo with collapsed whitespace inside the historical JSON still preserves follow-up quotes
+  // and does not cut early on another conversation's marker in history.
+  const normalizedEcho = outgoing.replace(/\n\s+/g, ' ');
+  assert.equal(stripResumePrefix(normalizedEcho, prefix), followUp);
+});
+
+void test('archive compacts large formatted records, recovers legacy pretty files, and rejects oversized files', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'just-chat-archive-size-'));
+  try {
+    const archive = new Archive(dir);
+    await archive.init();
+    const healthy = newConversation(CLAUDE_ID);
+    healthy.messages = [{ role: 'user', content: 'Healthy' }];
+    await archive.save(healthy);
+
+    const makeDeepFormat = (leafCount: number): AnswerFormatNode[] => {
+      const leaves: AnswerFormatNode[] = Array.from({ length: leafCount }, () => ({
+        tag: 'em',
+        children: [],
+      }));
+      let node: AnswerFormatNode = { tag: 'p', children: leaves };
+      for (let depth = 0; depth < 35; depth++) {
+        node = { tag: 'blockquote', children: [node] };
+      }
+      return [node];
+    };
+
+    // A transcript near the 2M-character limit with deeply nested formatting exceeds 16 MiB
+    // when pretty-printed; compact saving must persist a file that Archive.get() and list() reopen.
+    const nested = newConversation(CHATGPT_ID);
+    nested.messages = [
+      { role: 'user', content: 'Large formatted prompt' },
+      ...Array.from({ length: 24 }, (_, index) => ({
+        role: 'assistant' as const,
+        content: index === 0 ? 'x'.repeat(1_979_997) : 'x',
+        format: makeDeepFormat(1400),
+      })),
+    ];
+    assert.ok(Buffer.byteLength(`${JSON.stringify(nested, null, 2)}\n`, 'utf8') > 16 * 1024 * 1024);
+    await archive.save(nested);
+    const savedNested = await archive.get(nested.id);
+    assert.equal(savedNested.id, nested.id);
+    assert.equal(savedNested.messages[1]?.content.length, 1_979_997);
+
+    // Valid legacy pretty-printed file above 32 MiB (~42+ MiB, well within old writer limits)
+    // opens cleanly without mutating the source file or stripping formatting.
+    const legacy = newConversation(MISTRAL_ID);
+    legacy.messages = [
+      { role: 'user', content: 'Legacy' },
+      ...Array.from({ length: 50 }, () => ({
+        role: 'assistant' as const,
+        content: 'y',
+        format: makeDeepFormat(1400),
+      })),
+    ];
+    const legacyPretty = `${JSON.stringify(legacy, null, 2)}\n`;
+    const legacyPrettyBytes = Buffer.byteLength(legacyPretty, 'utf8');
+    assert.ok(legacyPrettyBytes > 38 * 1024 * 1024);
+    const legacyPath = path.join(dir, `${legacy.id}.json`);
+    await writeFile(legacyPath, legacyPretty);
+    const recoveredLegacy = await archive.get(legacy.id);
+    assert.equal(recoveredLegacy.id, legacy.id);
+    assert.ok(
+      recoveredLegacy.messages[1]?.role === 'assistant' && recoveredLegacy.messages[1].format,
+    );
+    const untouchedStat = await stat(legacyPath);
+    assert.equal(untouchedStat.size, legacyPrettyBytes);
+
+    // Escape-heavy prompt + multibyte formatting (~17.5 MB compact) saves and reopens with formatting intact.
+    const heavyCompact = newConversation(CLAUDE_ID);
+    heavyCompact.messages = [
+      { role: 'user', content: '\u0001'.repeat(1_950_000) },
+      {
+        role: 'assistant',
+        content: 'Formatted answer',
+        format: [{ tag: 'p', children: ['漢'.repeat(1_500_000)] }],
+      },
+    ];
+    await archive.save(heavyCompact);
+    const reopenedHeavy = await archive.get(heavyCompact.id);
+    assert.ok(
+      reopenedHeavy.messages[1]?.role === 'assistant' &&
+        Array.isArray(reopenedHeavy.messages[1].format) &&
+        reopenedHeavy.messages[1].format.length === 1,
+    );
+
+    // Non-pretty >20 MiB and any >128 MiB file are rejected before JSON parsing without hiding healthy records.
+    const oversizedNonPrettyId = '99999999-9999-4999-8999-999999999999';
+    await writeFile(
+      path.join(dir, `${oversizedNonPrettyId}.json`),
+      Buffer.alloc(20 * 1024 * 1024 + 64, 0x20),
+    );
+    const oversizedPrettyId = '88888888-8888-4888-8888-888888888888';
+    const oversizedPrettyPath = path.join(dir, `${oversizedPrettyId}.json`);
+    await writeFile(oversizedPrettyPath, '{\n');
+    await truncate(oversizedPrettyPath, 128 * 1024 * 1024 + 64);
+
+    await assert.rejects(() => archive.get(oversizedNonPrettyId), /Invalid archive file/);
+    await assert.rejects(() => archive.get(oversizedPrettyId), /Invalid archive file/);
+    if (process.platform !== 'win32') {
+      const fifoId = '77777777-7777-4777-8777-777777777777';
+      const fifoPath = path.join(dir, `${fifoId}.json`);
+      execFileSync('mkfifo', [fifoPath]);
+      await assert.rejects(() => archive.get(fifoId), /Invalid archive file/);
+    }
+    const listed = await archive.list();
+    assert.deepEqual(
+      listed.map(item => item.id).sort(),
+      [healthy.id, heavyCompact.id, legacy.id, nested.id].sort(),
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+void test('restoreSubmittedText keeps displaced multiline prompt separate from a pending follow-up', () => {
+  const firstPrompt = 'First paragraph of prompt 1.\n\nDistinct ending of prompt 1.';
+  const secondPrompt = 'Completely different second prompt.';
+  const submitted = new Map<string, string>([['turn-1', firstPrompt]]);
+  const pending = { text: secondPrompt, start: 2 };
+
+  assert.equal(matchesSubmittedText('Distinct ending of prompt 1.', firstPrompt), true);
+  assert.equal(matchesSubmittedText('Distinct ending of prompt 1.', secondPrompt), false);
+
+  const messages: SnapshotMessage[] = [
+    {
+      role: 'user',
+      content: 'Distinct ending of prompt 1.',
+      turnKey: 'turn-remounted-1',
+    },
+  ];
+  restoreSubmittedText(messages, submitted, pending, ['turn-1']);
+  assert.equal(messages[0]?.content, firstPrompt);
+
+  // Two different multiline prompts sharing the same final paragraph must not falsely assign
+  // the pending follow-up when the older collapsed bubble remounts with a fresh key.
+  const sharedFirst = 'First context paragraph.\n\nPlease summarize.';
+  const sharedSecond = 'Second context paragraph.\n\nPlease summarize.';
+  const previous: ChatMessage[] = [
+    { role: 'user', content: sharedFirst },
+    { role: 'assistant', content: 'Summary of first context.' },
+  ];
+  const sharedSubmitted = new Map<string, string>([['k1', sharedFirst]]);
+  const sharedPending = { text: sharedSecond, start: 2 };
+
+  // When anchored alongside the existing assistant reply (even with fresh keys), restore first prompt.
+  const anchoredRemount: SnapshotMessage[] = [
+    { role: 'user', content: 'Please summarize.', turnKey: 'k1-fresh' },
+    { role: 'assistant', content: 'Summary of first context.', turnKey: 'k2-fresh' },
+  ];
+  restoreSubmittedText(anchoredRemount, sharedSubmitted, sharedPending, ['k1', 'k2'], previous);
+  assert.equal(anchoredRemount[0]?.content, sharedFirst);
+
+  // When isolated in a 1-turn virtualized viewport, ambiguity must leave content unrestored
+  // so turnOffset does not append it as the pending send.
+  const isolatedSubmitted = new Map<string, string>([['k1', sharedFirst]]);
+  const isolatedRemount: SnapshotMessage[] = [
+    { role: 'user', content: 'Please summarize.', turnKey: 'k1-isolated' },
+  ];
+  const { ambiguous: isolatedAmbiguous, restoredPriorOffset: isolatedPriorOffset } =
+    restoreSubmittedText(isolatedRemount, isolatedSubmitted, sharedPending, ['k1', 'k2'], previous);
+  assert.equal(isolatedAmbiguous.has(0), true);
+  const isolatedFirst = isolatedRemount[0];
+  assert.ok(isolatedFirst);
+  assert.equal(isolatedFirst.content, 'Please summarize.');
+  assert.equal(
+    turnOffset(
+      ['k1', 'k2'],
+      ['k1-isolated'],
+      previous,
+      [{ role: 'user', content: isolatedFirst.content }],
+      sharedPending,
+      isolatedAmbiguous,
+      isolatedPriorOffset,
+    ),
+    undefined,
+  );
+
+  // Even when the new pending draft is literally "Please summarize." (matching the earlier prompt's
+  // collapsed ending) or when an updated reply accompanies the remounted collapsed bubble,
+  // ambiguity must block turnOffset from appending it as a duplicate turn.
+  const exactEndingPending = { text: 'Please summarize.', start: 2 };
+  const exactEndingRemount: SnapshotMessage[] = [
+    { role: 'user', content: 'Please summarize.', turnKey: 'k1-exact-ending' },
+  ];
+  const { ambiguous: exactEndingAmbiguous, restoredPriorOffset: exactEndingPriorOffset } =
+    restoreSubmittedText(
+      exactEndingRemount,
+      new Map<string, string>([['k1', sharedFirst]]),
+      exactEndingPending,
+      ['k1', 'k2'],
+      previous,
+    );
+  assert.equal(exactEndingAmbiguous.has(0), true);
+  assert.equal(
+    turnOffset(
+      ['k1', 'k2'],
+      ['k1-exact-ending'],
+      previous,
+      [{ role: 'user', content: 'Please summarize.' }],
+      exactEndingPending,
+      exactEndingAmbiguous,
+      exactEndingPriorOffset,
+    ),
+    undefined,
+  );
+
+  const remountWithEditedReply: SnapshotMessage[] = [
+    { role: 'user', content: 'Please summarize.', turnKey: 'k1-edited-pair' },
+    { role: 'assistant', content: 'Summary of first context (edited).', turnKey: 'k2-edited-pair' },
+  ];
+  const { ambiguous: editedPairAmbiguous } = restoreSubmittedText(
+    remountWithEditedReply,
+    new Map<string, string>([['k1', sharedFirst]]),
+    sharedPending,
+    ['k1', 'k2'],
+    previous,
+  );
+  assert.equal(editedPairAmbiguous.has(0), true);
+
+  // Repeating the exact same multiline prompt while the earlier collapsed bubble remounts with
+  // a fresh key must still stay ambiguous and not falsely append/acknowledge delivery.
+  const identicalRepeatPending = { text: sharedFirst, start: 2 };
+  const identicalRepeatRemount: SnapshotMessage[] = [
+    { role: 'user', content: 'Please summarize.', turnKey: 'k1-repeat-remount' },
+  ];
+  const { ambiguous: identicalRepeatAmbiguous, restoredPriorOffset: identicalRepeatPriorOffset } =
+    restoreSubmittedText(
+      identicalRepeatRemount,
+      new Map<string, string>([['k1', sharedFirst]]),
+      identicalRepeatPending,
+      ['k1', 'k2'],
+      previous,
+    );
+  assert.equal(identicalRepeatAmbiguous.has(0), true);
+  assert.equal(identicalRepeatRemount[0]?.content, 'Please summarize.');
+  assert.equal(
+    turnOffset(
+      ['k1', 'k2'],
+      ['k1-repeat-remount'],
+      previous,
+      [{ role: 'user', content: 'Please summarize.' }],
+      identicalRepeatPending,
+      identicalRepeatAmbiguous,
+      identicalRepeatPriorOffset,
+    ),
+    undefined,
+  );
+
+  // Repeating the same multiline draft while BOTH the earlier collapsed prompt and its unchanged
+  // answer remount with fresh keys must anchor at offset 0 (updating in place) instead of
+  // appending a duplicate turn at offset 2 and falsely acknowledging delivery.
+  const repeatedPairRemount: SnapshotMessage[] = [
+    { role: 'user', content: 'Please summarize.', turnKey: 'k1-repeat-pair' },
+    { role: 'assistant', content: 'Summary of first context.', turnKey: 'k2-repeat-pair' },
+  ];
+  const { ambiguous: repeatedPairAmbiguous, restoredPriorOffset: repeatedPairPriorOffset } =
+    restoreSubmittedText(
+      repeatedPairRemount,
+      new Map<string, string>([['k1', sharedFirst]]),
+      identicalRepeatPending,
+      ['k1', 'k2'],
+      previous,
+    );
+  assert.equal(repeatedPairRemount[0]?.content, sharedFirst);
+  const repeatedPairOffset = turnOffset(
+    ['k1', 'k2'],
+    ['k1-repeat-pair', 'k2-repeat-pair'],
+    previous,
+    [
+      { role: 'user', content: sharedFirst },
+      { role: 'assistant', content: 'Summary of first context.' },
+    ],
+    identicalRepeatPending,
+    repeatedPairAmbiguous,
+    repeatedPairPriorOffset,
+  );
+  assert.equal(repeatedPairOffset, 0);
+  const mergedRepeatedPair = mergeSessionMessages(
+    previous,
+    [
+      { role: 'user', content: sharedFirst },
+      { role: 'assistant', content: 'Summary of first context.' },
+    ],
+    repeatedPairOffset,
+  );
+  assert.equal(mergedRepeatedPair.length, 2);
+
+  // A genuine repeated exchange (e.g. "Say OK" -> "OK" repeated in a virtualized viewport with
+  // fresh keys and non-collapsed text) must append at offset 2 so all 4 messages are preserved.
+  const okPrev: ChatMessage[] = [
+    { role: 'user', content: 'Say OK' },
+    { role: 'assistant', content: 'OK' },
+  ];
+  const okRepeatSnap: SnapshotMessage[] = [
+    { role: 'user', content: 'Say OK', turnKey: 'ok-u2' },
+    { role: 'assistant', content: 'OK', turnKey: 'ok-a2' },
+  ];
+  const okPending = { text: 'Say OK', start: 2 };
+  const { ambiguous: okAmbiguous, restoredPriorOffset: okPriorOffset } = restoreSubmittedText(
+    okRepeatSnap,
+    new Map<string, string>([['ok-u1', 'Say OK']]),
+    okPending,
+    ['ok-u1', 'ok-a1'],
+    okPrev,
+  );
+  assert.equal(okPriorOffset, undefined);
+  const okOffset = turnOffset(
+    ['ok-u1', 'ok-a1'],
+    ['ok-u2', 'ok-a2'],
+    okPrev,
+    [
+      { role: 'user', content: 'Say OK' },
+      { role: 'assistant', content: 'OK' },
+    ],
+    okPending,
+    okAmbiguous,
+    okPriorOffset,
+  );
+  assert.equal(okOffset, 2);
+  assert.equal(
+    mergeSessionMessages(
+      okPrev,
+      [
+        { role: 'user', content: 'Say OK' },
+        { role: 'assistant', content: 'OK' },
+      ],
+      okOffset,
+    ).length,
+    4,
+  );
+
+  // Multiline first prompt ending in "Say OK" followed by "OK", then submitting exact "Say OK":
+  // a fresh-key ["Say OK", "OK"] viewport cannot distinguish remount vs. new pair and must NOT
+  // overwrite the prior exchange or poison the new turn key; once a distinct reply or full 4-turn
+  // viewport arrives, all 4 turns are preserved.
+  const multiOkFirst = 'Context line 1.\n\nSay OK';
+  const multiOkPrev: ChatMessage[] = [
+    { role: 'user', content: multiOkFirst },
+    { role: 'assistant', content: 'OK' },
+  ];
+  const multiOkSubmitted = new Map<string, string>([['m-u1', multiOkFirst]]);
+  const multiOkPending = { text: 'Say OK', start: 2 };
+  const multiOkAmbigSnap: SnapshotMessage[] = [
+    { role: 'user', content: 'Say OK', turnKey: 'm-u2' },
+    { role: 'assistant', content: 'OK', turnKey: 'm-a2' },
+  ];
+  const { ambiguous: multiOkAmbig, restoredPriorOffset: multiOkPrior } = restoreSubmittedText(
+    multiOkAmbigSnap,
+    multiOkSubmitted,
+    multiOkPending,
+    ['m-u1', 'm-a1'],
+    multiOkPrev,
+  );
+  assert.equal(multiOkAmbig.has(0), true);
+  assert.equal(multiOkPrior, undefined);
+  assert.equal(multiOkAmbigSnap[0]?.content, 'Say OK');
+  assert.equal(multiOkSubmitted.has('m-u2'), false);
+  assert.equal(
+    turnOffset(
+      ['m-u1', 'm-a1'],
+      ['m-u2', 'm-a2'],
+      multiOkPrev,
+      [
+        { role: 'user', content: 'Say OK' },
+        { role: 'assistant', content: 'OK' },
+      ],
+      multiOkPending,
+      multiOkAmbig,
+      multiOkPrior,
+    ),
+    undefined,
+  );
+
+  // Distinct reply for the new "Say OK" resolves ambiguity cleanly and appends at offset 2.
+  const multiOkDistinctSnap: SnapshotMessage[] = [
+    { role: 'user', content: 'Say OK', turnKey: 'm-u2' },
+    { role: 'assistant', content: 'Acknowledged, proceeding.', turnKey: 'm-a2' },
+  ];
+  const { ambiguous: distinctAmbig, restoredPriorOffset: distinctPrior } = restoreSubmittedText(
+    multiOkDistinctSnap,
+    multiOkSubmitted,
+    multiOkPending,
+    ['m-u1', 'm-a1'],
+    multiOkPrev,
+  );
+  assert.equal(distinctAmbig.size, 0);
+  assert.equal(distinctPrior, undefined);
+  const distinctOffset = turnOffset(
+    ['m-u1', 'm-a1'],
+    ['m-u2', 'm-a2'],
+    multiOkPrev,
+    [
+      { role: 'user', content: 'Say OK' },
+      { role: 'assistant', content: 'Acknowledged, proceeding.' },
+    ],
+    multiOkPending,
+    distinctAmbig,
+    distinctPrior,
+  );
+  assert.equal(distinctOffset, 2);
+  assert.equal(
+    mergeSessionMessages(
+      multiOkPrev,
+      [
+        { role: 'user', content: 'Say OK' },
+        { role: 'assistant', content: 'Acknowledged, proceeding.' },
+      ],
+      distinctOffset,
+    ).length,
+    4,
+  );
+
+  // Returning to a saved route with the same turnKey and a collapsed multiline echo must preserve
+  // the full saved prompt even if the submitted-echo map was reset.
+  const returnedSnap: SnapshotMessage[] = [
+    { role: 'user', content: 'Say OK', turnKey: 'm-u1' },
+    { role: 'assistant', content: 'OK', turnKey: 'm-a1' },
+  ];
+  restoreSubmittedText(returnedSnap, new Map(), null, ['m-u1', 'm-a1'], multiOkPrev);
+  assert.equal(returnedSnap[0]?.content, multiOkFirst);
+});
+
+void test('Archive.rename applies the title to the latest queued snapshot without losing messages', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'just-chat-archive-rename-'));
+  try {
+    const archive = new Archive(dir);
+    await archive.init();
+    const record = newConversation(CLAUDE_ID);
+    record.title = 'Initial title';
+    record.messages = [
+      { role: 'user', content: 'Turn 1' },
+      { role: 'assistant', content: 'Reply 1' },
+    ];
+    await archive.save(record);
+
+    const updated = structuredClone(record);
+    updated.messages.push(
+      { role: 'user', content: 'Turn 2' },
+      { role: 'assistant', content: 'Reply 2' },
+    );
+    const savePromise = archive.save(updated);
+    const renamePromise = archive.rename(record.id, 'Renamed cleanly');
+    await Promise.all([savePromise, renamePromise]);
+
+    const finalRecord = await archive.get(record.id);
+    assert.equal(finalRecord.title, 'Renamed cleanly');
+    assert.equal(finalRecord.messages.length, 4);
+    assert.equal(finalRecord.messages[3]?.content, 'Reply 2');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
