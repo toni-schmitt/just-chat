@@ -40,8 +40,11 @@ export function fixture(provider, signingIn = false) {
   const headerHTML = provider === 'mistral'
     ? '<header><a id="private-label" href="/work" aria-label="Exit temporary chat">Exit</a></header>'
     : provider === 'gemini'
-      ? `<bard-sidenav><button id="sidebar-temp" data-test-id="temp-chat-button" aria-pressed="true" aria-label="Temporary chat">Temporary chat</button></bard-sidenav><top-bar-actions><div class="top-bar-actions"><div class="center-section"><span id="private-label">${privateLabel}</span></div></div></top-bar-actions>`
+      ? `<bard-sidenav><button id="sidebar-temp" data-test-id="temp-chat-button" aria-pressed="true" aria-label="Temporary chat">Temporary chat</button></bard-sidenav><top-bar-actions><div class="top-bar-actions"><div class="right-section"><div id="temp-off-wrap" data-test-id="temp-chat-button-container"><temp-chat-button><button aria-label="Turn off temporary chat"></button></temp-chat-button></div></div></div></top-bar-actions>`
       : `<header><span id="private-label">${privateLabel}</span></header>`;
+  const messagesContainer = provider === 'gemini'
+    ? `<infinite-scroller id="messages" data-test-id="chat-history-container"><div id="private-label" class="temporary-chat-header" hidden><span class="info-text">${privateLabel}</span></div></infinite-scroller>`
+    : '<div id="messages"></div>';
   const content = provider === 'chatgpt'
     ? '<textarea id="prompt-textarea"></textarea>'
     : provider === 'gemini'
@@ -50,7 +53,7 @@ export function fixture(provider, signingIn = false) {
   const sendButton = provider === 'gemini'
     ? '<button class="send-button" aria-label="Send message">Send</button>'
     : '<button aria-label="Send message">Send</button>';
-  return `<!doctype html><html><head><title>Provider fixture — not a live account</title></head><body>${headerHTML}<main><div id="messages"></div>${content}${sendButton}</main><script>
+  return `<!doctype html><html><head><title>Provider fixture — not a live account</title></head><body>${headerHTML}<main>${messagesContainer}${content}${sendButton}</main><script>
     const isGemini = ${JSON.stringify(provider === 'gemini')};
     if (isGemini) {
       fetch('/_/BardChatUi/data/batchexecute?rpcids=aPya6c&source-path=%2Fapp', {
@@ -64,8 +67,11 @@ export function fixture(provider, signingIn = false) {
       const userText = box.value ?? box.innerText;
       const user = document.createElement(isGemini ? 'user-query' : 'div');
       if (isGemini) {
-        // Mirror live Gemini recording transition: sidebar temp-chat-button becomes unpressed on send while top-bar-actions stays active.
+        // Mirror exact live Gemini transition: "Turn off temporary chat" button is removed,
+        // sidebar temp-chat-button becomes unpressed, and .temporary-chat-header becomes visible.
+        document.querySelector('#temp-off-wrap')?.remove();
         document.querySelector('#sidebar-temp')?.setAttribute('aria-pressed', 'false');
+        document.querySelector('#private-label')?.removeAttribute('hidden');
         const body = document.createElement('div'); body.className = 'query-text';
         const sr = document.createElement('h5'); sr.className = 'cdk-visually-hidden'; sr.textContent = 'You said ' + userText;
         const line = document.createElement('p'); line.className = 'query-text-line'; line.textContent = userText;

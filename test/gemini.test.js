@@ -91,6 +91,7 @@ test('Gemini Temporary Chat verifies active native controls and labels and resis
     '<div role="dialog"><h1>Temporary chat</h1></div>',
     '<user-query><h1>Temporary chat</h1></user-query>',
     '<model-response><h1>Temporary chat</h1></model-response>',
+    '<model-response><div class="temporary-chat-header"><span class="info-text">Temporary Chat</span></div></model-response>',
     '<model-response><temp-chat-banner>Temporary chat</temp-chat-banner></model-response>',
     '<div data-test-id="model-response"><header><span>Temporary chat</span></header></div>',
     '<rich-textarea><div contenteditable="true">Temporary chat</div></rich-textarea>',
@@ -107,16 +108,23 @@ test('Gemini Temporary Chat verifies active native controls and labels and resis
     assert.equal(adapter.privateState().verified, false);
   }
 
-  // Recording transition: after sending in Temporary Chat, sidebar temp-chat-button becomes unpressed
-  // while top-bar-actions .center-section shows "Temporary Chat"; leaving removes the top-bar label and re-locks.
+  // Recording transition: before send Gemini shows <temp-chat-button aria-label="Turn off temporary chat"> in top-bar-actions;
+  // after sending, Gemini removes that button and inserts <div class="temporary-chat-header"><span class="info-text">Temporary Chat</span></div>
+  // inside infinite-scroller[data-test-id="chat-history-container"] while sidebar temp-chat-button is unpressed.
   {
     const { document, adapter } = geminiPage(`
       <bard-sidenav><button id="temp" data-test-id="temp-chat-button" aria-pressed="true" aria-label="Temporary chat">Temporary chat</button></bard-sidenav>
-      <top-bar-actions><div class="top-bar-actions"><div class="center-section"><span id="title">Temporary Chat</span></div></div></top-bar-actions>`);
+      <top-bar-actions><div class="top-bar-actions"><div class="right-section"><div id="tbtn" data-test-id="temp-chat-button-container"><temp-chat-button><button aria-label="Turn off temporary chat"></button></temp-chat-button></div></div></div></top-bar-actions>
+      <infinite-scroller id="hist" data-test-id="chat-history-container"></infinite-scroller>`);
     assert.equal(adapter.privateState().verified, true);
+    document.querySelector('#tbtn').remove();
     document.querySelector('#temp').setAttribute('aria-pressed', 'false');
+    const hdr = document.createElement('div');
+    hdr.className = 'temporary-chat-header';
+    hdr.innerHTML = '<span class="info-text">Temporary Chat</span>';
+    document.querySelector('#hist').prepend(hdr);
     assert.equal(adapter.privateState().verified, true);
-    document.querySelector('#title').remove();
+    hdr.remove();
     assert.equal(adapter.privateState().verified, false);
   }
 });

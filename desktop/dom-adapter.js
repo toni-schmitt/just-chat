@@ -110,7 +110,7 @@ export function createAdapter(provider, doc, win) {
       if (explicitOff) return { verified: false, evidence: 'Temporary chat toggle is off' };
       // Dedicated active-only top-bar indicators remain visible during an active
       // Temporary Chat even after the sidebar "Temporary chat" launcher becomes unpressed.
-      const activeTopBarLabels = all('top-bar-actions *, [data-test-id="temporary-chat-label"], [data-testid="temporary-chat-label"], [data-test-id="temp-chat-indicator"], [data-test-id="temp-chat-header"], temp-chat-header, temporary-chat-indicator');
+      const activeTopBarLabels = all('top-bar-actions *, [data-test-id="chat-history-container"] > .temporary-chat-header, .temporary-chat-header, [data-test-id="temporary-chat-label"], [data-testid="temporary-chat-label"], [data-test-id="temp-chat-indicator"], [data-test-id="temp-chat-header"], temp-chat-header, temporary-chat-indicator');
       for (const label of activeTopBarLabels) {
         if (!chrome(label) || !/^temporary chat$/i.test(text(label))) continue;
         if (label.closest('a[href], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"]')) continue;
