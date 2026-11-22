@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2024"],
+    "types": ["node"],
+    "rootDir": ".",
+    "outDir": "../../.tsbuild/desktop",
+    "tsBuildInfoFile": "../../.tsbuild/desktop.tsbuildinfo"
+  },
+  "references": [{ "path": "../shared" }],
+  "include": ["./**/*.ts"]
+}

@@ -1,0 +1,4874 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { readFile, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  app,
+  BaseWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeTheme,
+  session,
+  shell,
+  webContents,
+  WebContentsView,
+  webFrameMain,
+  type DownloadItem,
+  type Event as ElectronEvent,
+  type Input,
+  type IpcMainEvent,
+  type IpcMainInvokeEvent,
+  type Session,
+  type WebContents,
+  type WebPreferences,
+} from 'electron';
+import { z } from 'zod';
+import { sourceURL } from '../shared/answer-format.ts';
+import { CHATGPT_ID, CLAUDE_ID, type ConversationId, type ProviderId } from '../shared/ids.ts';
+import {
+  assembleSnapshotPayload,
+  historyToggleArgsSchema,
+  IPC_CHANNELS,
+  parseActionRequest,
+  parseActionResult,
+  providerBlockedPayloadSchema,
+  providerBoundsArgsSchema,
+  providerFileEndedPayloadSchema,
+  providerFileOpeningPayloadSchema,
+  providerFileReadyArgsSchema,
+  providerFlushedPayloadSchema,
+  providerReplyArgsSchema,
+  providerResultClosedPayloadSchema,
+  providerResultHeightArgsSchema,
+  providerSnapshotPayloadSchema,
+  providerStatePayloadSchema,
+  providerWidgetLayoutArgsSchema,
+  type ActionMap,
+  type ActionName,
+  type JustChatInvoke,
+  type ProviderCommandRequest,
+  type ProviderReplyData,
+  type ShortcutCommand,
+} from '../shared/ipc.ts';
+import {
+  composerControlKindSchema,
+  MAX_CONVERSATION_MESSAGES,
+  MAX_CONVERSATION_TEXT,
+  type AppScreen,
+  type Bounds,
+  type ChatMessage,
+  type ComposerControl,
+  type ComposerControlOption,
+  type ConversationRecord,
+  type PublicState,
+  type RecordSummary,
+  type SetupState,
+  type SnapshotMessage,
+} from '../shared/models.ts';
+import {
+  claudeSignInURL,
+  isAuthURL,
+  isProviderURL,
+  nativeConversationKey,
+  providerFor,
+  PROVIDERS,
+  type ProviderConfig,
+} from '../shared/providers.ts';
+import { firstNonEmpty } from '../shared/strings.ts';
+import { readAppearance, saveAppearance } from './appearance.ts';
+import {
+  Archive,
+  isExactSubmittedMatch,
+  markdown,
+  matchesSubmittedText,
+  mergeSessionMessages,
+  mergeSnapshot,
+  newConversation,
+  reconcileUserEchoes,
+  recordSummary,
+  restoreSubmittedText,
+  resumePrefix,
+  stripResumePrefix,
+  turnOffset,
+  validateMessages,
+} from './archive.ts';
+import { createDownloadedPreview } from './downloaded-preview.ts';
+import { createHistory, type HistoryController } from './history.ts';
+import { requestDecision } from './network-policy.ts';
+import { readSetup, saveSetup } from './setup.ts';
+import { installedStoragePaths, projectStoragePaths } from './storage.ts';
+import {
+  loadPrivateProvidersHarness,
+  loadSmokeHarness,
+  type ActiveDelivery,
+  type LiveSession,
+  type SnapshotAckTarget,
+  type StaleRouteEntry,
+  type UnsavedCloseGuard,
+} from './test-hooks.ts';
+import { registerWidgetFrames } from './widget-frames.ts';
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function errorCode(error: unknown): string | undefined {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof error.code === 'string'
+  ) {
+    return error.code;
+  }
+  return undefined;
+}
+
+const distRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const sourceRoot = path.resolve(distRoot, '..');
+const appIcon = path.join(sourceRoot, 'assets', 'icon.png');
+const preloadPath = path.join(distRoot, 'preload', 'preload.cjs');
+const providerPreloadPath = path.join(distRoot, 'preload', 'provider-preload.cjs');
+const widgetFrameScript = readFileSync(path.join(distRoot, 'preload', 'widget-frame.js'), 'utf8');
+const widgetRelayScript = readFileSync(path.join(distRoot, 'preload', 'widget-relay.js'), 'utf8');
+const accountControlScript = readFileSync(
+  path.join(distRoot, 'preload', 'account-control.js'),
+  'utf8',
+);
+
+const privateCheck = process.argv.includes('--test-private-providers');
+const developmentRoot = app.isPackaged
+  ? privateCheck
+    ? mkdtempSync(path.join(app.getPath('temp'), 'just-chat-qa-'))
+    : null
+  : path.resolve(
+      firstNonEmpty(process.env['JUST_CHAT_PROJECT_DIR'], path.join(sourceRoot, '.local')),
+    );
+const smoke = process.argv.includes('--smoke-test') && !app.isPackaged;
+if (smoke || privateCheck || process.argv.includes('--check-package')) {
+  process.on('uncaughtException', error => {
+    console.error(error);
+    process.exit(1);
+  });
+}
+const liveCheck = process.argv.includes('--live-check') && !app.isPackaged;
+const checks = ['--smoke-test', '--test-private-providers', '--live-check', '--check-package'];
+const reviewCheck =
+  privateCheck &&
+  process.argv.includes('--sailfish') &&
+  process.argv.includes('--review-after-check');
+const hiddenCheck =
+  !reviewCheck &&
+  (smoke || privateCheck || liveCheck || process.argv.includes('--check-package')) &&
+  !process.argv.includes('--show-window');
+const visualCheck =
+  privateCheck && process.argv.includes('--sailfish') && process.argv.includes('--show-window');
+const manualCheck = visualCheck && process.argv.includes('--manual-scroll');
+const checkWindowOptions =
+  hiddenCheck || visualCheck || reviewCheck
+    ? {
+        show: false,
+        focusable: manualCheck,
+        skipTaskbar: !manualCheck,
+        ...(reviewCheck ? { opacity: 0 } : {}),
+      }
+    : {};
+if ((hiddenCheck || visualCheck || reviewCheck) && process.platform === 'darwin') {
+  app.setActivationPolicy('accessory');
+}
+
+const installed = installedStoragePaths({
+  home: app.getPath('home'),
+  windowsAppData: process.platform === 'win32' ? app.getPath('appData') : undefined,
+});
+const paths = developmentRoot ? projectStoragePaths(developmentRoot, smoke) : installed;
+// Opt-in verification uses the installed app's account sessions and instance lock.
+// All test conversations and diagnostics stay in the development workspace.
+const { userData, sessionData } = privateCheck ? installed : paths;
+const { logs, crashDumps } = paths;
+const chats =
+  privateCheck && developmentRoot
+    ? path.join(developmentRoot, 'tooling', 'private-test-chats')
+    : paths.chats;
+
+for (const directory of [userData, sessionData, logs, crashDumps]) {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+}
+app.setName('Just Chat');
+app.setPath('userData', userData);
+app.setPath('sessionData', sessionData);
+app.setPath('crashDumps', crashDumps);
+app.setAppLogsPath(logs);
+// On macOS momentum scrolls can move the scrolling layer independently of
+// the embedded document's surface. Commit their offsets in the same frame.
+if (process.platform === 'darwin') app.commandLine.appendSwitch('disable-threaded-scrolling');
+app.commandLine.appendSwitch('disable-http-cache');
+app.commandLine.appendSwitch('disable-background-networking');
+if (!smoke && !liveCheck && !app.requestSingleInstanceLock()) {
+  if (privateCheck) {
+    console.error('Close the installed Just Chat window before checking its provider sessions.');
+  }
+  app.exit(privateCheck ? 1 : 0);
+}
+app.on('second-instance', (_event, argv) => {
+  if (!win || hiddenCheck || argv.some(arg => checks.includes(arg))) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+});
+
+interface AuthSession {
+  readonly id: string;
+  readonly provider: ProviderId;
+  readonly view: WebContentsView;
+  bounds: Bounds | null;
+  loading: boolean;
+  error: string;
+}
+
+interface GuestMountRequest {
+  readonly provider: ProviderConfig;
+  readonly ses: Session;
+  readonly partition: string;
+  readonly src: string;
+  attaching?: boolean;
+  readonly finish: (contents: WebContents) => void;
+}
+
+const archive = new Archive(chats);
+let win: BaseWindow | null = null;
+let shellView: WebContentsView | null = null;
+let shellContents: WebContents | null = null;
+let history: HistoryController | null = null;
+let historySelection: ConversationId | null = null;
+let current: LiveSession | null = null;
+let screen: AppScreen = 'setup';
+let setup: SetupState = { step: 'welcome', confirmed: [] };
+let auth: AuthSession | null = null;
+let records: RecordSummary[] = [];
+let notice = '';
+let lastError = '';
+let allowQuit = false;
+let shutdownInProgress = false;
+
+function requestShutdown(event: ElectronEvent): void {
+  if (allowQuit) return;
+  event.preventDefault();
+  if (shutdownInProgress) return;
+  shutdownInProgress = true;
+  flushCurrent()
+    .then(() => {
+      allowQuit = true;
+      app.quit();
+    })
+    .catch((error: unknown) => {
+      shutdownInProgress = false;
+      fail(error);
+    });
+}
+const configuredSessions = new Set<string>();
+const fixtureSessions = new Set<ProviderId>();
+const authPopups = new Set<number>();
+const localPagePath = path.join(distRoot, 'renderer', 'index.html');
+const localPage = pathToFileURL(localPagePath).href;
+
+function requireWindow(): BaseWindow {
+  if (!win || win.isDestroyed()) throw new Error('Application window is unavailable.');
+  return win;
+}
+
+function requireShellContents(): WebContents {
+  if (!shellContents || shellContents.isDestroyed()) {
+    throw new Error('Application shell is unavailable.');
+  }
+  return shellContents;
+}
+
+function publicState(): PublicState {
+  const lastMsg = current?.record.messages.at(-1);
+  const needsResend = Boolean(
+    current?.accountChanged &&
+    current.submittedText &&
+    (current.delivery ?? lastMsg?.role === 'user'),
+  );
+  const limitUnanswered = Boolean(
+    current?.verified &&
+    current.usageLimit &&
+    !current.generating &&
+    !current.delivery &&
+    current.submittedText &&
+    lastMsg?.role === 'user' &&
+    lastMsg.content === current.submittedText,
+  );
+  const currentState = current
+    ? {
+        id: current.record.id,
+        sessionId: current.sessionId,
+        provider: current.record.provider,
+        title: current.record.title,
+        verified: current.verified,
+        evidence: current.evidence,
+        loading: current.loading,
+        preparedPrefix:
+          current.contextReady && !current.sessionMessages.length && !current.delivery
+            ? current.prefix
+            : '',
+        messages: current.record.messages,
+        liveKeys: current.liveKeys,
+        panel: current.panel,
+        fileTitle: current.fileTitle,
+        ...(current.panel === 'file' && current.filePreview
+          ? { filePreviewId: current.filePreview.id }
+          : {}),
+        ...(current.fileOpening ? { openingFile: current.resultKey } : {}),
+        panelVersion: current.panelVersion,
+        resultKey: current.resultKey,
+        resultHeight: current.resultHeight,
+        composerReady: current.composerReady,
+        generating: current.generating,
+        sending: current.sending,
+        activity: current.verified && current.generating ? current.activity : '',
+        usageLimit: current.verified ? current.usageLimit : '',
+        controls: current.verified ? current.controls : [],
+        checkingAfterSend: Boolean(current.verificationTimer && !current.verified),
+        missingMessage:
+          needsResend || limitUnanswered
+            ? current.submittedText
+            : current.delivery?.missing
+              ? current.delivery.text
+              : '',
+        deliveryIssue:
+          current.deliveryIssue ||
+          (needsResend ? 'Your ChatGPT account changed. Send your message again.' : ''),
+        savedAt: current.savedAt,
+        count: current.record.messages.length,
+        resumed: current.baseline.length > 0,
+        baselineCount: current.baseline.length,
+        contextReady: current.contextReady,
+        needsContext: current.baseline.length > 0 && !current.contextReady,
+      }
+    : null;
+
+  return {
+    providers: Object.values(PROVIDERS),
+    records,
+    screen,
+    notice,
+    error: lastError,
+    archivePath: archive.directory,
+    appearance: nativeTheme.themeSource,
+    setup,
+    auth: auth
+      ? {
+          id: auth.id,
+          provider: auth.provider,
+          loading: auth.loading,
+          error: auth.error,
+          host: URL.parse(auth.view.webContents.getURL())?.hostname ?? '',
+        }
+      : null,
+    current: currentState,
+  };
+}
+
+function publish(): void {
+  if (win && !win.isDestroyed() && shellContents && !shellContents.isDestroyed()) {
+    shellContents.send(IPC_CHANNELS.appState, publicState());
+    history?.update();
+  }
+}
+
+async function refresh(): Promise<void> {
+  records = await archive.list();
+  publish();
+}
+
+function updateSavedRecord(record: ConversationRecord): void {
+  records = [recordSummary(record), ...records.filter(item => item.id !== record.id)].sort((a, b) =>
+    b.updatedAt.localeCompare(a.updatedAt),
+  );
+  publish();
+}
+
+function notify(message: string): void {
+  notice = message;
+  publish();
+}
+
+function fail(error: unknown): void {
+  lastError = errorMessage(error);
+  publish();
+}
+
+function setVisible(): void {
+  const target =
+    auth ?? (screen === 'provider' && current?.panel === 'file' ? current.filePreview : null);
+  if (!target || !win || win.isDestroyed() || !shellView || !shellContents) return;
+  const bounds = target.bounds;
+  if (!bounds) {
+    target.view.setVisible(false);
+    return;
+  }
+  const size = win.getContentSize();
+  const width = size[0] ?? 0;
+  const height = size[1] ?? 0;
+  const zoom = shellContents.getZoomFactor();
+  const x = Math.max(0, Math.round(bounds.x * zoom));
+  const y = Math.max(0, Math.round(bounds.y * zoom));
+  const right = Math.min(width, Math.round((bounds.x + bounds.width) * zoom));
+  const bottom = Math.min(height, Math.round((bounds.y + bounds.height) * zoom));
+  if (right <= x || bottom <= y) {
+    target.view.setVisible(false);
+    return;
+  }
+  const layers = win.contentView.children;
+  if (layers.indexOf(target.view) < layers.indexOf(shellView)) {
+    win.contentView.addChildView(target.view, layers.indexOf(shellView) + 1);
+  }
+  target.view.setBounds({ x, y, width: right - x, height: bottom - y });
+  target.view.setVisible(true);
+}
+
+// Native child views sit above the shell DOM, including dialogs and popovers.
+ipcMain.on(IPC_CHANNELS.appProviderBounds, (event, rawId: unknown, rawBounds: unknown) => {
+  const target = auth ?? current?.filePreview ?? null;
+  if (!isLocalSender(event) || !target) return;
+  const parsed = providerBoundsArgsSchema.safeParse([rawId, rawBounds]);
+  if (!parsed.success) return;
+  const [id, bounds] = parsed.data;
+  if (target.id !== id) return;
+  target.bounds = bounds;
+  setVisible();
+});
+
+ipcMain.on(IPC_CHANNELS.appFocusProvider, event => {
+  const target = auth ?? current?.filePreview ?? null;
+  if (!isLocalSender(event)) return;
+  if (target?.view.getVisible()) target.view.webContents.focus();
+  else if (screen === 'provider' && current?.panel) current.contents.focus();
+});
+
+ipcMain.on(IPC_CHANNELS.appHistoryToggle, (event, rawOpen: unknown, rawAnchor: unknown) => {
+  if (!isLocalSender(event) || screen === 'setup' || auth || !history) return;
+  const parsed = historyToggleArgsSchema.safeParse([rawOpen, rawAnchor]);
+  if (!parsed.success) return;
+  const [open, anchor] = parsed.data;
+  void history.setOpen(open, { anchor, restoreFocus: !open });
+});
+
+ipcMain.on(IPC_CHANNELS.appHistoryAction, (event, rawName: unknown, rawId: unknown) => {
+  history?.action(event, rawName, rawId);
+});
+
+function shellShortcut(command: ShortcutCommand): void {
+  if (!win || win.isDestroyed() || !shellContents || shellContents.isDestroyed()) return;
+  shellContents.focus();
+  shellContents.send(IPC_CHANNELS.appShortcut, command);
+}
+
+function handleShellShortcut(event: ElectronEvent, input: Input, fromProvider = false): void {
+  if (input.type !== 'keyDown' || input.alt || input.shift) return;
+  const modifier = process.platform === 'darwin' ? input.meta : input.control;
+  const key = input.key.toLowerCase();
+  if (modifier && (key === 'k' || key === 'n')) {
+    event.preventDefault();
+    shellShortcut(key === 'k' ? 'search' : 'new');
+  } else if (key === 'f6' && fromProvider) {
+    event.preventDefault();
+    shellShortcut('toolbar');
+  }
+}
+
+function isLocalSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
+  return (
+    shellContents !== null &&
+    event.sender === shellContents &&
+    event.senderFrame === shellContents.mainFrame &&
+    event.senderFrame.url === localPage
+  );
+}
+
+function isCurrentSender(event: IpcMainEvent): boolean {
+  return (
+    current !== null &&
+    event.sender === current.contents &&
+    event.senderFrame === event.sender.mainFrame &&
+    isProviderURL(providerFor(current.record.provider), event.senderFrame.url)
+  );
+}
+
+function previewDownload(event: ElectronEvent, item: DownloadItem, contents: WebContents): void {
+  const target = current;
+  const title = item.getFilename();
+  const maxBytes = 8 * 1024 * 1024;
+  const mime = (item.getMimeType().split(';')[0] ?? '').toLowerCase();
+  if (
+    target?.contents !== contents ||
+    !target.fileOpening ||
+    target.fileDownload ||
+    screen !== 'provider' ||
+    !/\.(?:html?|svg)$/i.test(title) ||
+    ![
+      'text/html',
+      'application/xhtml+xml',
+      'image/svg+xml',
+      'application/octet-stream',
+      '',
+    ].includes(mime) ||
+    item.getTotalBytes() > maxBytes
+  ) {
+    event.preventDefault();
+    return;
+  }
+  let directory: string;
+  try {
+    directory = mkdtempSync(path.join(app.getPath('temp'), 'just-chat-html-'));
+  } catch (error: unknown) {
+    event.preventDefault();
+    target.fileOpening = false;
+    if (!target.contents.isDestroyed()) target.contents.send(IPC_CHANNELS.providerFileCancel);
+    fail(error);
+    return;
+  }
+  const filename = path.join(directory, 'preview.html');
+  const key = target.resultKey;
+  const download = {
+    cancel: () => {
+      item.cancel();
+    },
+  };
+  target.fileDownload = download;
+  item.setSavePath(filename);
+  item.on('updated', () => {
+    if (item.getReceivedBytes() > maxBytes) item.cancel();
+  });
+  const deadline = setTimeout(() => {
+    download.cancel();
+  }, 30000);
+  const stillOpen = (): boolean =>
+    current === target && target.resultKey === key && target.fileDownload === download;
+  item.once('done', (_event, status) => {
+    clearTimeout(deadline);
+    download.cancel = () => undefined;
+    void (async () => {
+      try {
+        if (!stillOpen()) return;
+        if (status !== 'completed' || item.getReceivedBytes() > maxBytes) {
+          throw new Error('Couldn’t open that file. Click the file card to try again.');
+        }
+        const body = await readFile(filename);
+        if (!stillOpen()) return;
+        const preview = createDownloadedPreview(requireWindow(), body);
+        target.filePreview = preview;
+        await preview.ready;
+        if (!stillOpen()) return;
+        target.fileDownload = null;
+        target.fileOpening = false;
+        if (!target.contents.isDestroyed()) target.contents.send(IPC_CHANNELS.providerFileCancel);
+        target.panel = 'file';
+        target.fileTitle = title.slice(0, 120);
+        publish();
+      } catch (error: unknown) {
+        if (stillOpen()) {
+          target.filePreview?.close();
+          target.filePreview = null;
+          target.fileDownload = null;
+          target.fileOpening = false;
+          if (!target.contents.isDestroyed()) {
+            target.contents.send(IPC_CHANNELS.providerFileCancel);
+          }
+          fail(error);
+        }
+      } finally {
+        if (stillOpen()) {
+          const wasOpening = target.fileOpening;
+          target.fileDownload = null;
+          target.fileOpening = false;
+          if (!target.contents.isDestroyed()) {
+            target.contents.send(IPC_CHANNELS.providerFileCancel);
+          }
+          if (wasOpening) publish();
+        }
+        await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+      }
+    })();
+  });
+}
+
+function getSession(provider: ProviderConfig): Session {
+  const partition = `persist:just-chat-${provider.id}`;
+  const ses = session.fromPartition(partition, { cache: false });
+  if (!configuredSessions.has(partition)) {
+    configuredSessions.add(partition);
+    ses.setPermissionRequestHandler((_contents, _permission, callback) => {
+      callback(false);
+    });
+    ses.setPermissionCheckHandler(() => false);
+    ses.on('will-download', previewDownload);
+    ses.webRequest.onBeforeRequest(
+      { urls: provider.hosts.map(host => `https://${host}/*`) },
+      (details, callback) => {
+        void (async () => {
+          const target = current;
+          const sameSession =
+            target?.record.provider === provider.id && details.webContentsId === target.contents.id;
+          const currentUrl = sameSession ? target.contents.getURL() : '';
+          const isMainFrame = details.frame
+            ? details.frame.parent === null &&
+              (!sameSession || details.frame === target.contents.mainFrame)
+            : details.resourceType === 'mainFrame';
+          if (
+            sameSession &&
+            isMainFrame &&
+            details.resourceType === 'mainFrame' &&
+            !target.verified &&
+            (isSignInURL(provider, details.url) || isProviderAuthStepURL(provider, details.url))
+          ) {
+            target.signInNavigation = true;
+          }
+          const signingIn =
+            details.webContentsId !== undefined &&
+            (details.webContentsId === auth?.view.webContents.id ||
+              authPopups.has(details.webContentsId) ||
+              (sameSession &&
+                !target.verified &&
+                (isSignInURL(provider, currentUrl) ||
+                  isProviderAuthStepURL(provider, currentUrl) ||
+                  target.nativeKey.startsWith('auth:') ||
+                  target.signInNavigation)));
+          const canSend = sameSession && (!target.baseline.length || target.contextReady);
+          let result = requestDecision(provider, details, canSend && target.verified, {
+            signingIn,
+          });
+          // The first turn can replace a provider's header during an in-page navigation.
+          // Hold the original request only for the verified document that initiated send.
+          if (
+            result.cancel &&
+            canSend &&
+            target.documentVersion === target.sentDocumentVersion &&
+            (target.sending || Boolean(target.verificationTimer)) &&
+            Date.now() - target.sentAt < 10000 &&
+            !target.verified &&
+            !requestDecision(provider, details, true).cancel
+          ) {
+            const documentVersion = target.documentVersion;
+            const recordId = target.record.id;
+            const isVerified = (session: LiveSession): boolean => session.verified;
+            try {
+              await providerCommand(target, 'verify');
+              if (
+                current === target &&
+                target.record.id === recordId &&
+                target.documentVersion === documentVersion &&
+                isVerified(target)
+              ) {
+                result = requestDecision(provider, details, true);
+              }
+            } catch {
+              /* A missing indicator leaves the request blocked. */
+            }
+          }
+          callback({ cancel: result.cancel });
+          if (
+            result.reason &&
+            !auth &&
+            screen === 'provider' &&
+            current &&
+            details.webContentsId === current.contents.id
+          ) {
+            if (current.delivery || Date.now() - current.sentAt < 10000) {
+              current.deliveryIssue = result.reason;
+              publish();
+            } else {
+              notify(result.reason);
+            }
+          }
+        })();
+      },
+    );
+  }
+  return ses;
+}
+
+interface PendingDeleteState {
+  session: LiveSession | null;
+  suppressed: {
+    readonly revision: number;
+    readonly record: ConversationRecord;
+    readonly ack?: SnapshotAckTarget;
+    readonly clearsOverflowId?: string;
+  } | null;
+  deferredAck: {
+    readonly session: LiveSession;
+    readonly revision: number;
+    readonly ack: SnapshotAckTarget;
+  } | null;
+}
+
+const pendingDeletes = new Map<ConversationId, PendingDeleteState>();
+const deletedRecordIds = new Set<ConversationId>();
+const committedTitles = new Map<ConversationId, string>();
+
+function recordSuppressedSave(
+  pendingDelete: PendingDeleteState,
+  target: LiveSession,
+  revision: number,
+  record: ConversationRecord,
+  ack?: SnapshotAckTarget,
+  clearsOverflowId?: string,
+): void {
+  if (!pendingDelete.suppressed || revision > pendingDelete.suppressed.revision) {
+    pendingDelete.session = target;
+    pendingDelete.suppressed = {
+      revision,
+      record,
+      ...(ack ? { ack } : {}),
+      ...(clearsOverflowId !== undefined ? { clearsOverflowId } : {}),
+    };
+  }
+}
+
+function isDeletionBlocked(id: ConversationId): boolean {
+  return pendingDeletes.has(id) || deletedRecordIds.has(id);
+}
+
+function hasActiveDelivery(target: LiveSession): boolean {
+  return target.sending || (target.delivery !== null && !target.delivery.missing);
+}
+
+const MAX_STALE_ROUTE_TRANSCRIPTS = 8;
+const MAX_STALE_TURN_KEYS = 512;
+
+function setStaleTurnKey(
+  target: LiveSession,
+  key: string,
+  entry: {
+    readonly originRouteKey: string | null;
+    readonly contentOnly: boolean;
+    readonly content?: string;
+  },
+): void {
+  target.staleTurnKeys.delete(key);
+  target.staleTurnKeys.set(key, entry);
+  while (target.staleTurnKeys.size > MAX_STALE_TURN_KEYS) {
+    const oldest = target.staleTurnKeys.keys().next().value;
+    if (oldest === undefined) break;
+    target.staleTurnKeys.delete(oldest);
+  }
+}
+
+function isPersistentRouteKey(key: string): boolean {
+  return (
+    key !== 'new' && key !== 'temporary' && !key.startsWith('other:') && !key.startsWith('auth:')
+  );
+}
+
+function isProviderSignInPath(pathname: string): boolean {
+  return /^\/(?:login|logout|signup|signin|auth|oauth|api\/auth)(?:\/|$)/i.test(pathname);
+}
+
+function isProviderAuthStepPath(pathname: string): boolean {
+  return /^\/(?:magic[-_]link|verify|callback|sso)(?:\/|$)/i.test(pathname);
+}
+
+function isProviderAuthStepURL(provider: ProviderConfig, url: string): boolean {
+  if (!isProviderURL(provider, url)) return false;
+  try {
+    return isProviderAuthStepPath(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
+function isSignInURL(provider: ProviderConfig, url: string): boolean {
+  if (isAuthURL(url)) return true;
+  if (!isProviderURL(provider, url)) return false;
+  try {
+    return isProviderSignInPath(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
+function isCommittedProviderDocument(target: LiveSession): boolean {
+  if (target.contents.isDestroyed()) return false;
+  const provider = providerFor(target.record.provider);
+  const url = target.contents.getURL();
+  return (
+    isProviderURL(provider, url) &&
+    !isSignInURL(provider, url) &&
+    !isProviderAuthStepURL(provider, url) &&
+    !target.nativeKey.startsWith('auth:')
+  );
+}
+
+function isProviderDocument(target: LiveSession, allowPendingNavigation = false): boolean {
+  if (target.signInNavigation || (!allowPendingNavigation && target.pendingNavigation)) {
+    return false;
+  }
+  return isCommittedProviderDocument(target);
+}
+
+function persistedConversationSignature(messages: readonly ChatMessage[]): string {
+  return JSON.stringify(
+    messages.map(m =>
+      m.role === 'user'
+        ? { role: 'user', content: m.content }
+        : {
+            role: 'assistant',
+            content: m.content,
+            ...(m.format ? { format: m.format } : {}),
+            ...(m.hasLiveResult ? { hasLiveResult: true } : {}),
+          },
+    ),
+  );
+}
+
+function buildUnsavedCloseGuard(record: ConversationRecord): UnsavedCloseGuard {
+  return {
+    recordId: record.id,
+    baselineSignature: persistedConversationSignature(record.messages),
+    baselineCount: record.messages.length,
+  };
+}
+
+function recordSatisfiesUnsavedCloseGuard(
+  saved: ConversationRecord,
+  guard: UnsavedCloseGuard,
+): boolean {
+  if (saved.id !== guard.recordId) return false;
+  if (saved.messages.length < guard.baselineCount) return false;
+  return persistedConversationSignature(saved.messages) !== guard.baselineSignature;
+}
+
+const nativeShowMessageBoxDescriptor = Object.getOwnPropertyDescriptor(dialog, 'showMessageBox');
+
+function canPromptMessageBox(): boolean {
+  return Boolean(
+    win &&
+    (win.isVisible() ||
+      Object.getOwnPropertyDescriptor(dialog, 'showMessageBox')?.value !==
+        nativeShowMessageBoxDescriptor?.value),
+  );
+}
+
+async function confirmOrRejectUnsavedClose(target: LiveSession): Promise<void> {
+  if (win && canPromptMessageBox()) {
+    const answer = await dialog.showMessageBox(win, {
+      type: 'warning',
+      buttons: ['Stay here', 'Discard unsaved text'],
+      defaultId: 0,
+      cancelId: 0,
+      message: 'Leave without saving the latest reply?',
+      detail:
+        'Earlier saved messages stay in History. Return to that chat to save the rest, or discard the unsaved part now.',
+    });
+    if (answer.response === 1) {
+      target.unsavedCloseGuard = null;
+      target.lastUnsavedCloseGuard = null;
+      return;
+    }
+  }
+  throw new Error(
+    'Your latest text could not be saved: The conversation was still updating and could not be saved.',
+  );
+}
+
+async function confirmOrRejectArchiveLimitClose(target: LiveSession): Promise<void> {
+  if (win && canPromptMessageBox()) {
+    const answer = await dialog.showMessageBox(win, {
+      type: 'warning',
+      buttons: ['Stay here', 'Discard unsaved overflow'],
+      defaultId: 0,
+      cancelId: 0,
+      message: 'Leave without saving the overflow?',
+      detail:
+        'This chat reached the 2 MB local archive limit. Earlier saved messages stay in History, and text past the limit cannot be saved locally.',
+    });
+    if (answer.response === 1) {
+      target.unsavedCloseGuard = null;
+      target.lastUnsavedCloseGuard = null;
+      return;
+    }
+  }
+  throw new Error(
+    'This chat reached the 2 MB local archive limit. Earlier saved messages were kept; start a new chat to continue.',
+  );
+}
+
+function pushStaleRouteTranscript(
+  target: LiveSession,
+  originRouteKey: string | null,
+  transcript: readonly (readonly [string, string])[],
+): void {
+  if (!transcript.length) return;
+  target.staleRouteTranscripts.push({ originRouteKey, transcript });
+  if (target.staleRouteTranscripts.length > MAX_STALE_ROUTE_TRANSCRIPTS) {
+    target.staleRouteTranscripts.splice(
+      0,
+      target.staleRouteTranscripts.length - MAX_STALE_ROUTE_TRANSCRIPTS,
+    );
+  }
+}
+
+interface StaleRouteTurnMatch {
+  readonly matched: boolean;
+  readonly originRouteKey: string | null;
+  readonly staleIndices: readonly number[];
+  readonly hasStaleAssistant: boolean;
+  readonly establishedNativeAssistantIndices: ReadonlySet<number>;
+}
+
+const EMPTY_INDEX_SET: ReadonlySet<number> = new Set<number>();
+
+function matchesAnyStaleRouteContent(
+  content: string,
+  staleTranscripts: readonly StaleRouteEntry[],
+  routeKey: string,
+): boolean {
+  if (!content) return false;
+  for (const entry of staleTranscripts) {
+    if (entry.originRouteKey !== null && entry.originRouteKey === routeKey) continue;
+    for (const [sRole, sContent] of entry.transcript) {
+      if (!sContent) continue;
+      if (content === sContent) return true;
+      if (sRole === 'assistant') {
+        const overlapLen = Math.min(content.length, sContent.length);
+        if (
+          (content.startsWith(sContent) || sContent.startsWith(content)) &&
+          (content.startsWith(sContent) || overlapLen >= 16)
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function isRouteAssistantOverlappingStale(
+  content: string,
+  staleTranscripts: readonly StaleRouteEntry[],
+  routeKey: string,
+): boolean {
+  return staleTranscripts.some(
+    e =>
+      (e.originRouteKey === null || e.originRouteKey !== routeKey) &&
+      e.transcript.some(
+        ([sRole, sContent]) =>
+          sRole === 'assistant' &&
+          sContent.length > 0 &&
+          (content === sContent || content.startsWith(sContent) || sContent.startsWith(content)),
+      ),
+  );
+}
+
+function matchingStaleRouteTurns(
+  incoming: readonly { role: string; content: string }[],
+  incomingTurnKeys: readonly (string | undefined)[],
+  staleTranscripts: readonly StaleRouteEntry[],
+  routeKey: string,
+  firstUserOwnedByRoute: boolean,
+  firstUserMatchesPending: boolean,
+  ownedIndices: ReadonlySet<number>,
+  establishedOwnedAssistantIndices: ReadonlySet<number>,
+  hasEstablishedExchange: boolean,
+  firstRouteUserContent: string | undefined,
+): StaleRouteTurnMatch {
+  if (!incoming.length || !staleTranscripts.length) {
+    return {
+      matched: false,
+      originRouteKey: null,
+      staleIndices: [],
+      hasStaleAssistant: false,
+      establishedNativeAssistantIndices: EMPTY_INDEX_SET,
+    };
+  }
+  const allOwnedByRoute = incoming.every((msg, idx) =>
+    msg.role === 'user' ? ownedIndices.has(idx) : establishedOwnedAssistantIndices.has(idx),
+  );
+  if (allOwnedByRoute) {
+    return {
+      matched: false,
+      originRouteKey: null,
+      staleIndices: [],
+      hasStaleAssistant: false,
+      establishedNativeAssistantIndices: EMPTY_INDEX_SET,
+    };
+  }
+  const firstTurnOwnedByRoute = firstUserOwnedByRoute || establishedOwnedAssistantIndices.has(0);
+  const allIndices = incoming.map((_, i) => i);
+  const anyAssistant = incoming.some(m => m.role === 'assistant');
+  const establishedNativeAssistantIndices = new Set<number>();
+  for (const entry of staleTranscripts) {
+    if (entry.originRouteKey !== null && entry.originRouteKey === routeKey) continue;
+    const stale = entry.transcript;
+    if (!firstTurnOwnedByRoute && incoming.length <= stale.length) {
+      let cursor = 0;
+      for (const [role, content] of stale) {
+        const next = incoming[cursor];
+        if (next?.role === role && next.content === content) {
+          cursor++;
+          if (cursor === incoming.length) {
+            return {
+              matched: true,
+              originRouteKey: entry.originRouteKey,
+              staleIndices: allIndices,
+              hasStaleAssistant: anyAssistant,
+              establishedNativeAssistantIndices: EMPTY_INDEX_SET,
+            };
+          }
+        }
+      }
+    }
+    if (
+      !firstTurnOwnedByRoute &&
+      !establishedOwnedAssistantIndices.has(incoming.length - 1) &&
+      incoming.length >= 2 &&
+      incoming.length - 1 <= stale.length &&
+      stale.at(-1)?.[0] === 'user' &&
+      incoming.at(-1)?.role === 'assistant'
+    ) {
+      const prefixLen = incoming.length - 1;
+      const startOffset = stale.length - prefixLen;
+      let suffixMatches = true;
+      for (let i = 0; i < prefixLen; i++) {
+        const msg = incoming[i];
+        const prev = stale[startOffset + i];
+        if (!msg || prev?.[0] !== msg.role || prev[1] !== msg.content) {
+          suffixMatches = false;
+          break;
+        }
+      }
+      if (suffixMatches) {
+        return {
+          matched: true,
+          originRouteKey: entry.originRouteKey,
+          staleIndices: allIndices,
+          hasStaleAssistant: true,
+          establishedNativeAssistantIndices: EMPTY_INDEX_SET,
+        };
+      }
+    }
+    if (
+      !firstTurnOwnedByRoute &&
+      !establishedOwnedAssistantIndices.has(incoming.length - 1) &&
+      incoming.length <= stale.length
+    ) {
+      const tailIndex = incoming.length - 1;
+      const tail = incoming[tailIndex];
+      if (tail?.role === 'assistant') {
+        for (let start = 0; start <= stale.length - incoming.length; start++) {
+          const staleTail = stale[start + tailIndex];
+          if (staleTail?.[0] !== 'assistant' || staleTail[1].length === 0) continue;
+          const exact = tail.content === staleTail[1];
+          const extendsStale = tail.content.startsWith(staleTail[1]);
+          const prefixOfStale =
+            staleTail[1].startsWith(tail.content) &&
+            ((tailIndex > 0 && !firstUserMatchesPending) || tail.content.length >= 16);
+          if (!exact && !extendsStale && !prefixOfStale) continue;
+          let prefixMatches = true;
+          for (let i = 0; i < tailIndex; i++) {
+            const msg = incoming[i];
+            const prev = stale[start + i];
+            if (!msg || prev?.[0] !== msg.role || prev[1] !== msg.content) {
+              prefixMatches = false;
+              break;
+            }
+          }
+          if (prefixMatches) {
+            return {
+              matched: true,
+              originRouteKey: entry.originRouteKey,
+              staleIndices: allIndices,
+              hasStaleAssistant: true,
+              establishedNativeAssistantIndices: EMPTY_INDEX_SET,
+            };
+          }
+        }
+      }
+    }
+    if (incoming.length >= 2) {
+      let lastUserIndex = -1;
+      for (let i = incoming.length - 1; i >= 0; i--) {
+        if (incoming[i]?.role === 'user') {
+          lastUserIndex = i;
+          break;
+        }
+      }
+      const lastUserMsg = lastUserIndex >= 0 ? incoming[lastUserIndex] : undefined;
+      const lastUserMatchesStalePrompt = Boolean(
+        lastUserMsg &&
+        staleTranscripts.some(
+          e =>
+            (e.originRouteKey === null || e.originRouteKey !== routeKey) &&
+            e.transcript.some(([r, c]) => r === 'user' && c === lastUserMsg.content),
+        ),
+      );
+      const lastUserIsFollowUp =
+        hasEstablishedExchange &&
+        lastUserIndex >= 0 &&
+        (lastUserIndex >= 2 ||
+          (lastUserIndex === 0 &&
+            firstRouteUserContent !== undefined &&
+            lastUserMsg?.content !== firstRouteUserContent &&
+            !matchesSubmittedText(lastUserMsg?.content ?? '', firstRouteUserContent) &&
+            !lastUserMatchesStalePrompt));
+      const hasProviderNativeId = (
+        key: string | undefined,
+        role: 'user' | 'assistant',
+      ): boolean => {
+        if (typeof key !== 'string' || key.length === 0 || key.startsWith('pos:')) return false;
+        const marker = `/${role}/`;
+        const idx = key.indexOf(marker);
+        if (idx <= 0) return false;
+        const docPrefix = key.slice(0, idx);
+        const nativePart = key.slice(idx + marker.length);
+        return nativePart.length > 0 && !nativePart.startsWith(`${docPrefix}-`);
+      };
+      const lastUserMatchesPendingSend = Boolean(
+        lastUserMsg &&
+        lastUserIndex === 0 &&
+        firstUserMatchesPending &&
+        !lastUserMatchesStalePrompt,
+      );
+      const staleIndices: number[] = [];
+      let hasStaleAssistant = false;
+      for (const [i, msg] of incoming.entries()) {
+        if (msg.role === 'assistant') {
+          if (establishedOwnedAssistantIndices.has(i)) continue;
+          if (i < lastUserIndex && ownedIndices.has(i)) continue;
+          if (
+            lastUserIndex >= 0 &&
+            i === lastUserIndex + 1 &&
+            (ownedIndices.has(lastUserIndex) || lastUserMatchesPendingSend) &&
+            !lastUserMatchesStalePrompt &&
+            hasProviderNativeId(incomingTurnKeys[i], 'assistant')
+          ) {
+            establishedNativeAssistantIndices.add(i);
+            continue;
+          }
+          const isFollowUpReply = lastUserIsFollowUp && i === lastUserIndex + 1;
+          const matchesStaleAssistant = stale.some(([sRole, sContent]) => {
+            if (sRole !== 'assistant' || sContent.length === 0) return false;
+            const exact = msg.content === sContent;
+            const extendsStale = msg.content.startsWith(sContent);
+            const prefixOfStale = sContent.startsWith(msg.content);
+            if (isFollowUpReply) {
+              if (exact) return true;
+              if (sContent.length < 16) return false;
+              return extendsStale || (prefixOfStale && msg.content.length >= 16);
+            }
+            if (exact || extendsStale) return true;
+            if (!prefixOfStale) return false;
+            return i === 0 || i < lastUserIndex || msg.content.length >= 16;
+          });
+          if (matchesStaleAssistant) {
+            staleIndices.push(i);
+            hasStaleAssistant = true;
+          }
+        } else if (
+          (!firstUserOwnedByRoute && i === 0) ||
+          (i > 0 && i < lastUserIndex && !ownedIndices.has(i))
+        ) {
+          const matchesStaleUser = stale.some(
+            ([sRole, sContent]) => sRole === 'user' && msg.content === sContent,
+          );
+          if (matchesStaleUser) staleIndices.push(i);
+        }
+      }
+      if (staleIndices.length > 0) {
+        return {
+          matched: true,
+          originRouteKey: entry.originRouteKey,
+          staleIndices,
+          hasStaleAssistant,
+          establishedNativeAssistantIndices: EMPTY_INDEX_SET,
+        };
+      }
+    }
+  }
+  return {
+    matched: false,
+    originRouteKey: null,
+    staleIndices: [],
+    hasStaleAssistant: false,
+    establishedNativeAssistantIndices,
+  };
+}
+
+function syncConversationRoute(target: LiveSession, url: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return;
+  const onProviderHost = isProviderURL(providerFor(target.record.provider), url);
+  const onSignInRoute =
+    !onProviderHost ||
+    isProviderSignInPath(parsed.pathname) ||
+    (isProviderAuthStepPath(parsed.pathname) &&
+      (target.nativeKey.startsWith('auth:') ||
+        isPersistentRouteKey(target.nativeKey) ||
+        target.delivery !== null));
+  const nativeKey = onSignInRoute
+    ? `auth:${parsed.origin}`
+    : nativeConversationKey(parsed.pathname, target.record.provider);
+  const restoredCandidate =
+    !onSignInRoute && isPersistentRouteKey(nativeKey)
+      ? target.routeRecords.get(nativeKey)
+      : undefined;
+  const returningFromNewToCached =
+    target.nativeKey === 'new' &&
+    restoredCandidate !== undefined &&
+    !isDeletionBlocked(restoredCandidate.record.id);
+  const leavingToSignIn =
+    onSignInRoute && target.nativeKey.length > 0 && !target.nativeKey.startsWith('auth:');
+  const leavingActiveRoute =
+    target.nativeKey &&
+    target.nativeKey !== 'new' &&
+    target.nativeKey !== nativeKey &&
+    (!target.nativeKey.startsWith('other:') ||
+      target.everVerified ||
+      target.sessionMessages.length > 0 ||
+      target.staleRouteTranscripts.length > 0);
+  if (leavingActiveRoute || leavingToSignIn || returningFromNewToCached) {
+    // Retain persistent route associations in this guest so returning to A through an empty B
+    // or /new reattaches to A's existing local archive instead of creating a duplicate copy.
+    if (
+      (leavingActiveRoute || leavingToSignIn) &&
+      target.routeVerified &&
+      isPersistentRouteKey(target.nativeKey) &&
+      (target.sessionMessages.length > 0 || target.baseline.length > 0) &&
+      !isDeletionBlocked(target.record.id)
+    ) {
+      target.routeRecords.set(target.nativeKey, {
+        record: target.record,
+        baseline: target.baseline,
+        sessionMessages: target.sessionMessages,
+        turnKeys: target.turnKeys,
+        establishedAssistantKeys: new Set(target.establishedAssistantKeys),
+        retiredEchoKeys: new Set(target.retiredEchoKeys),
+        submittedEchoes: new Map(target.submittedEchoes),
+        prefix: target.prefix,
+        contextReady: target.contextReady,
+        savedAt: target.savedAt,
+        archiveLimitReached: target.archiveLimitReached,
+        archiveLimitOverflow: target.archiveLimitOverflow
+          ? {
+              id: target.archiveLimitOverflow.id,
+              minSessionIndex: target.archiveLimitOverflow.minSessionIndex,
+              turnKeys: new Set(target.archiveLimitOverflow.turnKeys),
+            }
+          : null,
+      });
+      if (target.routeRecords.size > 16) {
+        const oldestKey = target.routeRecords.keys().next().value;
+        if (oldestKey !== undefined) target.routeRecords.delete(oldestKey);
+      }
+    }
+    // A new conversation in the official UI must not overwrite its predecessor.
+    // Carry stale markers through consecutive empty routes (e.g. A -> empty B -> C).
+    if (target.sessionMessages.length > 0 || target.lastRawSnapshotTranscript !== null) {
+      const originRouteKey = isPersistentRouteKey(target.nativeKey) ? target.nativeKey : null;
+      for (const key of target.turnKeys) {
+        if (typeof key === 'string' && key.length > 0) {
+          setStaleTurnKey(target, key, { originRouteKey, contentOnly: false });
+        }
+      }
+      if (target.sessionMessages.length) {
+        pushStaleRouteTranscript(
+          target,
+          originRouteKey,
+          target.sessionMessages.map(m => [m.role, m.content] as const),
+        );
+      }
+      if (target.lastRawSnapshotTranscript) {
+        pushStaleRouteTranscript(target, originRouteKey, target.lastRawSnapshotTranscript);
+      }
+    }
+    const inUnverifiedPostAuthHop =
+      (target.nativeKey === 'new' || target.nativeKey.startsWith('other:')) &&
+      !target.everVerified &&
+      target.sessionMessages.length === 0 &&
+      (Boolean(target.delivery?.authRecovery) || target.baseline.length > 0);
+    const inAuthRecoveryChain = target.nativeKey.startsWith('auth:') || inUnverifiedPostAuthHop;
+    const canCarryResumedAcrossSignIn =
+      target.baseline.length > 0 &&
+      !isDeletionBlocked(target.record.id) &&
+      (leavingToSignIn ||
+        (inAuthRecoveryChain && (onSignInRoute || !isPersistentRouteKey(nativeKey))));
+    const preserveResumedArchive =
+      canCarryResumedAcrossSignIn &&
+      (target.sessionMessages.length === 0 ||
+        (leavingToSignIn && !isPersistentRouteKey(target.nativeKey)));
+    const foldSessionIntoResumedBaseline =
+      preserveResumedArchive && target.sessionMessages.length > 0;
+    if (leavingToSignIn && target.lastUnsavedCloseGuard?.recordId === target.record.id) {
+      target.unsavedCloseGuard = target.lastUnsavedCloseGuard;
+    }
+    const rawDeliveryText = target.delivery?.text ?? '';
+    const authPromptRecovery = leavingToSignIn || inAuthRecoveryChain;
+    let preservedPrompt =
+      target.delivery &&
+      (leavingToSignIn ||
+        !target.delivery.missing ||
+        Boolean(target.delivery.routeRecovery) ||
+        Boolean(target.delivery.authRecovery) ||
+        inAuthRecoveryChain)
+        ? (!preserveResumedArchive || foldSessionIntoResumedBaseline) &&
+          target.delivery.start === 0 &&
+          target.prefix
+          ? stripResumePrefix(rawDeliveryText, target.prefix)
+          : rawDeliveryText
+        : '';
+    target.lastRawSnapshotTranscript = null;
+    target.pendingSnapshotBatch = null;
+    target.accountChanged = false;
+    target.usageLimit = '';
+    target.controls = [];
+    clearTimeout(target.delivery?.timer);
+    target.sending = false;
+    target.sessionId = randomUUID();
+    if (restoredCandidate && !isDeletionBlocked(restoredCandidate.record.id)) {
+      const renamedTitle = committedTitles.get(restoredCandidate.record.id);
+      if (renamedTitle) restoredCandidate.record.title = renamedTitle;
+      target.record = restoredCandidate.record;
+      target.baseline = restoredCandidate.baseline;
+      target.sessionMessages = restoredCandidate.sessionMessages;
+      target.turnKeys = restoredCandidate.turnKeys;
+      target.establishedAssistantKeys = new Set(restoredCandidate.establishedAssistantKeys);
+      target.retiredEchoKeys = new Set(restoredCandidate.retiredEchoKeys);
+      target.submittedEchoes = new Map(restoredCandidate.submittedEchoes);
+      target.prefix = restoredCandidate.prefix;
+      target.contextReady = restoredCandidate.contextReady;
+      target.savedAt = restoredCandidate.savedAt;
+      target.archiveLimitReached = restoredCandidate.archiveLimitReached;
+      target.archiveLimitOverflow = restoredCandidate.archiveLimitOverflow
+        ? {
+            id: restoredCandidate.archiveLimitOverflow.id,
+            minSessionIndex: restoredCandidate.archiveLimitOverflow.minSessionIndex,
+            turnKeys: new Set(restoredCandidate.archiveLimitOverflow.turnKeys),
+          }
+        : null;
+      const hadSavedPrivateState =
+        restoredCandidate.sessionMessages.length > 0 || restoredCandidate.baseline.length > 0;
+      target.everVerified = hadSavedPrivateState;
+      target.routeVerified = hadSavedPrivateState;
+    } else if (preserveResumedArchive) {
+      if (foldSessionIntoResumedBaseline) {
+        target.baseline = structuredClone(target.record.messages);
+        target.sessionMessages = [];
+        target.prefix = resumePrefix(target.record);
+        if (preservedPrompt) {
+          preservedPrompt = `${target.prefix}${preservedPrompt}`;
+          target.contextReady = true;
+        } else {
+          target.contextReady = false;
+        }
+      }
+      target.turnKeys = [];
+      target.establishedAssistantKeys = new Set();
+      target.retiredEchoKeys = new Set();
+      target.submittedEchoes = new Map();
+      target.everVerified = false;
+      target.routeVerified = false;
+    } else {
+      target.record = newConversation(target.record.provider);
+      target.baseline = [];
+      target.sessionMessages = [];
+      target.turnKeys = [];
+      target.establishedAssistantKeys = new Set();
+      target.retiredEchoKeys = new Set();
+      target.submittedEchoes = new Map();
+      target.prefix = '';
+      target.contextReady = false;
+      target.savedAt = null;
+      target.archiveLimitReached = false;
+      target.archiveLimitOverflow = null;
+      target.everVerified = false;
+      target.routeVerified = false;
+    }
+    target.submittedText = preservedPrompt;
+    target.deliveryIssue = preservedPrompt
+      ? onSignInRoute
+        ? 'Sign in first, then send your message again.'
+        : authPromptRecovery
+          ? 'Your message wasn’t sent before sign-in. Choose Edit message to send it again.'
+          : 'Your message wasn’t confirmed before the chat changed. Choose Edit message to send it again.'
+      : '';
+    target.delivery = preservedPrompt
+      ? {
+          text: preservedPrompt,
+          start: target.sessionMessages.length,
+          missing: true,
+          ...(authPromptRecovery ? { authRecovery: true } : { routeRecovery: true }),
+        }
+      : null;
+  } else if (target.nativeKey !== nativeKey) {
+    target.routeVerified = false;
+  }
+  target.nativeKey = nativeKey;
+}
+
+function enqueueSessionRecordWrite<T>(
+  target: LiveSession,
+  id: ConversationId,
+  task: () => Promise<T>,
+): Promise<T> {
+  const previous = target.pendingByRecord.get(id) ?? Promise.resolve();
+  const operation = previous.catch(() => undefined).then(task);
+  const settled = operation.catch(() => undefined);
+  const tracked = settled.finally(() => {
+    if (target.pendingByRecord.get(id) === tracked) {
+      target.pendingByRecord.delete(id);
+    }
+  });
+  target.pendingByRecord.set(id, tracked);
+  target.pending = Promise.allSettled([target.pending, tracked]).then(() => undefined);
+  return operation;
+}
+
+function persistSessionRecord(
+  target: LiveSession,
+  record: ConversationRecord = target.record,
+  ack?: SnapshotAckTarget,
+  clearsOverflowId?: string,
+): void {
+  if (deletedRecordIds.has(record.id)) return;
+  const snapshot = structuredClone(record);
+  const revision = ++target.saveRevision;
+  const existingLatest = target.latestRecords.get(snapshot.id);
+  const effectiveClearsOverflowId =
+    clearsOverflowId ??
+    (existingLatest?.clearsOverflowId !== undefined &&
+    target.record.id === snapshot.id &&
+    target.archiveLimitOverflow?.id === existingLatest.clearsOverflowId
+      ? existingLatest.clearsOverflowId
+      : undefined);
+  const pendingDelete = pendingDeletes.get(snapshot.id);
+  if (pendingDelete) {
+    recordSuppressedSave(pendingDelete, target, revision, snapshot, ack, effectiveClearsOverflowId);
+    return;
+  }
+  target.latestRecords.set(snapshot.id, {
+    revision,
+    record: snapshot,
+    ...(ack ? { ack } : {}),
+    ...(effectiveClearsOverflowId !== undefined
+      ? { clearsOverflowId: effectiveClearsOverflowId }
+      : {}),
+  });
+  void enqueueSessionRecordWrite(target, snapshot.id, async () => {
+    try {
+      if (deletedRecordIds.has(snapshot.id)) {
+        target.failedRecords.delete(snapshot.id);
+        target.latestRecords.delete(snapshot.id);
+        if (!target.failedRecords.size) target.saveError = null;
+        return;
+      }
+      const activeDelete = pendingDeletes.get(snapshot.id);
+      if (activeDelete) {
+        recordSuppressedSave(
+          activeDelete,
+          target,
+          revision,
+          snapshot,
+          ack,
+          effectiveClearsOverflowId,
+        );
+        return;
+      }
+      const renamedTitle = committedTitles.get(snapshot.id);
+      if (renamedTitle) snapshot.title = renamedTitle;
+      const saved = await archive.save(snapshot);
+      if (deletedRecordIds.has(snapshot.id)) {
+        target.failedRecords.delete(snapshot.id);
+        target.latestRecords.delete(snapshot.id);
+        if (!target.failedRecords.size) target.saveError = null;
+        return;
+      }
+      const failed = target.failedRecords.get(saved.id);
+      if (failed && failed.revision <= revision) {
+        target.failedRecords.delete(saved.id);
+      }
+      if (!target.failedRecords.size) target.saveError = null;
+      if (effectiveClearsOverflowId !== undefined) {
+        if (
+          target.record.id === saved.id &&
+          target.archiveLimitOverflow?.id === effectiveClearsOverflowId
+        ) {
+          target.archiveLimitReached = false;
+          target.archiveLimitOverflow = null;
+        }
+        for (const [routeKey, cached] of target.routeRecords.entries()) {
+          if (
+            cached.record.id === saved.id &&
+            cached.archiveLimitOverflow?.id === effectiveClearsOverflowId
+          ) {
+            target.routeRecords.set(routeKey, {
+              ...cached,
+              archiveLimitReached: false,
+              archiveLimitOverflow: null,
+            });
+          }
+        }
+      }
+      if (
+        target.unsavedCloseGuard &&
+        recordSatisfiesUnsavedCloseGuard(saved, target.unsavedCloseGuard)
+      ) {
+        target.unsavedCloseGuard = null;
+      }
+      if (
+        target.lastUnsavedCloseGuard &&
+        recordSatisfiesUnsavedCloseGuard(saved, target.lastUnsavedCloseGuard)
+      ) {
+        target.lastUnsavedCloseGuard = null;
+      }
+      if (target.record.id === saved.id) target.savedAt = saved.updatedAt;
+      if (ack) {
+        const prevAckSeq = target.savedAckSeqByRecord.get(saved.id) ?? -1;
+        if (ack.seq > prevAckSeq) {
+          target.savedAckSeqByRecord.set(saved.id, ack.seq);
+        }
+      }
+      updateSavedRecord(saved);
+      if (ack) {
+        const postSaveDelete = pendingDeletes.get(saved.id);
+        if (postSaveDelete) {
+          if (!postSaveDelete.deferredAck || revision > postSaveDelete.deferredAck.revision) {
+            postSaveDelete.deferredAck = { session: target, revision, ack };
+          }
+        } else if (
+          !deletedRecordIds.has(saved.id) &&
+          current === target &&
+          target.documentVersion === ack.documentVersion &&
+          !target.contents.isDestroyed()
+        ) {
+          target.contents.send(IPC_CHANNELS.providerSnapshotAccepted, {
+            routeKey: ack.routeKey,
+            seq: ack.seq,
+            recordId: saved.id,
+            ...(ack.offset !== undefined ? { offset: ack.offset } : {}),
+            ...(ack.replaceCount !== undefined ? { replaceCount: ack.replaceCount } : {}),
+          });
+        }
+      }
+    } catch (error: unknown) {
+      if (deletedRecordIds.has(snapshot.id)) {
+        target.failedRecords.delete(snapshot.id);
+        target.latestRecords.delete(snapshot.id);
+        if (!target.failedRecords.size) target.saveError = null;
+        return;
+      }
+      const latest = target.latestRecords.get(snapshot.id);
+      if (!latest || latest.revision === revision) {
+        target.failedRecords.set(snapshot.id, {
+          revision,
+          record: snapshot,
+          ...(ack ? { ack } : {}),
+          ...(effectiveClearsOverflowId !== undefined
+            ? { clearsOverflowId: effectiveClearsOverflowId }
+            : {}),
+        });
+        target.saveError = errorMessage(error);
+      }
+      fail(error);
+    }
+  });
+}
+
+async function drainPendingSaves(target: LiveSession, onlyId?: ConversationId): Promise<void> {
+  if (onlyId !== undefined) {
+    let awaited: Promise<unknown> | null = null;
+    for (;;) {
+      const next = target.pendingByRecord.get(onlyId) ?? null;
+      if (!next || awaited === next) break;
+      awaited = next;
+      await awaited;
+    }
+    return;
+  }
+  let awaited: Promise<unknown> | null = null;
+  for (;;) {
+    const pendingAll = target.pending;
+    const recordPromises = [...target.pendingByRecord.values()];
+    if (awaited === pendingAll && recordPromises.length === 0) break;
+    awaited = pendingAll;
+    await Promise.allSettled([pendingAll, ...recordPromises]);
+    if (target.pending === awaited && target.pendingByRecord.size === 0) break;
+  }
+}
+
+async function retryFailedSaves(target: LiveSession, onlyId?: ConversationId): Promise<boolean> {
+  if (target.failedRecords.size === 0) return false;
+  let attempted = false;
+  const entries =
+    onlyId !== undefined
+      ? target.failedRecords.has(onlyId)
+        ? ([[onlyId, target.failedRecords.get(onlyId)]] as const)
+        : ([] as const)
+      : ([...target.failedRecords.entries()] as const);
+  for (const [id, failedEntry] of entries) {
+    if (!failedEntry) continue;
+    if (deletedRecordIds.has(id)) {
+      target.failedRecords.delete(id);
+      target.latestRecords.delete(id);
+      continue;
+    }
+    if (pendingDeletes.has(id)) continue;
+    const latest = target.latestRecords.get(id);
+    const useLatest = Boolean(latest && latest.revision > failedEntry.revision);
+    const recordToRetry = useLatest && latest ? latest.record : failedEntry.record;
+    const ackToRetry = (useLatest ? latest?.ack : undefined) ?? failedEntry.ack;
+    const clearsOverflowIdToRetry =
+      (useLatest ? latest?.clearsOverflowId : undefined) ?? failedEntry.clearsOverflowId;
+    attempted = true;
+    persistSessionRecord(target, recordToRetry, ackToRetry, clearsOverflowIdToRetry);
+  }
+  if (!target.failedRecords.size) target.saveError = null;
+  await drainPendingSaves(target, onlyId);
+  return (
+    attempted &&
+    (onlyId !== undefined ? !target.failedRecords.has(onlyId) : target.failedRecords.size === 0)
+  );
+}
+
+function parseUnverifiedPendingSeq(skippedReason: string | undefined): number | null {
+  if (!skippedReason?.startsWith('unverified-pending:')) return null;
+  const raw = skippedReason.slice('unverified-pending:'.length);
+  if (!/^[0-9]+$/.test(raw)) return null;
+  const seq = Number(raw);
+  return Number.isSafeInteger(seq) ? seq : null;
+}
+
+function isUnverifiedPendingSaved(
+  target: LiveSession,
+  recordId: ConversationId,
+  seq: number,
+): boolean {
+  return (
+    (target.savedAckSeqByRecord.get(recordId) ?? -1) >= seq &&
+    !target.failedRecords.has(recordId) &&
+    !target.archiveLimitReached
+  );
+}
+
+async function runSingleFlushAttempt(
+  target: LiveSession,
+  checkOnly = false,
+  allowPendingCheck = checkOnly,
+): Promise<{
+  readonly sentSnapshot: boolean;
+  readonly snapshotAccepted: boolean;
+  readonly emptySnapshot: boolean;
+  readonly pendingDelivery: boolean;
+  readonly routeTransition: boolean;
+  readonly archiveLimit: boolean;
+  readonly authInterrupted: boolean;
+  readonly crashed: boolean;
+  readonly skippedReason: string | undefined;
+  readonly error: string | null;
+}> {
+  const flushId = randomUUID();
+  const flushState: {
+    readonly id: string;
+    snapshotAccepted: boolean;
+    emptySnapshot: boolean;
+    pendingDelivery: boolean;
+    routeTransition: boolean;
+    archiveLimit: boolean;
+    snapshotError: string | null;
+  } = {
+    id: flushId,
+    snapshotAccepted: false,
+    emptySnapshot: false,
+    pendingDelivery: false,
+    routeTransition: false,
+    archiveLimit: false,
+    snapshotError: null,
+  };
+  target.activeFlush = flushState;
+  const hadVerifiedSession = target.verified || target.everVerified || target.routeVerified;
+  const startRecordId = target.record.id;
+  let sentSnapshot = false;
+  let skippedReason: string | undefined;
+  let authInterrupted = false;
+  try {
+    await new Promise<void>(resolve => {
+      const timer = setTimeout(() => {
+        if (
+          !target.crashed &&
+          !target.contents.isDestroyed() &&
+          !target.contents.isCrashed() &&
+          (allowPendingCheck
+            ? isCommittedProviderDocument(target)
+            : isProviderDocument(target, false)) &&
+          (hadVerifiedSession || target.verified || target.everVerified || target.routeVerified)
+        ) {
+          if (allowPendingCheck && target.signInNavigation) {
+            authInterrupted = true;
+          } else {
+            flushState.snapshotError ??= 'Timed out waiting for the final snapshot.';
+          }
+        }
+        done();
+      }, 1200);
+      function done(): void {
+        clearTimeout(timer);
+        ipcMain.removeListener(IPC_CHANNELS.providerFlushed, listener);
+        if (!target.contents.isDestroyed()) {
+          target.contents.removeListener('render-process-gone', onGone);
+          target.contents.removeListener('did-start-navigation', onStartNavigate);
+          target.contents.removeListener('did-navigate', onNavigate);
+          target.contents.removeListener('did-navigate-in-page', onNavigateInPage);
+        }
+        resolve();
+      }
+      function onGone(): void {
+        target.crashed = true;
+        done();
+      }
+      const isLeavingChatForAuth = (url: string): boolean => {
+        const provider = providerFor(target.record.provider);
+        return (
+          !isProviderURL(provider, url) ||
+          isSignInURL(provider, url) ||
+          isProviderAuthStepURL(provider, url)
+        );
+      };
+      function onStartNavigate(
+        _event: ElectronEvent,
+        url: string,
+        inPlace: boolean,
+        isMainFrame: boolean,
+      ): void {
+        if (!isMainFrame) return;
+        if (isLeavingChatForAuth(url)) {
+          if (!allowPendingCheck) {
+            done();
+          }
+          return;
+        }
+        if (!inPlace && !allowPendingCheck) {
+          done();
+        }
+      }
+      function onNavigate(_event: ElectronEvent, url: string): void {
+        if (isLeavingChatForAuth(url)) {
+          if (
+            allowPendingCheck &&
+            (hadVerifiedSession || target.verified || target.everVerified || target.routeVerified)
+          ) {
+            authInterrupted = true;
+          }
+          done();
+          return;
+        }
+        if (
+          allowPendingCheck &&
+          (hadVerifiedSession || target.verified || target.everVerified || target.routeVerified)
+        ) {
+          flushState.routeTransition = true;
+          flushState.snapshotError ??=
+            'The conversation was still updating and could not be saved.';
+        }
+        done();
+      }
+      function onNavigateInPage(_event: ElectronEvent, url: string, isMainFrame: boolean): void {
+        if (!isMainFrame) return;
+        if (isLeavingChatForAuth(url)) {
+          if (
+            allowPendingCheck &&
+            (hadVerifiedSession || target.verified || target.everVerified || target.routeVerified)
+          ) {
+            authInterrupted = true;
+          }
+          done();
+          return;
+        }
+        if (target.record.id !== startRecordId) {
+          if (
+            allowPendingCheck &&
+            (hadVerifiedSession || target.verified || target.everVerified || target.routeVerified)
+          ) {
+            flushState.routeTransition = true;
+            flushState.snapshotError ??=
+              'The conversation was still updating and could not be saved.';
+          }
+          done();
+        }
+      }
+      function listener(event: IpcMainEvent, rawPayload: unknown): void {
+        if (event.sender !== target.contents) return;
+        const parsed = providerFlushedPayloadSchema.safeParse(rawPayload);
+        if (!parsed.success || parsed.data.flushId !== flushId) return;
+        sentSnapshot = parsed.data.sentSnapshot;
+        skippedReason = parsed.data.skippedReason;
+        if (
+          sentSnapshot &&
+          !flushState.snapshotAccepted &&
+          !flushState.emptySnapshot &&
+          !flushState.pendingDelivery &&
+          !flushState.routeTransition &&
+          !flushState.archiveLimit
+        ) {
+          flushState.snapshotError ??= 'The final conversation snapshot could not be saved.';
+        }
+        done();
+      }
+      ipcMain.on(IPC_CHANNELS.providerFlushed, listener);
+      target.contents.once('render-process-gone', onGone);
+      target.contents.on('did-start-navigation', onStartNavigate);
+      target.contents.on('did-navigate', onNavigate);
+      target.contents.on('did-navigate-in-page', onNavigateInPage);
+      target.contents.send(IPC_CHANNELS.providerFlush, {
+        flushId,
+        recordId: target.record.id,
+        ...(checkOnly ? { checkOnly: true } : {}),
+      });
+    });
+    return {
+      sentSnapshot,
+      snapshotAccepted: flushState.snapshotAccepted,
+      emptySnapshot: flushState.emptySnapshot,
+      pendingDelivery: flushState.pendingDelivery,
+      routeTransition: flushState.routeTransition,
+      archiveLimit: flushState.archiveLimit,
+      authInterrupted,
+      crashed: target.crashed || target.contents.isCrashed(),
+      skippedReason,
+      error: flushState.snapshotError,
+    };
+  } finally {
+    const currentFlush = (session: LiveSession): LiveSession['activeFlush'] => session.activeFlush;
+    if (currentFlush(target)?.id === flushId) target.activeFlush = null;
+  }
+}
+
+async function runFlush(
+  target: LiveSession,
+  mode: 'read' | 'close',
+  recordId?: ConversationId,
+): Promise<void> {
+  if (!target.contents.isDestroyed()) {
+    syncConversationRoute(target, target.contents.getURL());
+  }
+  const initialRecord = target.record;
+  const initialRecordId = initialRecord.id;
+  const initialHadVerified = target.verified || target.everVerified || target.routeVerified;
+  const initialWasCommittedProviderDoc = isCommittedProviderDocument(target);
+  const initialActiveDelivery = hasActiveDelivery(target);
+  const initialGenerating = target.generating;
+  const initialLatestRevision = target.latestRecords.get(initialRecordId)?.revision ?? 0;
+  const scopedRecordId = mode === 'read' ? (recordId ?? target.record.id) : undefined;
+  const allowPendingCheck = mode === 'close';
+  const canFlushDocument = (): boolean =>
+    allowPendingCheck ? isCommittedProviderDocument(target) : isProviderDocument(target, false);
+  // Drain and recover any previously failed archive writes BEFORE capturing the final flush so
+  // preload receives the resulting snapshot-accepted acknowledgement before checking unverified state.
+  // On a close flush, probe the mounted outgoing document concurrently so a clean chat can still
+  // close normally if a sign-in redirect commits while pending writes are draining.
+  const drainPromise = drainPendingSaves(target, scopedRecordId);
+  const preDrainCheckPromise =
+    allowPendingCheck &&
+    initialHadVerified &&
+    initialWasCommittedProviderDoc &&
+    !target.contents.isDestroyed() &&
+    !target.crashed &&
+    !target.contents.isCrashed() &&
+    !target.loading
+      ? runSingleFlushAttempt(target, true, true)
+      : null;
+  await drainPromise;
+  const preDrainOutcome = preDrainCheckPromise ? await preDrainCheckPromise : null;
+  await retryFailedSaves(target, scopedRecordId);
+  if (!target.contents.isDestroyed()) {
+    syncConversationRoute(target, target.contents.getURL());
+  }
+  const preDrainPendingSeq = parseUnverifiedPendingSeq(preDrainOutcome?.skippedReason);
+  const preDrainReasonClean =
+    (preDrainOutcome?.skippedReason === 'unverified' &&
+      (target.latestRecords.get(initialRecordId)?.revision ?? 0) === initialLatestRevision) ||
+    (preDrainPendingSeq !== null &&
+      isUnverifiedPendingSaved(target, initialRecordId, preDrainPendingSeq));
+  const preDrainConfirmedClean = Boolean(
+    preDrainOutcome &&
+    !preDrainOutcome.crashed &&
+    !preDrainOutcome.authInterrupted &&
+    !preDrainOutcome.error &&
+    !preDrainOutcome.routeTransition &&
+    !preDrainOutcome.archiveLimit &&
+    preDrainReasonClean &&
+    !initialActiveDelivery &&
+    !initialGenerating &&
+    !hasActiveDelivery(target) &&
+    !target.generating &&
+    !target.archiveLimitReached &&
+    target.failedRecords.size === 0 &&
+    target.saveError === null,
+  );
+  let flushError: string | null = null;
+  let unverifiedDirtyFailure = false;
+  let archiveLimitOverflow = false;
+  let unsavedOriginGuard: UnsavedCloseGuard | null = null;
+  if (
+    target.unsavedCloseGuard !== null &&
+    deletedRecordIds.has(target.unsavedCloseGuard.recordId)
+  ) {
+    target.unsavedCloseGuard = null;
+  }
+  if (
+    allowPendingCheck &&
+    target.unsavedCloseGuard !== null &&
+    (!isProviderDocument(target, true) || target.record.id !== target.unsavedCloseGuard.recordId)
+  ) {
+    await confirmOrRejectUnsavedClose(target);
+  }
+  const rendererGone = target.crashed || target.contents.isCrashed();
+  if (rendererGone) {
+    notify(
+      'The provider view stopped, so a final capture was unavailable. Earlier saved messages were kept.',
+    );
+  } else if (
+    allowPendingCheck &&
+    initialHadVerified &&
+    initialWasCommittedProviderDoc &&
+    !target.contents.isDestroyed() &&
+    !isCommittedProviderDocument(target) &&
+    !preDrainConfirmedClean
+  ) {
+    const drainedRecord = target.latestRecords.get(initialRecordId)?.record ?? initialRecord;
+    const guard = buildUnsavedCloseGuard(drainedRecord);
+    target.unsavedCloseGuard = guard;
+    target.lastUnsavedCloseGuard = guard;
+    flushError = 'The conversation was still updating and could not be saved.';
+  } else if (
+    allowPendingCheck &&
+    initialHadVerified &&
+    target.record.id !== initialRecordId &&
+    !target.contents.isDestroyed() &&
+    isCommittedProviderDocument(target)
+  ) {
+    flushError = 'The conversation was still updating and could not be saved.';
+  } else if (
+    (scopedRecordId === undefined || target.record.id === scopedRecordId) &&
+    !isDeletionBlocked(target.record.id) &&
+    !target.contents.isDestroyed() &&
+    !target.loading &&
+    canFlushDocument()
+  ) {
+    const maxAttempts = 4;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (target.contents.isDestroyed() || target.crashed || target.contents.isCrashed()) {
+        break;
+      }
+      if (!canFlushDocument()) {
+        if (allowPendingCheck && unsavedOriginGuard !== null) {
+          target.unsavedCloseGuard = unsavedOriginGuard;
+          flushError = 'The conversation was still updating and could not be saved.';
+        }
+        break;
+      }
+      syncConversationRoute(target, target.contents.getURL());
+      if (scopedRecordId !== undefined && target.record.id !== scopedRecordId) {
+        break;
+      }
+      if (!canFlushDocument()) {
+        if (allowPendingCheck && unsavedOriginGuard !== null) {
+          target.unsavedCloseGuard = unsavedOriginGuard;
+          flushError = 'The conversation was still updating and could not be saved.';
+        }
+        break;
+      }
+      if (
+        (unsavedOriginGuard !== null && target.record.id !== unsavedOriginGuard.recordId) ||
+        (allowPendingCheck && initialHadVerified && target.record.id !== initialRecordId)
+      ) {
+        flushError = 'The conversation was still updating and could not be saved.';
+        break;
+      }
+      const attemptRecord = target.record;
+      const checkOnly = allowPendingCheck && (target.pendingNavigation || target.signInNavigation);
+      const outcome = await runSingleFlushAttempt(target, checkOnly, allowPendingCheck);
+      if (outcome.crashed) {
+        notify(
+          'The provider view stopped, so a final capture was unavailable. Earlier saved messages were kept.',
+        );
+        flushError = null;
+        unverifiedDirtyFailure = false;
+        break;
+      }
+      if (scopedRecordId !== undefined && target.record.id !== scopedRecordId) {
+        break;
+      }
+      if (outcome.archiveLimit) {
+        if (allowPendingCheck) archiveLimitOverflow = true;
+        break;
+      }
+      flushError = outcome.error;
+      if (flushError) break;
+      if (!canFlushDocument()) {
+        if (allowPendingCheck && (unsavedOriginGuard !== null || outcome.authInterrupted)) {
+          const guard = unsavedOriginGuard ?? buildUnsavedCloseGuard(attemptRecord);
+          target.unsavedCloseGuard = guard;
+          target.lastUnsavedCloseGuard = guard;
+          flushError = 'The conversation was still updating and could not be saved.';
+        }
+        break;
+      }
+      if (
+        (unsavedOriginGuard !== null && target.record.id !== unsavedOriginGuard.recordId) ||
+        (allowPendingCheck && initialHadVerified && target.record.id !== initialRecordId)
+      ) {
+        flushError = 'The conversation was still updating and could not be saved.';
+        break;
+      }
+      if (outcome.sentSnapshot && outcome.snapshotAccepted) break;
+      if (
+        outcome.sentSnapshot &&
+        !outcome.emptySnapshot &&
+        !outcome.pendingDelivery &&
+        !outcome.routeTransition
+      ) {
+        break;
+      }
+      const activeDelivery = hasActiveDelivery(target);
+      const retryEmpty =
+        outcome.emptySnapshot &&
+        !outcome.snapshotAccepted &&
+        (activeDelivery || target.generating || target.sessionMessages.length > 0);
+      const retryPendingDelivery = outcome.pendingDelivery && activeDelivery;
+      const pendingSeq = parseUnverifiedPendingSeq(outcome.skippedReason);
+      const unresolvedPendingSave =
+        pendingSeq !== null && !isUnverifiedPendingSaved(target, attemptRecord.id, pendingSeq);
+      const unverifiedDirty =
+        (outcome.skippedReason === 'unverified-dirty' || unresolvedPendingSave) &&
+        (target.routeVerified || target.everVerified || activeDelivery || target.generating);
+      if (target.archiveLimitReached && unverifiedDirty && !activeDelivery) {
+        if (allowPendingCheck) archiveLimitOverflow = true;
+        break;
+      }
+      const mayHaveUnsaved =
+        retryEmpty ||
+        retryPendingDelivery ||
+        outcome.routeTransition ||
+        outcome.authInterrupted ||
+        unverifiedDirty ||
+        ((outcome.skippedReason === 'unverified' || outcome.skippedReason === 'stale-route') &&
+          (activeDelivery || target.generating)) ||
+        (outcome.skippedReason === 'stale-route' && target.sessionMessages.length > 0);
+      if (!mayHaveUnsaved) break;
+      if (allowPendingCheck) {
+        unsavedOriginGuard ??= buildUnsavedCloseGuard(attemptRecord);
+      }
+      if (attempt < maxAttempts - 1) {
+        if (
+          !checkOnly &&
+          allowPendingCheck &&
+          target.pendingNavigation &&
+          outcome.routeTransition
+        ) {
+          continue;
+        }
+        await new Promise(resolve => setTimeout(resolve, 150));
+      } else if (retryEmpty && !activeDelivery && !target.generating) {
+        break;
+      } else {
+        unverifiedDirtyFailure =
+          !retryPendingDelivery &&
+          !retryEmpty &&
+          !outcome.routeTransition &&
+          !outcome.authInterrupted &&
+          unverifiedDirty;
+        flushError = retryPendingDelivery
+          ? 'Your latest message is still being delivered and could not be saved yet.'
+          : retryEmpty
+            ? 'The reply was still updating and could not be saved.'
+            : outcome.routeTransition ||
+                outcome.authInterrupted ||
+                outcome.skippedReason === 'stale-route'
+              ? 'The conversation was still updating and could not be saved.'
+              : target.pendingNavigation || target.signInNavigation
+                ? 'The conversation was still updating and could not be saved.'
+                : 'Private mode could not be verified for the final snapshot.';
+      }
+    }
+  }
+  if (target.delivery?.missing) {
+    notify(
+      'Your unsent message was not received by the provider; earlier saved messages are safe.',
+    );
+  }
+  await drainPendingSaves(target, scopedRecordId);
+  const recoveredAfterFlush = await retryFailedSaves(target, scopedRecordId);
+  if (
+    recoveredAfterFlush &&
+    unverifiedDirtyFailure &&
+    (scopedRecordId === undefined || target.record.id === scopedRecordId) &&
+    (unsavedOriginGuard === null || target.record.id === unsavedOriginGuard.recordId) &&
+    (!allowPendingCheck || !initialHadVerified || target.record.id === initialRecordId) &&
+    !target.contents.isDestroyed() &&
+    !target.crashed &&
+    !target.contents.isCrashed() &&
+    canFlushDocument()
+  ) {
+    const reassessmentRecord = target.record;
+    const reassessment = await runSingleFlushAttempt(
+      target,
+      allowPendingCheck && (target.pendingNavigation || target.signInNavigation),
+      allowPendingCheck,
+    );
+    if (reassessment.crashed) {
+      notify(
+        'The provider view stopped, so a final capture was unavailable. Earlier saved messages were kept.',
+      );
+      flushError = null;
+    } else if (scopedRecordId !== undefined && target.record.id !== scopedRecordId) {
+      flushError = null;
+    } else if (reassessment.archiveLimit) {
+      flushError = null;
+      if (allowPendingCheck) archiveLimitOverflow = true;
+    } else if (reassessment.error) {
+      flushError = reassessment.error;
+    } else if (!canFlushDocument()) {
+      if (allowPendingCheck && (unsavedOriginGuard !== null || reassessment.authInterrupted)) {
+        const guard = unsavedOriginGuard ?? buildUnsavedCloseGuard(reassessmentRecord);
+        target.unsavedCloseGuard = guard;
+        target.lastUnsavedCloseGuard = guard;
+        flushError = 'The conversation was still updating and could not be saved.';
+      } else {
+        flushError = null;
+      }
+    } else {
+      const activeDelivery = hasActiveDelivery(target);
+      const retryEmpty =
+        reassessment.emptySnapshot &&
+        !reassessment.snapshotAccepted &&
+        (activeDelivery || target.generating || target.sessionMessages.length > 0);
+      const retryPendingDelivery = reassessment.pendingDelivery && activeDelivery;
+      const pendingSeq = parseUnverifiedPendingSeq(reassessment.skippedReason);
+      const unresolvedPendingSave =
+        pendingSeq !== null && !isUnverifiedPendingSaved(target, reassessmentRecord.id, pendingSeq);
+      const unverifiedDirty =
+        (reassessment.skippedReason === 'unverified-dirty' || unresolvedPendingSave) &&
+        (target.routeVerified || target.everVerified || activeDelivery || target.generating);
+      if (target.archiveLimitReached && unverifiedDirty && !activeDelivery) {
+        flushError = null;
+        if (allowPendingCheck) archiveLimitOverflow = true;
+      } else {
+        const stillUnsaved =
+          retryEmpty ||
+          retryPendingDelivery ||
+          reassessment.routeTransition ||
+          reassessment.authInterrupted ||
+          unverifiedDirty ||
+          ((reassessment.skippedReason === 'unverified' ||
+            reassessment.skippedReason === 'stale-route') &&
+            (activeDelivery || target.generating)) ||
+          (reassessment.skippedReason === 'stale-route' && target.sessionMessages.length > 0);
+        if (!stillUnsaved) {
+          flushError = null;
+        } else {
+          flushError = retryPendingDelivery
+            ? 'Your latest message is still being delivered and could not be saved yet.'
+            : retryEmpty
+              ? 'The reply was still updating and could not be saved.'
+              : reassessment.routeTransition ||
+                  reassessment.authInterrupted ||
+                  reassessment.skippedReason === 'stale-route'
+                ? 'The conversation was still updating and could not be saved.'
+                : target.pendingNavigation || target.signInNavigation
+                  ? 'The conversation was still updating and could not be saved.'
+                  : 'Private mode could not be verified for the final snapshot.';
+        }
+      }
+    }
+    await drainPendingSaves(target, scopedRecordId);
+    await retryFailedSaves(target, scopedRecordId);
+  }
+  const hasFailedSave =
+    scopedRecordId !== undefined
+      ? target.failedRecords.has(scopedRecordId)
+      : target.saveError !== null || target.failedRecords.size > 0;
+  if (hasFailedSave) {
+    throw new Error(
+      `Your latest text could not be saved: ${target.saveError ?? flushError ?? 'Write failed.'}. Free disk space and try again before closing.`,
+    );
+  }
+  if (flushError) {
+    if (allowPendingCheck && unsavedOriginGuard !== null) {
+      target.lastUnsavedCloseGuard = unsavedOriginGuard;
+      if (!isProviderDocument(target, true)) {
+        target.unsavedCloseGuard = unsavedOriginGuard;
+      }
+    }
+    throw new Error(`Your latest text could not be saved: ${flushError}`);
+  }
+  if (allowPendingCheck && (archiveLimitOverflow || target.archiveLimitReached)) {
+    await confirmOrRejectArchiveLimitClose(target);
+  }
+  if (allowPendingCheck && target.unsavedCloseGuard !== null) {
+    await confirmOrRejectUnsavedClose(target);
+  }
+}
+
+async function flushCurrent(
+  mode: 'read' | 'close' = 'close',
+  recordId?: ConversationId,
+): Promise<void> {
+  const target = current;
+  if (!target) return;
+  const targetRecordId = mode === 'read' ? (recordId ?? target.record.id) : null;
+  const activeFlush = (
+    session: LiveSession,
+  ): {
+    readonly promise: Promise<void>;
+    readonly mode: 'read' | 'close' | null;
+    readonly recordId: ConversationId | null;
+  } | null =>
+    session.flushPromise
+      ? {
+          promise: session.flushPromise,
+          mode: session.flushMode,
+          recordId: session.flushRecordId,
+        }
+      : null;
+  for (;;) {
+    const existing = activeFlush(target);
+    if (!existing) break;
+    if (existing.mode === 'close') return existing.promise;
+    if (mode === 'read') {
+      if (existing.recordId === targetRecordId) return existing.promise;
+      return runFlush(target, 'read', targetRecordId ?? undefined);
+    }
+    await existing.promise.catch(() => undefined);
+    if (current !== target) return;
+  }
+  target.flushMode = mode;
+  target.flushRecordId = targetRecordId;
+  const run = runFlush(target, mode, targetRecordId ?? undefined).finally(() => {
+    if (target.flushPromise === run) {
+      target.flushPromise = null;
+      target.flushMode = null;
+      target.flushRecordId = null;
+    }
+  });
+  target.flushPromise = run;
+  return run;
+}
+
+async function flushRecordForRead(id: ConversationId): Promise<void> {
+  const target = current;
+  if (!target) return;
+  if (!target.contents.isDestroyed()) {
+    syncConversationRoute(target, target.contents.getURL());
+  }
+  if (target.record.id === id) {
+    await flushCurrent('read', id);
+    return;
+  }
+  await drainPendingSaves(target, id);
+  if (target.failedRecords.has(id)) {
+    await retryFailedSaves(target, id);
+    if (target.failedRecords.has(id)) {
+      throw new Error(
+        `Your latest text could not be saved: ${target.saveError ?? 'Write failed.'}. Free disk space and try again before closing.`,
+      );
+    }
+  }
+}
+
+async function closeView(): Promise<void> {
+  await flushCurrent();
+  if (current) {
+    const old = current;
+    closePanel(old);
+    current = null;
+    clearTimeout(old.delivery?.timer);
+    shellContents?.send(IPC_CHANNELS.appUnmountProvider);
+    if (!old.contents.isDestroyed()) old.contents.close();
+  }
+}
+
+async function providerSession(provider: ProviderConfig): Promise<Session> {
+  const ses = getSession(provider);
+  if (smoke) {
+    const { fixture } = await loadSmokeHarness();
+    if (!fixtureSessions.has(provider.id)) {
+      fixtureSessions.add(provider.id);
+      // A test-only protocol handler prevents every provider network request.
+      ses.protocol.handle('https', request => {
+        const url = new URL(request.url);
+        if (
+          auth?.provider !== provider.id &&
+          (url.pathname === '/new' || url.pathname.startsWith('/chat/')) &&
+          url.searchParams.get('reload-sso') === '1'
+        ) {
+          const delayMs = Number(url.searchParams.get('delay') ?? '0');
+          if (Number.isFinite(delayMs) && delayMs > 0) {
+            return new Promise<Response>(resolve => {
+              setTimeout(
+                () => {
+                  resolve(Response.redirect('https://claude.ai/sso?redirect=google', 302));
+                },
+                Math.min(delayMs, 2000),
+              );
+            });
+          }
+          return Response.redirect('https://claude.ai/sso?redirect=google', 302);
+        }
+        if (url.searchParams.get('slow-nav') === '1') {
+          const delayMs = Number(url.searchParams.get('delay') ?? '1500');
+          return new Promise<Response>(resolve => {
+            setTimeout(
+              () => {
+                resolve(
+                  new Response(fixture(provider.id, auth?.provider === provider.id), {
+                    headers: { 'content-type': 'text/html' },
+                  }),
+                );
+              },
+              Math.min(Math.max(delayMs, 100), 3000),
+            );
+          });
+        }
+        if (
+          auth?.provider !== provider.id &&
+          (url.pathname === '/login' || url.pathname === '/sso') &&
+          url.searchParams.get('redirect') === 'google'
+        ) {
+          const delayMs = Number(url.searchParams.get('delay') ?? '0');
+          if (Number.isFinite(delayMs) && delayMs > 0) {
+            return new Promise<Response>(resolve => {
+              setTimeout(
+                () => {
+                  resolve(
+                    Response.redirect(
+                      'https://accounts.google.com/o/oauth2/v2/auth?client_id=test&prompt=select_account&response_type=code',
+                      302,
+                    ),
+                  );
+                },
+                Math.min(delayMs, 2000),
+              );
+            });
+          }
+          return Response.redirect(
+            'https://accounts.google.com/o/oauth2/v2/auth?client_id=test&prompt=select_account&response_type=code',
+            302,
+          );
+        }
+        if (
+          url.hostname === 'accounts.google.com' &&
+          url.pathname === '/o/oauth2/v2/auth' &&
+          url.searchParams.get('step') === 'identifier'
+        ) {
+          return Response.redirect(
+            'https://accounts.google.com/v3/signin/identifier?client_id=test&prompt=select_account&response_type=code',
+            302,
+          );
+        }
+        if (url.pathname === '/api/auth/session') {
+          return new Response('{"user":{"id":"fixture"}}', {
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (
+          isAuthURL(request.url) ||
+          (auth?.provider !== provider.id &&
+            (isProviderSignInPath(url.pathname) || url.pathname === '/sso'))
+        ) {
+          const delayMs = Number(url.searchParams.get('delay') ?? '0');
+          if (Number.isFinite(delayMs) && delayMs > 0) {
+            return new Promise<Response>(resolve => {
+              setTimeout(
+                () => {
+                  resolve(
+                    new Response('<!doctype html><title>Sign in</title><main>Sign in</main>', {
+                      headers: { 'content-type': 'text/html' },
+                    }),
+                  );
+                },
+                Math.min(delayMs, 2000),
+              );
+            });
+          }
+          return new Response('<!doctype html><title>Sign in</title><main>Sign in</main>', {
+            headers: { 'content-type': 'text/html' },
+          });
+        }
+        if (
+          provider.id === CLAUDE_ID &&
+          url.origin === 'https://www.claudeusercontent.com' &&
+          url.pathname === '/fixture-claude-file'
+        ) {
+          return new Response(
+            '<button onclick="if(event.isTrusted)this.textContent=123">Try the gesture</button>',
+            { headers: { 'content-type': 'text/html' } },
+          );
+        }
+        if (url.pathname === '/fixture-reference.png') {
+          return new Response(new Uint8Array(readFileSync(appIcon)), {
+            headers: { 'content-type': 'image/png' },
+          });
+        }
+        if (provider.id === CLAUDE_ID && url.pathname === '/fixture-claude-visualization') {
+          const guide =
+            '<svg id="phone" viewBox="0 0 120 190" width="120"><rect width="120" height="190" rx="18" fill="teal"/></svg><button id="claude-context" onclick="this.textContent=&quot;Lock screen&quot;">In app</button>';
+          const output = url.searchParams.has('wrapped')
+            ? `<div><iframe sandbox="allow-scripts" src="data:text/html,${encodeURIComponent(guide)}"></iframe></div>`
+            : guide;
+          return new Response(output, { headers: { 'content-type': 'text/html' } });
+        }
+        return new Response(fixture(provider.id, auth?.provider === provider.id), {
+          headers: { 'content-type': 'text/html' },
+        });
+      });
+    }
+  }
+  return ses;
+}
+
+function configureNavigation(
+  contents: WebContents,
+  provider: ProviderConfig,
+  ses: Session,
+  popupPreferences: Partial<WebPreferences> = {},
+): void {
+  contents.setWindowOpenHandler(({ url }) => {
+    const providerAuth =
+      isProviderURL(provider, url) && isProviderSignInPath(new URL(url).pathname);
+    if (isAuthURL(url) || providerAuth) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          ...(win ? { parent: win } : {}),
+          width: 660,
+          height: 760,
+          autoHideMenuBar: true,
+          ...checkWindowOptions,
+          webPreferences: {
+            session: ses,
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true,
+            webSecurity: true,
+            ...popupPreferences,
+          },
+        },
+      };
+    }
+    notify(
+      'External links are disabled inside the provider view. You can copy the link to your browser.',
+    );
+    return { action: 'deny' };
+  });
+  contents.on('did-create-window', popup => {
+    const popupId = popup.webContents.id;
+    authPopups.add(popupId);
+    popup.once('closed', () => authPopups.delete(popupId));
+    contents.once('destroyed', () => {
+      if (!popup.isDestroyed()) popup.destroy();
+    });
+    popup.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    popup.webContents.on('will-navigate', restrictNavigation);
+    popup.webContents.on('will-redirect', restrictNavigation);
+  });
+  function restrictNavigation(event: ElectronEvent, destination: string): void {
+    const rawEvent: unknown = event;
+    if (
+      typeof rawEvent === 'object' &&
+      rawEvent !== null &&
+      'isMainFrame' in rawEvent &&
+      rawEvent.isMainFrame === false
+    ) {
+      return;
+    }
+    const url =
+      typeof rawEvent === 'object' &&
+      rawEvent !== null &&
+      'url' in rawEvent &&
+      typeof rawEvent.url === 'string' &&
+      rawEvent.url
+        ? rawEvent.url
+        : destination;
+    if (!isProviderURL(provider, url) && !isAuthURL(url)) {
+      event.preventDefault();
+      notify('Navigation outside this provider was blocked.');
+    }
+  }
+  contents.on('will-navigate', restrictNavigation);
+  contents.on('will-redirect', restrictNavigation);
+}
+
+// The private page lives in one Chromium guest for the whole conversation.
+// Only the local shell may attach the blank guest requested by the main process.
+let guestRequest: GuestMountRequest | null = null;
+function attachProviderGuest(provider: ProviderConfig, ses: Session): Promise<WebContents> {
+  const shellTarget = requireShellContents();
+  return new Promise<WebContents>((resolve, reject) => {
+    const src = `about:blank#${randomUUID()}`;
+    const partition = `persist:just-chat-${provider.id}`;
+    const timer = setTimeout(() => {
+      guestRequest = null;
+      shellTarget.send(IPC_CHANNELS.appUnmountProvider);
+      reject(new Error('The private chat could not open.'));
+    }, 10000);
+    guestRequest = {
+      provider,
+      ses,
+      partition,
+      src,
+      finish(contents) {
+        clearTimeout(timer);
+        resolve(contents);
+      },
+    };
+    shellTarget.send(IPC_CHANNELS.appMountProvider, { src, partition });
+  });
+}
+
+async function openProvider(
+  providerId: ProviderId,
+  existingId?: ConversationId,
+): Promise<PublicState> {
+  const provider = providerFor(providerId);
+  if (existingId) {
+    const preflight = await archive.get(existingId);
+    if (preflight.provider !== providerId) throw new Error('Conversation provider mismatch.');
+  }
+  await closeView();
+  const record = existingId ? await archive.get(existingId) : newConversation(providerId);
+  if (record.provider !== providerId) throw new Error('Conversation provider mismatch.');
+  const ses = await providerSession(provider);
+  const contents = await attachProviderGuest(provider, ses);
+  const target: LiveSession = {
+    contents,
+    record,
+    documentVersion: 0,
+    sentDocumentVersion: -1,
+    sessionId: randomUUID(),
+    panel: '',
+    panelVersion: 0,
+    liveKeys: {},
+    sending: false,
+    generating: false,
+    activity: '',
+    usageLimit: '',
+    controls: [],
+    baseline: structuredClone(record.messages),
+    verified: false,
+    everVerified: false,
+    routeVerified: false,
+    pendingNavigation: false,
+    signInNavigation: false,
+    crashed: false,
+    evidence: 'Waiting for the provider',
+    loading: true,
+    savedAt: null,
+    pending: Promise.resolve(),
+    pendingByRecord: new Map(),
+    unsavedCloseGuard: null,
+    lastUnsavedCloseGuard: null,
+    contextReady: false,
+    sessionMessages: [],
+    prefix: existingId ? resumePrefix(record) : '',
+    resultKey: '',
+    resultHeight: 0,
+    resultStyle: null,
+    composerReady: false,
+    accountChanged: false,
+    submittedText: '',
+    lastSubmittedStart: -1,
+    sentAt: 0,
+    delivery: null,
+    deliveryIssue: '',
+    verificationTimer: null,
+    turnKeys: [],
+    establishedAssistantKeys: new Set(),
+    retiredEchoKeys: new Set(),
+    submittedEchoes: new Map(),
+    nativeKey: '',
+    fileOpening: false,
+    fileTitle: '',
+    fileFrameTreeNodeId: null,
+    fileDownload: null,
+    filePreview: null,
+    activatingKey: null,
+    saveError: null,
+    saveRevision: 0,
+    latestRecords: new Map(),
+    failedRecords: new Map(),
+    savedAckSeqByRecord: new Map(),
+    staleTurnKeys: new Map(),
+    staleRouteTranscripts: [],
+    routeRecords: new Map(),
+    lastRawSnapshotTranscript: null,
+    pendingSnapshotBatch: null,
+    activeFlush: null,
+    flushPromise: null,
+    flushMode: null,
+    flushRecordId: null,
+    archiveLimitReached: false,
+    archiveLimitOverflow: null,
+  };
+  current = target;
+  screen = 'provider';
+  notice = '';
+  lastError = '';
+  setVisible();
+  publish();
+  contents.on('before-input-event', (event, input) => {
+    handleShellShortcut(event, input, true);
+  });
+  contents.on('before-mouse-event', (_event, mouse) => {
+    if (mouse.type === 'mouseDown') void history?.setOpen(false);
+  });
+  configureNavigation(contents, provider, ses, {
+    preload: providerPreloadPath,
+    additionalArguments: [`--just-chat-provider=${provider.id}`],
+  });
+  contents.on('did-start-navigation', (_event, url, inPlace, isMainFrame) => {
+    if (current !== target || !isMainFrame) return;
+    if (isSignInURL(provider, url) || isProviderAuthStepURL(provider, url)) {
+      target.signInNavigation = true;
+    } else if (!inPlace) {
+      target.signInNavigation = false;
+    }
+    if (
+      (target.sending || Date.now() - target.sentAt < 5000) &&
+      (target.verified || target.verificationTimer)
+    ) {
+      if (target.verificationTimer) clearTimeout(target.verificationTimer);
+      target.verificationTimer = setTimeout(() => {
+        target.verificationTimer = null;
+        if (current === target && !target.verified) publish();
+      }, 2000);
+    }
+    if (!inPlace) {
+      target.pendingNavigation = true;
+      target.documentVersion++;
+      target.resultStyle = null;
+      target.usageLimit = '';
+      target.controls = [];
+    }
+    if (target.resultKey) closePanel(target);
+    target.liveKeys = {};
+    target.generating = false;
+    target.verified = false;
+    target.evidence = 'Checking native private mode';
+    publish();
+  });
+  contents.on('did-navigate', (_event, url) => {
+    if (current !== target) return;
+    target.pendingNavigation = false;
+    target.signInNavigation = false;
+    syncConversationRoute(target, url);
+    publish();
+  });
+  contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+    if (current !== target || !isMainFrame) return;
+    const navUrl = url || contents.getURL();
+    if (!target.pendingNavigation) {
+      target.signInNavigation = false;
+    }
+    syncConversationRoute(target, navUrl);
+    if (!target.pendingNavigation && !target.signInNavigation) {
+      contents.send(IPC_CHANNELS.providerCheck);
+    }
+    publish();
+  });
+  contents.on('will-frame-navigate', details => {
+    if (
+      current !== target ||
+      details.isMainFrame ||
+      target.panel !== 'file' ||
+      target.filePreview ||
+      target.fileFrameTreeNodeId === null
+    ) {
+      return;
+    }
+    if (
+      details.frame?.frameTreeNodeId === target.fileFrameTreeNodeId &&
+      !isAllowedHostedFileURL(provider.id, details.url)
+    ) {
+      details.preventDefault();
+      closePanel(target);
+      notify('The file preview left its allowed address and was closed.');
+    }
+  });
+  contents.on(
+    'did-frame-navigate',
+    (_event, url, _code, _status, isMainFrame, frameProcessId, frameRoutingId) => {
+      if (
+        current !== target ||
+        isMainFrame ||
+        target.panel !== 'file' ||
+        target.filePreview ||
+        target.fileFrameTreeNodeId === null
+      ) {
+        return;
+      }
+      const navFrame = webFrameMain.fromId(frameProcessId, frameRoutingId);
+      if (navFrame && navFrame.frameTreeNodeId !== target.fileFrameTreeNodeId) return;
+      const frame =
+        navFrame ??
+        contents.mainFrame.framesInSubtree.find(
+          f => f.frameTreeNodeId === target.fileFrameTreeNodeId,
+        );
+      if (!frame || frame.detached || !isAllowedHostedFileURL(provider.id, frame.url || url)) {
+        closePanel(target);
+        notify('The file preview left its allowed address and was closed.');
+      }
+    },
+  );
+  const recoverAfterCancelledNavigation = (): void => {
+    if (current !== target || target.contents.isDestroyed()) return;
+    target.loading = false;
+    target.pendingNavigation = false;
+    target.signInNavigation = false;
+    const currentUrl = target.contents.getURL();
+    if (!target.verified && isProviderURL(provider, currentUrl)) {
+      target.contents.send(IPC_CHANNELS.providerCheck);
+    }
+    publish();
+  };
+  contents.on('did-fail-load', (_event, _code, _desc, _url, isMainFrame) => {
+    if (!isMainFrame) return;
+    recoverAfterCancelledNavigation();
+  });
+  contents.on('did-stop-loading', () => {
+    if (current !== target || target.contents.isLoading()) return;
+    if (!target.verified || target.loading || target.pendingNavigation || target.signInNavigation) {
+      recoverAfterCancelledNavigation();
+    }
+  });
+  contents.on('did-finish-load', () => {
+    if (current !== target) return;
+    target.loading = false;
+    target.contents.send(IPC_CHANNELS.providerCheck);
+    publish();
+  });
+  contents.once('destroyed', () => {
+    if (current !== target) return;
+    clearTimeout(target.delivery?.timer);
+    closePanel(target);
+    current = null;
+    if (screen === 'provider') screen = 'home';
+    publish();
+  });
+  contents.on('render-process-gone', () => {
+    if (current !== target) return;
+    closePanel(target);
+    clearTimeout(target.delivery?.timer);
+    target.delivery = null;
+    target.crashed = true;
+    target.verified = false;
+    target.loading = false;
+    target.sending = false;
+    target.generating = false;
+    fail(
+      new Error(
+        'The provider view stopped. Your saved transcript is safe. Reload or start a new private session to continue.',
+      ),
+    );
+  });
+  contents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
+    if (current !== target || code === -3 || !isMainFrame) return;
+    target.loading = false;
+    target.verified = false;
+    fail(
+      new Error(
+        `Could not load ${provider.name}: ${description}. Check your connection or reload the provider.`,
+      ),
+    );
+  });
+  // Match a standard browser UA without weakening web security or certificates.
+  const ua = providerUserAgent(contents);
+  void contents.loadURL(provider.url, { userAgent: ua }).catch((error: unknown) => {
+    if (current === target && errorCode(error) !== 'ERR_ABORTED') fail(error);
+  });
+  return publicState();
+}
+
+// Chromium's user stylesheet also works on providers with a strict style CSP.
+// Moving the original response to the top layer preserves iframe browsing contexts.
+const inlineTheme = readFileSync(path.join(distRoot, 'renderer', 'theme.css'), 'utf8').replace(
+  ':root',
+  '[data-just-chat-result=inline]:popover-open',
+);
+const resultCSS = `
+  ${inlineTheme}
+  ${readFileSync(path.join(distRoot, 'renderer', 'result-theme.css'), 'utf8')}
+  [data-just-chat-result]:popover-open, [data-just-chat-file]:is(:popover-open,:modal) {
+    position: fixed !important; inset: 0 !important; display: block !important;
+    box-sizing: border-box !important; width: 100% !important; height: 100% !important;
+    max-width: none !important; max-height: none !important; margin: 0 !important;
+    padding: 12px !important; overflow: auto !important; border: 0 !important;
+    background-color: Canvas !important; color: CanvasText !important;
+  }
+  [data-just-chat-result=inline]:popover-open {
+    position:absolute !important;
+    inset: 0 0 auto 0 !important;
+    height: auto !important; max-height: none !important; min-height:0 !important;
+    overflow:clip !important; padding:3px !important; color-scheme:light dark !important;
+    background:var(--still-surface) !important; color:var(--text) !important;
+    font-family:system-ui,sans-serif !important; font-size:15px !important; line-height:1.65 !important;
+    --color-background-primary:var(--still-surface); --color-background-secondary:var(--subtle);
+    --color-text-primary:var(--text); --color-text-secondary:var(--muted);
+    --color-border-secondary:var(--border); --color-border-tertiary:var(--border);
+  }
+  [data-just-chat-file]:is(:popover-open,:modal) { overflow:hidden !important; padding:0 !important; }
+  [data-just-chat-file] * { visibility:hidden !important; }
+  [data-just-chat-file] [data-just-chat-file-frame] {
+    position:fixed !important; inset:0 !important; width:100% !important; height:100% !important;
+    margin:0 !important; border:0 !important; visibility:visible !important; pointer-events:auto !important;
+  }
+  html:has([data-just-chat-result=inline]:popover-open),
+  html:has([data-just-chat-result=inline]:popover-open) body { overflow:clip !important; }
+  [data-just-chat-result]::backdrop { background: Canvas !important; }
+  [data-just-chat-result=inline]::backdrop { background:var(--still-surface) !important; }
+  html:not(:has([data-just-chat-result]:popover-open,[data-just-chat-file]:is(:popover-open,:modal)))::after {
+    content: ''; position: fixed; inset: 0; z-index: 2147483647; background: Canvas;
+  }`;
+
+function closePanel(target: LiveSession): void {
+  const result = Boolean(target.resultKey);
+  target.panelVersion++;
+  target.resultKey = '';
+  target.resultHeight = 0;
+  target.panel = '';
+  target.fileOpening = false;
+  target.fileTitle = '';
+  target.fileFrameTreeNodeId = null;
+  const download = target.fileDownload;
+  target.fileDownload = null;
+  download?.cancel();
+  target.filePreview?.close();
+  target.filePreview = null;
+  shellContents?.send(IPC_CHANNELS.appParkProvider, {
+    sessionId: target.sessionId,
+    version: target.panelVersion,
+  });
+  if (result && !target.contents.isDestroyed()) {
+    target.contents.send(IPC_CHANNELS.providerCloseResult);
+  }
+}
+
+const rawRecordListSchema = z.array(z.unknown());
+const rawRecordSchema = z.record(z.string(), z.unknown());
+
+function sanitizeControls(list: unknown): ComposerControl[] {
+  const parsedList = rawRecordListSchema.safeParse(list);
+  if (!parsedList.success) return [];
+  const seen = new Set<string>();
+  const out: ComposerControl[] = [];
+  for (const item of parsedList.data) {
+    const parsedRec = rawRecordSchema.safeParse(item);
+    if (!parsedRec.success) continue;
+    const rec = parsedRec.data;
+    const parsedKind = composerControlKindSchema.safeParse(rec['kind']);
+    const controlType =
+      rec['controlType'] === 'menu' || rec['controlType'] === 'toggle' ? rec['controlType'] : null;
+    const label = typeof rec['label'] === 'string' ? rec['label'].trim().slice(0, 64) : '';
+    if (!parsedKind.success || !controlType || !label || seen.has(parsedKind.data)) continue;
+    seen.add(parsedKind.data);
+    if (controlType === 'toggle') {
+      out.push({
+        kind: parsedKind.data,
+        label,
+        controlType: 'toggle',
+        disabled: Boolean(rec['disabled']),
+        active: Boolean(rec['active']),
+      });
+    } else {
+      out.push({
+        kind: parsedKind.data,
+        label,
+        controlType: 'menu',
+        disabled: Boolean(rec['disabled']),
+      });
+    }
+  }
+  return out;
+}
+
+function sanitizeControlOptions(list: unknown): ComposerControlOption[] {
+  const parsedList = rawRecordListSchema.safeParse(list);
+  if (!parsedList.success) return [];
+  const out: ComposerControlOption[] = [];
+  for (const item of parsedList.data) {
+    const parsedRec = rawRecordSchema.safeParse(item);
+    if (!parsedRec.success) continue;
+    const rec = parsedRec.data;
+    const label = typeof rec['label'] === 'string' ? rec['label'].trim().slice(0, 64) : '';
+    if (!label) continue;
+    out.push({
+      label,
+      description:
+        typeof rec['description'] === 'string' ? rec['description'].trim().slice(0, 90) : '',
+      selected: Boolean(rec['selected']),
+      disabled: Boolean(rec['disabled']),
+    });
+    if (out.length >= 24) break;
+  }
+  return out;
+}
+
+type ProviderCommandPayload<A extends ProviderCommandRequest['action']> =
+  Extract<ProviderCommandRequest, { action: A }> extends { value: infer V } ? V : undefined;
+
+function providerCommand<A extends ProviderCommandRequest['action']>(
+  target: LiveSession,
+  action: A,
+  ...rest: ProviderCommandPayload<A> extends undefined ? [] : [ProviderCommandPayload<A>]
+): Promise<ProviderReplyData | undefined> {
+  const id = randomUUID();
+  const expiresAt = Date.now() + 3000;
+  let request: ProviderCommandRequest;
+  switch (action) {
+    case 'verify':
+      request = { id, action: 'verify', expiresAt };
+      break;
+    case 'send': {
+      const value = rest[0];
+      if (
+        typeof value !== 'object' ||
+        value === null ||
+        !('text' in value) ||
+        !('expectedRouteKey' in value)
+      ) {
+        throw new Error('Invalid send payload.');
+      }
+      request = {
+        id,
+        action: 'send',
+        value: { text: String(value.text), expectedRouteKey: String(value.expectedRouteKey) },
+        expiresAt,
+      };
+      break;
+    }
+    case 'widget-control': {
+      const value = rest[0];
+      if (
+        typeof value !== 'object' ||
+        value === null ||
+        !('key' in value) ||
+        !('control' in value) ||
+        !('value' in value)
+      ) {
+        throw new Error('Invalid widget control payload.');
+      }
+      request = {
+        id,
+        action: 'widget-control',
+        value: {
+          key: String(value.key),
+          control: Number(value.control),
+          value: String(value.value),
+        },
+        expiresAt,
+      };
+      break;
+    }
+    case 'result': {
+      const value = rest[0];
+      if (
+        typeof value !== 'object' ||
+        value === null ||
+        !('key' in value) ||
+        !('inline' in value)
+      ) {
+        throw new Error('Invalid result payload.');
+      }
+      request = {
+        id,
+        action: 'result',
+        value: { key: String(value.key), inline: Boolean(value.inline) },
+        expiresAt,
+      };
+      break;
+    }
+    case 'control-options': {
+      const value = rest[0];
+      if (typeof value !== 'object' || value === null || !('kind' in value)) {
+        throw new Error('Invalid control options payload.');
+      }
+      const parsedKind = composerControlKindSchema.parse(value.kind);
+      request = { id, action: 'control-options', value: { kind: parsedKind }, expiresAt };
+      break;
+    }
+    case 'control-select': {
+      const value = rest[0];
+      if (
+        typeof value !== 'object' ||
+        value === null ||
+        !('kind' in value) ||
+        !('label' in value)
+      ) {
+        throw new Error('Invalid control select payload.');
+      }
+      const parsedKind = composerControlKindSchema.parse(value.kind);
+      request = {
+        id,
+        action: 'control-select',
+        value: { kind: parsedKind, label: String(value.label) },
+        expiresAt,
+      };
+      break;
+    }
+  }
+
+  return new Promise<ProviderReplyData | undefined>((resolve, reject) => {
+    const delivery = action === 'send' ? target.delivery : null;
+    function finish(error?: string, data?: ProviderReplyData): void {
+      if (delivery) delete delivery.onEcho;
+      clearTimeout(timer);
+      ipcMain.removeListener(IPC_CHANNELS.providerReply, onReply);
+      if (error) reject(new Error(error.slice(0, 300)));
+      else resolve(data);
+    }
+    function onReply(
+      event: IpcMainEvent,
+      rawRequest: unknown,
+      rawError: unknown,
+      rawData: unknown,
+    ): void {
+      if (current !== target || !isCurrentSender(event)) return;
+      const parsed = providerReplyArgsSchema.safeParse([rawRequest, rawError, rawData]);
+      if (!parsed.success) return;
+      const [replyId, replyError, replyData] = parsed.data;
+      if (replyId === id) {
+        finish(
+          replyError || undefined,
+          replyData?.options ? { options: replyData.options } : undefined,
+        );
+      }
+    }
+    const timer = setTimeout(
+      () => {
+        finish(
+          action === 'send'
+            ? 'The private chat didn’t respond.'
+            : 'The provider did not confirm the action.',
+        );
+      },
+      action === 'verify' ? 1500 : 10000,
+    );
+    if (delivery)
+      delivery.onEcho = () => {
+        finish();
+      };
+    ipcMain.on(IPC_CHANNELS.providerReply, onReply);
+    target.contents.send(IPC_CHANNELS.providerCommand, request);
+  });
+}
+
+ipcMain.on(IPC_CHANNELS.providerResultClosed, (event, rawKey: unknown) => {
+  const parsed = providerResultClosedPayloadSchema.safeParse(rawKey);
+  if (parsed.success && isCurrentSender(event) && current?.resultKey === parsed.data) {
+    closePanel(current);
+    publish();
+  }
+});
+
+ipcMain.on(IPC_CHANNELS.providerFileOpening, (event, rawKey: unknown) => {
+  const parsed = providerFileOpeningPayloadSchema.safeParse(rawKey);
+  if (
+    parsed.success &&
+    isCurrentSender(event) &&
+    current?.verified &&
+    current.panel === 'inline' &&
+    current.resultKey === parsed.data &&
+    current.activatingKey === parsed.data
+  ) {
+    current.fileOpening = true;
+    publish();
+  }
+});
+
+function isAllowedHostedFileURL(
+  providerId: ProviderId,
+  raw: string,
+  { allowInitialBlank = false }: { readonly allowInitialBlank?: boolean } = {},
+): boolean {
+  try {
+    if (allowInitialBlank && (!raw || raw === 'about:blank')) return true;
+    if (raw === 'about:srcdoc' || /^data:text\/html[;,]/i.test(raw)) return true;
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'blob:') {
+      return (
+        parsed.origin === 'null' ||
+        providerFor(providerId).hosts.includes(new URL(parsed.origin).hostname)
+      );
+    }
+    return (
+      providerId === CLAUDE_ID &&
+      parsed.protocol === 'https:' &&
+      parsed.hostname === 'www.claudeusercontent.com' &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.port
+    );
+  } catch {
+    return false;
+  }
+}
+
+ipcMain.on(
+  IPC_CHANNELS.providerFileReady,
+  (event, rawKey: unknown, rawTitle: unknown, rawFrameToken: unknown, rawFrameUrl: unknown) => {
+    if (!isCurrentSender(event) || !current?.fileOpening || current.fileDownload) return;
+    const parsed = providerFileReadyArgsSchema.safeParse([
+      rawKey,
+      rawTitle,
+      rawFrameToken,
+      rawFrameUrl,
+    ]);
+    if (!parsed.success) return;
+    const [key, title, frameToken, frameUrl] = parsed.data;
+    if (current.resultKey !== key) return;
+    const providerId = current.record.provider;
+    const subframes = current.contents.mainFrame.framesInSubtree.filter(
+      f => f !== current?.contents.mainFrame && !f.detached,
+    );
+    let frame = frameToken ? (subframes.find(f => f.frameToken === frameToken) ?? null) : null;
+    if (!frame && isAllowedHostedFileURL(providerId, frameUrl)) {
+      frame =
+        subframes.find(f => f.url === frameUrl && isAllowedHostedFileURL(providerId, f.url)) ??
+        null;
+    }
+    const declaredOk = isAllowedHostedFileURL(providerId, frameUrl);
+    if (
+      !frame ||
+      !declaredOk ||
+      !isAllowedHostedFileURL(providerId, frame.url, { allowInitialBlank: true })
+    ) {
+      closePanel(current);
+      notify('Couldn’t open that file. Click the file card to try again.');
+      return;
+    }
+    current.fileOpening = false;
+    current.fileFrameTreeNodeId = frame.frameTreeNodeId;
+    current.panel = 'file';
+    current.fileTitle = title.slice(0, 120);
+    publish();
+  },
+);
+
+ipcMain.on(IPC_CHANNELS.providerFileEnded, (event, rawKey: unknown) => {
+  const parsed = providerFileEndedPayloadSchema.safeParse(rawKey);
+  if (
+    !parsed.success ||
+    !isCurrentSender(event) ||
+    !current?.fileOpening ||
+    current.fileDownload ||
+    current.resultKey !== parsed.data
+  ) {
+    return;
+  }
+  current.fileOpening = false;
+  if (!current.verified) {
+    closePanel(current);
+    publish();
+  } else {
+    notify('Couldn’t open that file. Click the file card to try again.');
+  }
+});
+
+// Embedded documents and media keep their native event handlers. Reveal the
+// guest once its final response has painted. Chromium can acknowledge a new
+// viewport several frames before it supplies that viewport's first pixels.
+registerWidgetFrames(ipcMain, isCurrentSender, () => current, widgetFrameScript, widgetRelayScript);
+
+ipcMain.on(IPC_CHANNELS.providerWidgetLayout, (event, rawKey: unknown, rawLayout: unknown) => {
+  if (!isCurrentSender(event) || !current?.verified) return;
+  const parsed = providerWidgetLayoutArgsSchema.safeParse([rawKey, rawLayout]);
+  if (!parsed.success) return;
+  const [key, layout] = parsed.data;
+  if (key !== current.resultKey) return;
+  shellContents?.send(IPC_CHANNELS.appWidgetLayout, {
+    sessionId: current.sessionId,
+    version: current.panelVersion,
+    key,
+    layout,
+  });
+});
+
+ipcMain.on(IPC_CHANNELS.providerResultHeight, (event, rawKey: unknown, rawHeight: unknown) => {
+  if (!isCurrentSender(event) || !current?.verified) return;
+  const parsed = providerResultHeightArgsSchema.safeParse([rawKey, rawHeight]);
+  if (!parsed.success) return;
+  const [key, rawNumber] = parsed.data;
+  if (current.resultKey !== key) return;
+  current.resultHeight = Math.min(2000000, Math.max(40, Math.ceil(rawNumber)));
+  publish();
+});
+
+ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
+  if (!isCurrentSender(event) || !current) return;
+  const parsed = providerStatePayloadSchema.safeParse(rawValue);
+  if (!parsed.success) {
+    current.verified = false;
+    current.controls = [];
+    current.evidence = 'Private mode could not be verified.';
+    if (current.resultKey || current.fileOpening || current.panel) {
+      closePanel(current);
+      setVisible();
+    }
+    publish();
+    return;
+  }
+  const value = parsed.data;
+  if (current.signInNavigation || current.pendingNavigation) return;
+  current.verified = value.verified;
+  if (current.verified) {
+    current.everVerified = true;
+    current.routeVerified = true;
+  }
+  if (current.verified && current.verificationTimer) {
+    clearTimeout(current.verificationTimer);
+    current.verificationTimer = null;
+  }
+  if (typeof value.accountChanged === 'boolean') current.accountChanged = value.accountChanged;
+  if (typeof value.composerReady === 'boolean') current.composerReady = value.composerReady;
+  if (typeof value.generating === 'boolean') current.generating = value.generating;
+  current.activity = typeof value.activity === 'string' ? value.activity.slice(0, 180) : '';
+  const prevLimit = current.usageLimit;
+  current.usageLimit =
+    current.verified && typeof value.usageLimit === 'string'
+      ? value.usageLimit.trim().slice(0, 200)
+      : '';
+  if (prevLimit && !current.usageLimit && current.deliveryIssue === prevLimit) {
+    current.deliveryIssue = '';
+  }
+  current.controls = current.verified ? sanitizeControls(value.controls) : [];
+  if (current.usageLimit && !current.generating && current.delivery?.commandDone) {
+    clearTimeout(current.delivery.timer);
+    current.delivery.missing = true;
+    current.sending = false;
+    current.deliveryIssue ||= current.usageLimit;
+  }
+  if (
+    (!current.verified && current.resultKey && !current.fileOpening && current.panel !== 'file') ||
+    (current.verified && current.composerReady && current.panel === 'recovery')
+  ) {
+    closePanel(current);
+    setVisible();
+  }
+  current.evidence = value.evidence.slice(0, 240);
+  publish();
+});
+
+ipcMain.on(IPC_CHANNELS.providerBlocked, (event, rawValue: unknown) => {
+  if (!isCurrentSender(event)) return;
+  const parsed = providerBlockedPayloadSchema.safeParse(rawValue);
+  if (parsed.success) notify(parsed.data.slice(0, 400));
+});
+
+ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
+  if (!isCurrentSender(event) || !current) return;
+  const target = current;
+  if (!target.verified) {
+    const parsed = providerSnapshotPayloadSchema.safeParse(rawValue);
+    if (parsed.success && parsed.data.flushId && target.activeFlush?.id === parsed.data.flushId) {
+      target.activeFlush.routeTransition = true;
+    }
+    return;
+  }
+  let activeFlushId: string | undefined;
+  try {
+    const assembled = assembleSnapshotPayload(rawValue, target.pendingSnapshotBatch);
+    activeFlushId = assembled.flushId;
+    if (assembled.status === 'pending') {
+      target.pendingSnapshotBatch = assembled.batch;
+      return;
+    }
+    target.pendingSnapshotBatch = null;
+    const rawMessages = assembled.messages;
+    if (assembled.routeKey && assembled.routeKey !== target.nativeKey) {
+      syncConversationRoute(target, target.contents.getURL());
+      if (assembled.routeKey !== target.nativeKey) {
+        if (activeFlushId && target.activeFlush?.id === activeFlushId) {
+          target.activeFlush.routeTransition = true;
+        }
+        return;
+      }
+    }
+    const validatedMessages = validateMessages(rawMessages, false);
+    if (!validatedMessages.length) {
+      target.liveKeys = {};
+      if (activeFlushId && target.activeFlush?.id === activeFlushId) {
+        target.activeFlush.emptySnapshot = true;
+        if (
+          !hasActiveDelivery(target) &&
+          !target.generating &&
+          target.sessionMessages.length === 0
+        ) {
+          target.activeFlush.snapshotAccepted = true;
+        }
+      }
+      publish();
+      return;
+    }
+    const delivery =
+      target.delivery?.authRecovery || target.delivery?.routeRecovery ? null : target.delivery;
+    const pendingDraft =
+      delivery?.start === 0 && target.prefix
+        ? stripResumePrefix(delivery.text, target.prefix)
+        : delivery?.text;
+    const firstValidated = validatedMessages[0];
+    const firstRawKey = rawMessages[0]?.turnKey;
+    const ownedUserKeySet = new Set<string>();
+    const ownedTurnKeySet = new Set<string>();
+    target.turnKeys.forEach((key, pos) => {
+      if (typeof key !== 'string' || !key.length) return;
+      ownedTurnKeySet.add(key);
+      const savedMsg = target.sessionMessages[pos];
+      if (savedMsg?.role === 'user') {
+        ownedUserKeySet.add(key);
+      }
+    });
+    // Recognize the first visible user turn's ownership at any saved position in this route's
+    // transcript (including virtualized tail views on restored routes).
+    const firstUserOwnedByRoute =
+      firstValidated?.role === 'user' &&
+      typeof firstRawKey === 'string' &&
+      firstRawKey.length > 0 &&
+      ownedUserKeySet.has(firstRawKey);
+    const ownedIndices = new Set<number>();
+    const establishedOwnedAssistantIndices = new Set<number>();
+    for (const [idx, raw] of rawMessages.entries()) {
+      const key = raw.turnKey;
+      if (typeof key !== 'string' || !key.length) continue;
+      if (ownedTurnKeySet.has(key) || target.establishedAssistantKeys.has(key)) {
+        ownedIndices.add(idx);
+        if (
+          validatedMessages[idx]?.role === 'assistant' &&
+          target.establishedAssistantKeys.has(key)
+        ) {
+          establishedOwnedAssistantIndices.add(idx);
+        }
+      }
+    }
+    const hasEstablishedExchange =
+      target.sessionMessages.some(m => m.role === 'user') &&
+      (target.establishedAssistantKeys.size > 0 ||
+        target.sessionMessages.some(
+          m =>
+            m.role === 'assistant' &&
+            !isRouteAssistantOverlappingStale(
+              m.content,
+              target.staleRouteTranscripts,
+              target.nativeKey,
+            ),
+        ));
+    const firstRouteUserContent =
+      target.sessionMessages[0]?.role === 'user' ? target.sessionMessages[0].content : undefined;
+    const establishedNativeAssistantKeys = new Set<string>();
+    if (target.staleTurnKeys.size > 0 || target.staleRouteTranscripts.length > 0) {
+      let overlapsStaleKey = false;
+      for (const [idx, raw] of rawMessages.entries()) {
+        const key = raw.turnKey;
+        if (typeof key !== 'string' || !key.length) continue;
+        const staleKeyEntry = target.staleTurnKeys.get(key);
+        if (!staleKeyEntry) continue;
+        if (
+          staleKeyEntry.originRouteKey !== null &&
+          staleKeyEntry.originRouteKey === target.nativeKey
+        ) {
+          continue;
+        }
+        if (staleKeyEntry.contentOnly) {
+          const msgContent = validatedMessages[idx]?.content ?? '';
+          if (
+            staleKeyEntry.content !== undefined &&
+            msgContent !== staleKeyEntry.content &&
+            msgContent.startsWith(staleKeyEntry.content) &&
+            !matchesAnyStaleRouteContent(msgContent, target.staleRouteTranscripts, target.nativeKey)
+          ) {
+            target.staleTurnKeys.delete(key);
+            continue;
+          }
+        }
+        overlapsStaleKey = true;
+        break;
+      }
+      const firstUserMatchesPending = Boolean(
+        pendingDraft &&
+        firstValidated?.role === 'user' &&
+        matchesSubmittedText(firstValidated.content, pendingDraft),
+      );
+      const staleContent = matchingStaleRouteTurns(
+        validatedMessages,
+        rawMessages.map(m => m.turnKey),
+        target.staleRouteTranscripts,
+        target.nativeKey,
+        firstUserOwnedByRoute,
+        firstUserMatchesPending,
+        ownedIndices,
+        establishedOwnedAssistantIndices,
+        hasEstablishedExchange,
+        firstRouteUserContent,
+      );
+      const canLiftForPending =
+        firstUserMatchesPending &&
+        !staleContent.hasStaleAssistant &&
+        staleContent.staleIndices.every(i => i === 0);
+      if (overlapsStaleKey || (staleContent.matched && !canLiftForPending)) {
+        // Quarantine only the turn keys actually matched as outgoing so mixed viewports do not
+        // poison genuinely new incoming keys.
+        if (staleContent.matched) {
+          for (const idx of staleContent.staleIndices) {
+            const key = rawMessages[idx]?.turnKey;
+            if (typeof key === 'string' && key.length > 0) {
+              const existingKey = target.staleTurnKeys.get(key);
+              if (!existingKey || existingKey.contentOnly) {
+                setStaleTurnKey(target, key, {
+                  originRouteKey: staleContent.originRouteKey,
+                  contentOnly: true,
+                  ...(validatedMessages[idx]?.content !== undefined
+                    ? { content: validatedMessages[idx].content }
+                    : {}),
+                });
+              }
+            }
+          }
+        }
+        if (activeFlushId && target.activeFlush?.id === activeFlushId) {
+          target.activeFlush.routeTransition = true;
+        }
+        return;
+      }
+      for (const idx of staleContent.establishedNativeAssistantIndices) {
+        const key = rawMessages[idx]?.turnKey;
+        if (typeof key === 'string' && key.length > 0) {
+          establishedNativeAssistantKeys.add(key);
+        }
+      }
+    }
+    target.lastRawSnapshotTranscript = validatedMessages.map(m => [m.role, m.content] as const);
+    if (target.baseline.length && !target.contextReady) {
+      notify('Choose Add saved messages to draft before sending your next message.');
+      return;
+    }
+    // Build typed snapshot messages preserving document-local turnKey/liveKey/completeTurn
+    const snapshotItems: SnapshotMessage[] = rawMessages.map((raw, index): SnapshotMessage => {
+      const clean = validatedMessages[index];
+      if (!clean) throw new Error('Invalid conversation.');
+      if (clean.role === 'user') {
+        return {
+          role: 'user',
+          content: clean.content,
+          ...(raw.turnKey ? { turnKey: raw.turnKey } : {}),
+        };
+      }
+      return {
+        role: 'assistant',
+        content: clean.content,
+        ...(clean.format ? { format: clean.format } : {}),
+        ...(clean.hasLiveResult ? { hasLiveResult: true } : {}),
+        ...(raw.turnKey ? { turnKey: raw.turnKey } : {}),
+        ...(raw.liveKey ? { liveKey: raw.liveKey } : {}),
+        ...(raw.completeTurn === true ? { completeTurn: true } : {}),
+      };
+    });
+
+    // Preview status text can change wholesale ("Generating…" to "Ready").
+    // Use the provider's turn identity when a virtualized snapshot has no
+    // unchanged text to align on. Keep these document-local handles off disk.
+    const oldKeys = target.turnKeys;
+    const retired = target.retiredEchoKeys;
+    const submitted = target.submittedEchoes;
+    if (!target.sessionMessages.length) {
+      retired.clear();
+      submitted.clear();
+    }
+    const { ambiguous: ambiguousIndices, restoredPriorOffset } = restoreSubmittedText(
+      snapshotItems,
+      submitted,
+      delivery,
+      oldKeys,
+      target.sessionMessages,
+    );
+    const { messages: source, replacementOffset } = reconcileUserEchoes(
+      snapshotItems,
+      oldKeys,
+      retired,
+      delivery?.retry,
+    );
+    if (!source.length) return;
+    const ambiguousSourceKeys = new Set<string>();
+    for (const index of ambiguousIndices) {
+      const key = snapshotItems[index]?.turnKey;
+      if (key) ambiguousSourceKeys.add(key);
+    }
+    const visible = mergeSnapshot([], source, target.prefix, false);
+    const keys = source.map(m => (typeof m.turnKey === 'string' ? m.turnKey : null));
+    const reconciledAmbiguous = new Set<number>();
+    source.forEach((msg, index) => {
+      if (msg.turnKey && ambiguousSourceKeys.has(msg.turnKey)) reconciledAmbiguous.add(index);
+    });
+    const anchor =
+      turnOffset(
+        oldKeys,
+        keys,
+        target.sessionMessages,
+        visible,
+        delivery,
+        reconciledAmbiguous,
+        restoredPriorOffset,
+      ) ??
+      (replacementOffset !== undefined && replacementOffset >= 0 ? replacementOffset : undefined);
+    const expectedDeliveryText =
+      delivery?.start === 0 && target.prefix
+        ? stripResumePrefix(delivery.text, target.prefix)
+        : delivery?.text;
+    const earlierUserMatches = (content: string, beforeIndex: number): boolean =>
+      target.sessionMessages
+        .slice(0, beforeIndex)
+        .some(
+          prev =>
+            prev.role === 'user' &&
+            prev.content !== expectedDeliveryText &&
+            matchesSubmittedText(content, prev.content),
+        );
+    // Do not merge or acknowledge an unanchored snapshot containing an ambiguous collapsed prompt
+    // whose identity cannot yet be separated from an earlier displaced turn and the pending send.
+    if (anchor === undefined && delivery && reconciledAmbiguous.size > 0) {
+      return;
+    }
+    const soleVisible = visible.length === 1 ? visible[0] : undefined;
+    if (
+      anchor === undefined &&
+      delivery &&
+      soleVisible?.role === 'user' &&
+      !isExactSubmittedMatch(soleVisible.content, expectedDeliveryText) &&
+      matchesSubmittedText(soleVisible.content, expectedDeliveryText) &&
+      earlierUserMatches(soleVisible.content, delivery.start)
+    ) {
+      return;
+    }
+    let splicedAssistants = 0;
+    const candidateSessionMessages = [...target.sessionMessages];
+    const candidateKeys = [...oldKeys];
+    const lastSource = source.at(-1);
+    if (
+      anchor !== undefined &&
+      lastSource?.role === 'assistant' &&
+      lastSource.completeTurn === true &&
+      target.record.provider === CHATGPT_ID
+    ) {
+      // A complete provider turn supersedes the separate streaming fragments
+      // captured after the same prompt. Keep subsequent user turns intact.
+      const end = anchor + visible.length;
+      let next = end;
+      while (candidateSessionMessages[next]?.role === 'assistant') next++;
+      if (next > end) {
+        splicedAssistants = next - end;
+        candidateSessionMessages.splice(end, splicedAssistants);
+        candidateKeys.splice(end, splicedAssistants);
+      }
+    }
+    const nextSessionMessages = mergeSessionMessages(
+      candidateSessionMessages,
+      visible,
+      anchor,
+      false,
+    );
+    const merged = mergeSnapshot(target.baseline, nextSessionMessages, '', false);
+    const mergedTextLength = merged.reduce((sum, message) => sum + message.content.length, 0);
+    if (
+      assembled.truncated ||
+      merged.length > MAX_CONVERSATION_MESSAGES ||
+      mergedTextLength > MAX_CONVERSATION_TEXT
+    ) {
+      let runningChars = 0;
+      let overflowMergedIndex = merged.length - 1;
+      for (let i = 0; i < merged.length; i++) {
+        const msg = merged[i];
+        if (!msg) continue;
+        runningChars += msg.content.length;
+        if (i >= MAX_CONVERSATION_MESSAGES || runningChars > MAX_CONVERSATION_TEXT) {
+          overflowMergedIndex = i;
+          break;
+        }
+      }
+      const minSessionIndex = Math.max(0, overflowMergedIndex - target.baseline.length);
+      const overflowTurnKeys = new Set<string>(target.archiveLimitOverflow?.turnKeys ?? []);
+      const sourceBase = anchor ?? target.sessionMessages.length;
+      const overflowSource = source[minSessionIndex - sourceBase] ?? source.at(-1);
+      if (typeof overflowSource?.turnKey === 'string' && overflowSource.turnKey.length > 0) {
+        overflowTurnKeys.add(overflowSource.turnKey);
+      }
+      target.archiveLimitReached = true;
+      target.archiveLimitOverflow = {
+        id: randomUUID(),
+        minSessionIndex:
+          target.archiveLimitOverflow !== null
+            ? Math.min(target.archiveLimitOverflow.minSessionIndex, minSessionIndex)
+            : minSessionIndex,
+        turnKeys: overflowTurnKeys,
+      };
+      if (activeFlushId && target.activeFlush?.id === activeFlushId) {
+        target.activeFlush.archiveLimit = true;
+      }
+      fail(
+        new Error(
+          'This chat reached the 2 MB local archive limit. Earlier saved messages were kept; start a new chat to continue.',
+        ),
+      );
+      return;
+    }
+    target.sessionMessages = nextSessionMessages;
+    target.record.messages = merged;
+    const retryAnswered =
+      delivery?.retry && target.sessionMessages[delivery.retry.index + 1]?.role === 'assistant';
+    const deliveryEchoed = Boolean(
+      delivery &&
+      target.sessionMessages.slice(delivery.start).some((message, relIndex) => {
+        const sessionIdx = delivery.start + relIndex;
+        const sourceIdx = anchor !== undefined ? sessionIdx - anchor : -1;
+        if (sourceIdx >= 0 && reconciledAmbiguous.has(sourceIdx)) return false;
+        return (
+          message.role === 'user' &&
+          (isExactSubmittedMatch(message.content, expectedDeliveryText) ||
+            (matchesSubmittedText(message.content, expectedDeliveryText) &&
+              !earlierUserMatches(message.content, delivery.start)))
+        );
+      }),
+    );
+    if (delivery && (replacementOffset !== undefined || retryAnswered || deliveryEchoed)) {
+      clearTimeout(delivery.timer);
+      delivery.onEcho?.();
+      target.delivery = null;
+      target.sending = false;
+    } else if (target.delivery?.authRecovery) {
+      const authRecovery = target.delivery;
+      const authExpected =
+        authRecovery.start === 0 && target.prefix
+          ? stripResumePrefix(authRecovery.text, target.prefix)
+          : authRecovery.text;
+      const deliveredInTranscript = target.sessionMessages
+        .slice(authRecovery.start)
+        .some(
+          message =>
+            message.role === 'user' &&
+            (isExactSubmittedMatch(message.content, authExpected) ||
+              matchesSubmittedText(message.content, authExpected)),
+        );
+      if (deliveredInTranscript) {
+        target.delivery = null;
+        target.deliveryIssue = '';
+        target.sending = false;
+      }
+    }
+    const offset =
+      anchor ??
+      target.sessionMessages.findIndex((_, i) =>
+        visible.every(
+          (m, j) =>
+            target.sessionMessages[i + j]?.role === m.role &&
+            target.sessionMessages[i + j]?.content === m.content,
+        ),
+      );
+    if (offset >= 0) {
+      keys.forEach((key, i) => {
+        candidateKeys[offset + i] = key;
+      });
+      target.turnKeys = candidateKeys;
+    }
+    const overflow = target.archiveLimitOverflow;
+    const supersedesOverflow = Boolean(
+      overflow &&
+      offset >= 0 &&
+      ((offset <= overflow.minSessionIndex && offset + visible.length > overflow.minSessionIndex) ||
+        source.some(m => typeof m.turnKey === 'string' && overflow.turnKeys.has(m.turnKey))),
+    );
+    source.forEach(m => {
+      if (
+        m.role === 'assistant' &&
+        typeof m.turnKey === 'string' &&
+        m.turnKey.length > 0 &&
+        (!isRouteAssistantOverlappingStale(
+          m.content,
+          target.staleRouteTranscripts,
+          target.nativeKey,
+        ) ||
+          establishedNativeAssistantKeys.has(m.turnKey))
+      ) {
+        target.establishedAssistantKeys.add(m.turnKey);
+      }
+    });
+    target.liveKeys = {};
+    if (offset >= 0) {
+      source.forEach((m, i) => {
+        if (m.role === 'assistant' && typeof m.liveKey === 'string') {
+          const messageIndex = target.baseline.length + offset + i;
+          if (messageIndex >= 0) target.liveKeys[messageIndex] = m.liveKey;
+        }
+      });
+    }
+    publish();
+    if (target.record.title === 'New conversation') {
+      target.record.title = (
+        target.record.messages.find(m => m.role === 'user')?.content ?? 'Conversation'
+      )
+        .replace(/\s+/g, ' ')
+        .slice(0, 64);
+    }
+    target.record.updatedAt = new Date().toISOString();
+    persistSessionRecord(
+      target,
+      target.record,
+      assembled.seq !== undefined
+        ? {
+            routeKey: assembled.routeKey,
+            seq: assembled.seq,
+            recordId: target.record.id,
+            documentVersion: target.documentVersion,
+            ...(offset >= 0 && source.length === rawMessages.length
+              ? { offset, replaceCount: source.length + splicedAssistants }
+              : {}),
+          }
+        : undefined,
+      supersedesOverflow && overflow ? overflow.id : undefined,
+    );
+    if (activeFlushId && target.activeFlush?.id === activeFlushId) {
+      if (hasActiveDelivery(target)) {
+        target.activeFlush.pendingDelivery = true;
+      } else {
+        target.activeFlush.snapshotAccepted = true;
+      }
+    }
+  } catch (error: unknown) {
+    target.pendingSnapshotBatch = null;
+    if (target.activeFlush && (!activeFlushId || target.activeFlush.id === activeFlushId)) {
+      target.activeFlush.snapshotError = errorMessage(error);
+    }
+    fail(error);
+  }
+});
+
+function closeAuth(): void {
+  if (!auth) return;
+  const old = auth;
+  auth = null;
+  if (win && !win.isDestroyed()) win.contentView.removeChildView(old.view);
+  if (!old.view.webContents.isDestroyed()) old.view.webContents.close();
+}
+
+async function openAuth(id: ProviderId): Promise<void> {
+  const provider = providerFor(id);
+  const ses = await providerSession(provider);
+  closeAuth();
+  const view = new WebContentsView({
+    webPreferences: {
+      session: ses,
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      webSecurity: true,
+      navigateOnDragDrop: false,
+    },
+  });
+  const target: AuthSession = {
+    id: randomUUID(),
+    provider: id,
+    view,
+    bounds: null,
+    loading: true,
+    error: '',
+  };
+  auth = target;
+  const contents = view.webContents;
+  configureNavigation(contents, provider, ses);
+  contents.on('before-input-event', (event, input) => {
+    handleShellShortcut(event, input, true);
+  });
+  function update(loading: boolean, error = ''): void {
+    if (auth !== target) return;
+    target.loading = loading;
+    target.error = error;
+    publish();
+  }
+  contents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace) update(true);
+  });
+  contents.on('did-stop-loading', () => {
+    update(false, target.error);
+  });
+  contents.on('did-navigate', () => {
+    update(false);
+  });
+  contents.on('did-fail-load', (_event, code, _description, _url, mainFrame) => {
+    if (mainFrame && code !== -3) {
+      update(false, 'Could not load the sign-in page. Check your connection and try again.');
+    }
+  });
+  contents.on('render-process-gone', () => {
+    update(false, 'The sign-in page closed unexpectedly. Try again.');
+  });
+  view.setBackgroundColor(windowBackground());
+  view.setVisible(false);
+  requireWindow().contentView.addChildView(view);
+  setVisible();
+  const url = provider.signInURL;
+  void contents.loadURL(url, { userAgent: providerUserAgent(contents) }).catch((error: unknown) => {
+    if (errorCode(error) !== 'ERR_ABORTED') {
+      update(false, 'Could not open the sign-in page. Check your connection and try again.');
+    }
+  });
+}
+
+function providerUserAgent(contents: WebContents): string {
+  return contents
+    .getUserAgent()
+    .replace(/ Electron\/\S+/, '')
+    .replace(/ just-chat\/\S+/i, '');
+}
+
+async function updateSetup(next: SetupState): Promise<void> {
+  await saveSetup(userData, next);
+  setup = next;
+}
+
+let actions: Promise<unknown> = Promise.resolve();
+
+type ActionHandlers = {
+  readonly [K in ActionName]: (
+    payload: ActionMap[K]['payload'],
+  ) => Promise<ActionMap[K]['result']> | ActionMap[K]['result'];
+};
+
+const actionHandlers: ActionHandlers = {
+  'setup-start': async () => {
+    if (screen !== 'setup' || auth) throw new Error('Return to setup first.');
+    await updateSetup({ step: 'connect', confirmed: setup.confirmed });
+    setVisible();
+    publish();
+    return publicState();
+  },
+  'setup-welcome': async () => {
+    if (screen !== 'setup' || auth) throw new Error('Return to setup first.');
+    await updateSetup({ step: 'welcome', confirmed: setup.confirmed });
+    setVisible();
+    publish();
+    return publicState();
+  },
+  'setup-connect': async payload => {
+    if (screen === 'setup' && setup.step !== 'connect') {
+      throw new Error('Open provider sign-in first.');
+    }
+    await openAuth(payload.provider);
+    setVisible();
+    publish();
+    return publicState();
+  },
+  'setup-close': () => {
+    closeAuth();
+    setVisible();
+    publish();
+    return publicState();
+  },
+  'setup-retry': async () => {
+    if (!auth) throw new Error('Open a provider first.');
+    await openAuth(auth.provider);
+    setVisible();
+    publish();
+    return publicState();
+  },
+  'setup-link': payload => {
+    if (auth?.id !== payload.id || auth.provider !== CLAUDE_ID) {
+      throw new Error('Open Claude sign-in first.');
+    }
+    const url = claudeSignInURL(payload.url);
+    const contents = auth.view.webContents;
+    // Never propagate navigation errors containing the one-time URL.
+    void contents.loadURL(url, { userAgent: providerUserAgent(contents) }).catch(() => undefined);
+    setVisible();
+    publish();
+    return publicState();
+  },
+  'setup-confirm': async () => {
+    if (!auth || auth.loading || auth.error || auth.view.webContents.isLoadingMainFrame()) {
+      throw new Error('Wait for the provider page to finish loading.');
+    }
+    const provider = providerFor(auth.provider);
+    const contents = auth.view.webContents;
+    const url = contents.getURL();
+    if (!isProviderURL(provider, url)) {
+      throw new Error(`Finish signing in and return to ${provider.name} first.`);
+    }
+    const confirmed: unknown = await contents
+      .executeJavaScript(accountControlScript)
+      .catch(() => false);
+    if (confirmed !== true || url !== contents.getURL()) {
+      throw new Error(
+        `Finish signing in to ${provider.name}. Open your profile menu, then click “I’ve signed in” again.`,
+      );
+    }
+    contents.session.flushStorageData();
+    await contents.session.cookies.flushStore();
+    await updateSetup({
+      ...setup,
+      confirmed: [...new Set([...setup.confirmed, provider.id])],
+    });
+    closeAuth();
+    setVisible();
+    publish();
+    return publicState();
+  },
+  'setup-finish': async () => {
+    if (screen !== 'setup' || auth || setup.step !== 'connect' || !setup.confirmed.length) {
+      throw new Error('Sign in to at least one provider first.');
+    }
+    await updateSetup({ step: 'complete', confirmed: setup.confirmed });
+    screen = 'home';
+    setVisible();
+    publish();
+    return publicState();
+  },
+  state: () => publicState(),
+  appearance: async payload => {
+    await saveAppearance(userData, payload.mode);
+    nativeTheme.themeSource = payload.mode;
+    publish();
+    return publicState();
+  },
+  new: payload => {
+    if (!liveCheck && !setup.confirmed.includes(payload.provider)) {
+      throw new Error('Add this provider in Settings first.');
+    }
+    return openProvider(payload.provider);
+  },
+  resume: async payload => {
+    const record = await archive.get(payload.id);
+    if (!setup.confirmed.includes(record.provider)) {
+      throw new Error('Sign in to this provider in Settings first.');
+    }
+    return openProvider(record.provider, record.id);
+  },
+  screen: payload => {
+    if (screen !== payload.screen) {
+      closeAuth();
+      if (current && current.panel !== 'inline') closePanel(current);
+    }
+    screen = payload.screen;
+    setVisible();
+    publish();
+    return publicState();
+  },
+  'provider-sign-out': async payload => {
+    if (screen !== 'privacy' || auth) throw new Error('Open provider settings first.');
+    const provider = providerFor(payload.provider);
+    if (current?.record.provider === provider.id) await closeView();
+    const ses = getSession(provider);
+    await ses.clearStorageData();
+    await ses.clearAuthCache();
+    await ses.cookies.flushStore();
+    await updateSetup({
+      ...setup,
+      confirmed: setup.confirmed.filter(id => id !== provider.id),
+    });
+    publish();
+    return publicState();
+  },
+  read: async payload => {
+    await flushRecordForRead(payload.id);
+    const record = await archive.get(payload.id);
+    historySelection = record.id;
+    return record;
+  },
+  'claude-sign-in': async payload => {
+    if (
+      screen !== 'provider' ||
+      current?.record.provider !== CLAUDE_ID ||
+      current.record.id !== payload.id ||
+      current.verified
+    ) {
+      throw new Error('Open the Claude sign-in screen to use this link.');
+    }
+    const url = claudeSignInURL(payload.url);
+    const contents = current.contents;
+    try {
+      await contents.loadURL(url, { userAgent: contents.getUserAgent() });
+    } catch {
+      // Electron navigation errors can contain the entire one-time URL.
+      throw new Error(
+        'Could not open the link. Check your connection and try a fresh Claude email link.',
+      );
+    }
+    return publicState();
+  },
+  source: async payload => {
+    const url = sourceURL(payload.url);
+    if (!url) throw new Error('Unsupported source link.');
+    await shell.openExternal(url);
+    return undefined;
+  },
+  send: async payload => {
+    const target = current;
+    if (target && !target.contents.isDestroyed()) {
+      syncConversationRoute(target, target.contents.getURL());
+    }
+    if (
+      screen !== 'provider' ||
+      !target?.verified ||
+      target.record.id !== payload.id ||
+      target.sending ||
+      target.generating ||
+      (target.baseline.length > 0 && !target.contextReady)
+    ) {
+      throw new Error('Wait for the private chat to be ready.');
+    }
+    const expectedRouteKey = target.nativeKey || 'new';
+    const last = target.sessionMessages.length - 1;
+    const failed = target.sessionMessages[last];
+    const failedTurnKey = target.turnKeys[last];
+    const retry =
+      target.accountChanged &&
+      target.submittedText === payload.text &&
+      target.lastSubmittedStart === last &&
+      failed?.role === 'user' &&
+      failedTurnKey
+        ? { key: failedTurnKey, content: failed.content, index: last }
+        : undefined;
+    const sessionIndex = retry?.index ?? target.sessionMessages.length;
+    const stripPrefix = Boolean(target.prefix) && sessionIndex === 0;
+    const storedDraft = stripPrefix ? stripResumePrefix(payload.text, target.prefix) : payload.text;
+    const maxOutboundLength = stripPrefix
+      ? target.prefix.length + MAX_CONVERSATION_TEXT
+      : MAX_CONVERSATION_TEXT;
+    if (
+      !payload.text.trim() ||
+      storedDraft.length > MAX_CONVERSATION_TEXT ||
+      payload.text.length > maxOutboundLength
+    ) {
+      throw new Error('Enter a message under 2 MB.');
+    }
+    const existingTextLength = target.record.messages.reduce(
+      (sum, message) => sum + message.content.length,
+      0,
+    );
+    const archivedMessages = retry
+      ? target.record.messages.length + 1
+      : target.record.messages.length + 2;
+    const archivedTextLength =
+      (retry && failed ? existingTextLength - failed.content.length : existingTextLength) +
+      storedDraft.length;
+    if (
+      target.archiveLimitReached ||
+      archivedMessages > MAX_CONVERSATION_MESSAGES ||
+      archivedTextLength > MAX_CONVERSATION_TEXT
+    ) {
+      throw new Error(
+        'This chat reached the 2 MB local archive limit. Start a new chat to continue.',
+      );
+    }
+    clearTimeout(target.delivery?.timer);
+    const delivery: ActiveDelivery = {
+      text: payload.text,
+      start: target.sessionMessages.length,
+      ...(retry ? { retry } : {}),
+    };
+    target.lastSubmittedStart = sessionIndex;
+    target.delivery = delivery;
+    target.sentAt = Date.now();
+    target.sentDocumentVersion = target.documentVersion;
+    target.submittedText = payload.text;
+    target.accountChanged = false;
+    target.sending = true;
+    target.deliveryIssue = '';
+    publish();
+    try {
+      await providerCommand(target, 'send', { text: payload.text, expectedRouteKey });
+      delivery.commandDone = true;
+    } catch (error: unknown) {
+      const currentDelivery = (session: LiveSession): ActiveDelivery | null => session.delivery;
+      const active = currentDelivery(target);
+      if (active !== delivery && (!target.deliveryIssue || active?.missing)) {
+        return publicState();
+      }
+      const msg = errorMessage(error);
+      if (msg !== 'The private chat didn’t respond.') {
+        target.delivery = null;
+        target.sending = false;
+        target.deliveryIssue ||= msg;
+        publish();
+        throw error;
+      }
+      delivery.commandDone = true;
+    }
+    const isCurrentDelivery = (session: LiveSession): boolean => session.delivery === delivery;
+    const isSessionGenerating = (session: LiveSession): boolean => session.generating;
+    if (isCurrentDelivery(target)) {
+      if (target.usageLimit && !isSessionGenerating(target)) {
+        delivery.missing = true;
+        target.sending = false;
+        target.deliveryIssue ||= target.usageLimit;
+        publish();
+      } else {
+        delivery.timer = setTimeout(() => {
+          if (current !== target || target.delivery !== delivery) return;
+          delivery.missing = true;
+          target.sending = false;
+          publish();
+        }, 12000);
+      }
+    }
+    return publicState();
+  },
+  'widget-control': async payload => {
+    if (
+      !current?.verified ||
+      current.sessionId !== payload.sessionId ||
+      screen !== 'provider' ||
+      current.panel !== 'inline' ||
+      current.resultKey !== payload.key ||
+      current.panelVersion !== payload.version
+    ) {
+      return undefined;
+    }
+    const target = current;
+    target.activatingKey = payload.key;
+    try {
+      await providerCommand(target, 'widget-control', {
+        key: payload.key,
+        control: payload.control,
+        value: (payload.value ?? '').slice(0, 10000),
+      });
+    } finally {
+      target.activatingKey = null;
+    }
+    return undefined;
+  },
+  'control-options': async payload => {
+    const target = current;
+    if (
+      screen !== 'provider' ||
+      !target?.verified ||
+      target.record.id !== payload.id ||
+      target.generating ||
+      target.sending
+    ) {
+      throw new Error('Controls aren’t available right now.');
+    }
+    const reply = await providerCommand(target, 'control-options', { kind: payload.kind });
+    return { options: sanitizeControlOptions(reply?.options) };
+  },
+  'control-select': async payload => {
+    const target = current;
+    if (
+      screen !== 'provider' ||
+      !target?.verified ||
+      target.record.id !== payload.id ||
+      target.generating ||
+      target.sending
+    ) {
+      throw new Error('Controls aren’t available right now.');
+    }
+    const label = payload.label.trim().slice(0, 120);
+    await providerCommand(target, 'control-select', { kind: payload.kind, label });
+    return publicState();
+  },
+  panel: async payload => {
+    const target = current;
+    if (!target || screen !== 'provider' || target.record.id !== payload.id) {
+      throw new Error('This chat is no longer open.');
+    }
+    const mode = payload.mode;
+    const key = payload.key ?? '';
+    const showResult = mode === 'result' || mode === 'inline';
+    if (showResult && (!target.verified || !Object.values(target.liveKeys).includes(key))) {
+      if (mode === 'inline') return publicState();
+      throw new Error('This answer is no longer available live.');
+    }
+    if (showResult && target.panel === mode && target.resultKey === key) return publicState();
+    closePanel(target);
+    const expectedPanelVersion = target.panelVersion;
+    const expectedSessionId = target.sessionId;
+    const expectedDocumentVersion = target.documentVersion;
+    const isProviderScreen = (): boolean => screen === 'provider';
+    const isVerified = (session: LiveSession): boolean => session.verified;
+    const isComposerReady = (session: LiveSession): boolean => session.composerReady;
+    const isSameSessionDocument = (session: LiveSession): boolean =>
+      current === session &&
+      isProviderScreen() &&
+      session.sessionId === expectedSessionId &&
+      session.documentVersion === expectedDocumentVersion &&
+      session.panelVersion === expectedPanelVersion;
+    const isStillPendingPanel = (session: LiveSession): boolean =>
+      isSameSessionDocument(session) && session.resultKey === key;
+    if (showResult) {
+      if (!target.resultStyle) {
+        const cssKey = await target.contents.insertCSS(resultCSS, { cssOrigin: 'user' });
+        if (!isSameSessionDocument(target)) {
+          if (!target.contents.isDestroyed()) {
+            await target.contents.removeInsertedCSS(cssKey).catch(() => undefined);
+          }
+          return publicState();
+        }
+        target.resultStyle = cssKey;
+      }
+      if (!isSameSessionDocument(target)) return publicState();
+      if (!isVerified(target) || !Object.values(target.liveKeys).includes(key)) {
+        closePanel(target);
+        setVisible();
+        publish();
+        return publicState();
+      }
+      try {
+        target.resultKey = key;
+        await providerCommand(target, 'result', { key, inline: mode === 'inline' });
+        if (!isStillPendingPanel(target)) return publicState();
+        if (!isVerified(target)) throw new Error('Private mode could not be verified.');
+        target.panel = mode;
+      } catch (error: unknown) {
+        if (isSameSessionDocument(target)) {
+          closePanel(target);
+        }
+        // Generated previews can replace their placeholder between snapshot
+        // and mount. Re-read the current document and let its new key mount.
+        if (
+          mode === 'inline' &&
+          errorMessage(error) === 'This live answer is no longer available.' &&
+          current === target
+        ) {
+          const nextLiveKeys: Record<number, string> = {};
+          for (const [idxStr, liveKey] of Object.entries(target.liveKeys)) {
+            if (liveKey !== key) nextLiveKeys[Number(idxStr)] = liveKey;
+          }
+          target.liveKeys = nextLiveKeys;
+          target.contents.send(IPC_CHANNELS.providerCheck);
+        } else {
+          throw error;
+        }
+      }
+    } else if (mode === 'recovery' && (!isVerified(target) || !isComposerReady(target))) {
+      if (target.resultStyle) {
+        const styleKey = target.resultStyle;
+        await target.contents.removeInsertedCSS(styleKey);
+        if (target.resultStyle === styleKey) target.resultStyle = null;
+        if (!isSameSessionDocument(target)) return publicState();
+      }
+      if (!isSameSessionDocument(target) || (isVerified(target) && isComposerReady(target))) {
+        return publicState();
+      }
+      target.panel = 'recovery';
+    }
+    setVisible();
+    publish();
+    return publicState();
+  },
+  check: () => {
+    if (current && !current.pendingNavigation && !current.signInNavigation) {
+      current.contents.send(IPC_CHANNELS.providerCheck);
+    }
+    return publicState();
+  },
+  reload: async () => {
+    if (current) {
+      await flushCurrent();
+      current.crashed = false;
+      current.everVerified = false;
+      current.verified = false;
+      current.pendingNavigation = true;
+      current.loading = true;
+      current.contents.reload();
+      publish();
+    }
+    return publicState();
+  },
+  prepare: () => {
+    if (!current?.verified || !current.prefix) {
+      throw new Error('Turn on private mode before adding your saved messages to the draft.');
+    }
+    if (current.contextReady) throw new Error('Your saved messages are already in the draft.');
+    current.contextReady = true;
+    publish();
+    return publicState();
+  },
+  rename: async payload => {
+    await flushRecordForRead(payload.id);
+    const title = payload.title.trim().slice(0, 160);
+    if (!title) throw new Error('Please enter a conversation title.');
+    const applyRename = async (): Promise<ConversationRecord> => {
+      let saved: ConversationRecord;
+      try {
+        // Apply the title change to the latest on-disk record atomically inside archive.queue so
+        // concurrent route-return snapshots can never be overwritten with an older copy.
+        saved = await archive.rename(payload.id, title);
+      } catch (error: unknown) {
+        if (errorCode(error) === 'ENOENT' && current?.record.id === payload.id) {
+          const unsaved = structuredClone(current.record);
+          unsaved.title = title;
+          saved = await archive.save(unsaved);
+        } else {
+          throw error;
+        }
+      }
+      committedTitles.set(saved.id, saved.title);
+      if (current) {
+        if (current.record.id === saved.id) {
+          current.record.title = saved.title;
+          current.savedAt = saved.updatedAt;
+        }
+        for (const cached of current.routeRecords.values()) {
+          if (cached.record.id === saved.id) cached.record.title = saved.title;
+        }
+      }
+      return saved;
+    };
+    const activeSession = current;
+    let saved: ConversationRecord;
+    if (activeSession) {
+      saved = await enqueueSessionRecordWrite(activeSession, payload.id, applyRename);
+    } else {
+      saved = await applyRename();
+    }
+    updateSavedRecord(saved);
+    return publicState();
+  },
+  delete: async payload => {
+    const record = await archive.get(payload.id);
+    const answer = await dialog.showMessageBox(requireWindow(), {
+      type: 'question',
+      buttons: ['Keep conversation', 'Delete local copy'],
+      defaultId: 0,
+      cancelId: 0,
+      message: 'Delete this saved chat?',
+      detail: `This deletes “${record.title}” from this computer. ${providerFor(record.provider).name} may still have a copy.`,
+    });
+    if (answer.response !== 1) return publicState();
+    const targetSession = current;
+    const savedFailed = targetSession?.failedRecords.get(record.id);
+    const savedLatest = targetSession?.latestRecords.get(record.id);
+    const savedError = targetSession?.saveError ?? null;
+    pendingDeletes.set(record.id, { session: targetSession, suppressed: null, deferredAck: null });
+    try {
+      if (targetSession) {
+        await drainPendingSaves(targetSession, record.id);
+      }
+      await archive.remove(record.id);
+    } catch (error: unknown) {
+      const pendingState = pendingDeletes.get(record.id);
+      pendingDeletes.delete(record.id);
+      if (targetSession && current === targetSession) {
+        if (savedFailed) targetSession.failedRecords.set(record.id, savedFailed);
+        if (savedLatest) targetSession.latestRecords.set(record.id, savedLatest);
+        if (savedError && !targetSession.saveError) targetSession.saveError = savedError;
+      }
+      const retrySession = pendingState?.session ?? targetSession;
+      if (retrySession && pendingState?.suppressed) {
+        persistSessionRecord(
+          retrySession,
+          pendingState.suppressed.record,
+          pendingState.suppressed.ack,
+          pendingState.suppressed.clearsOverflowId,
+        );
+      } else if (pendingState?.deferredAck) {
+        const { session: ackSession, ack } = pendingState.deferredAck;
+        if (
+          current === ackSession &&
+          ackSession.documentVersion === ack.documentVersion &&
+          !ackSession.contents.isDestroyed()
+        ) {
+          ackSession.contents.send(IPC_CHANNELS.providerSnapshotAccepted, {
+            routeKey: ack.routeKey,
+            seq: ack.seq,
+            recordId: ack.recordId,
+            ...(ack.offset !== undefined ? { offset: ack.offset } : {}),
+            ...(ack.replaceCount !== undefined ? { replaceCount: ack.replaceCount } : {}),
+          });
+        }
+      }
+      throw error;
+    }
+    pendingDeletes.delete(record.id);
+    deletedRecordIds.add(record.id);
+    committedTitles.delete(record.id);
+    if (current) {
+      current.failedRecords.delete(record.id);
+      current.latestRecords.delete(record.id);
+      current.savedAckSeqByRecord.delete(record.id);
+      if (!current.failedRecords.size) current.saveError = null;
+    }
+    if (current?.record.id === record.id) {
+      await closeView();
+      screen = 'home';
+    }
+    records = records.filter(item => item.id !== record.id);
+    publish();
+    setVisible();
+    return publicState();
+  },
+  export: async payload => {
+    await flushRecordForRead(payload.id);
+    const record = await archive.get(payload.id);
+    const filename = `${record.title.replace(/[^\p{L}\p{N} -]/gu, '').slice(0, 60) || 'conversation'}.md`;
+    let defaultPath = filename;
+    if (developmentRoot) {
+      const exportRoot = path.join(developmentRoot, 'exports');
+      mkdirSync(exportRoot, { recursive: true, mode: 0o700 });
+      defaultPath = path.join(exportRoot, filename);
+    }
+    const answer = await dialog.showSaveDialog(requireWindow(), {
+      title: 'Export local transcript',
+      defaultPath,
+      filters: [{ name: 'Markdown transcript', extensions: ['md'] }],
+    });
+    if (!answer.canceled && answer.filePath) {
+      await writeFile(answer.filePath, markdown(record), { mode: 0o600 });
+      notify('Transcript exported.');
+    }
+    return publicState();
+  },
+  folder: async () => {
+    await shell.openPath(archive.directory);
+    return publicState();
+  },
+  policy: async payload => {
+    await shell.openExternal(providerFor(payload.provider).policy);
+    return publicState();
+  },
+};
+
+function assertActionAllowed(action: ActionName): void {
+  if (action.startsWith('setup-')) {
+    if (screen !== 'setup' && screen !== 'privacy') {
+      throw new Error('Open Accounts in Settings first.');
+    }
+  } else if (screen === 'setup' && action !== 'state' && action !== 'appearance') {
+    throw new Error('Finish provider setup before opening chats.');
+  }
+}
+
+async function dispatch(
+  rawAction: unknown,
+  rawPayload?: unknown,
+): Promise<ActionMap[ActionName]['result']> {
+  lastError = '';
+  notice = '';
+  const parsed = parseActionRequest(rawAction, rawPayload);
+  assertActionAllowed(parsed.action);
+  switch (parsed.action) {
+    case 'state':
+      return actionHandlers.state(parsed.payload);
+    case 'appearance':
+      return actionHandlers.appearance(parsed.payload);
+    case 'new':
+      return actionHandlers.new(parsed.payload);
+    case 'resume':
+      return actionHandlers.resume(parsed.payload);
+    case 'screen':
+      return actionHandlers.screen(parsed.payload);
+    case 'provider-sign-out':
+      return actionHandlers['provider-sign-out'](parsed.payload);
+    case 'read':
+      return actionHandlers.read(parsed.payload);
+    case 'claude-sign-in':
+      return actionHandlers['claude-sign-in'](parsed.payload);
+    case 'source':
+      return actionHandlers.source(parsed.payload);
+    case 'send':
+      return actionHandlers.send(parsed.payload);
+    case 'widget-control':
+      return actionHandlers['widget-control'](parsed.payload);
+    case 'control-options':
+      return actionHandlers['control-options'](parsed.payload);
+    case 'control-select':
+      return actionHandlers['control-select'](parsed.payload);
+    case 'panel':
+      return actionHandlers.panel(parsed.payload);
+    case 'check':
+      return actionHandlers.check(parsed.payload);
+    case 'reload':
+      return actionHandlers.reload(parsed.payload);
+    case 'prepare':
+      return actionHandlers.prepare(parsed.payload);
+    case 'rename':
+      return actionHandlers.rename(parsed.payload);
+    case 'delete':
+      return actionHandlers.delete(parsed.payload);
+    case 'export':
+      return actionHandlers.export(parsed.payload);
+    case 'folder':
+      return actionHandlers.folder(parsed.payload);
+    case 'policy':
+      return actionHandlers.policy(parsed.payload);
+    case 'setup-start':
+      return actionHandlers['setup-start'](parsed.payload);
+    case 'setup-welcome':
+      return actionHandlers['setup-welcome'](parsed.payload);
+    case 'setup-connect':
+      return actionHandlers['setup-connect'](parsed.payload);
+    case 'setup-close':
+      return actionHandlers['setup-close'](parsed.payload);
+    case 'setup-retry':
+      return actionHandlers['setup-retry'](parsed.payload);
+    case 'setup-link':
+      return actionHandlers['setup-link'](parsed.payload);
+    case 'setup-confirm':
+      return actionHandlers['setup-confirm'](parsed.payload);
+    case 'setup-finish':
+      return actionHandlers['setup-finish'](parsed.payload);
+  }
+}
+
+const typedDispatch: JustChatInvoke = async (action, ...args) => {
+  const result = await dispatch(action, args[0]);
+  return parseActionResult(action, result);
+};
+
+ipcMain.handle(IPC_CHANNELS.appAction, (event, action: unknown, payload: unknown) => {
+  if (!isLocalSender(event)) throw new Error('Untrusted request.');
+  const operation = actions.then(() => dispatch(action, payload));
+  actions = operation.catch(() => undefined);
+  return operation;
+});
+
+// Match --bg in the shell while Chromium paints its first frame.
+function windowBackground(): string {
+  return nativeTheme.shouldUseDarkColors ? '#1c1e22' : '#faf9f6';
+}
+
+async function createWindow(): Promise<void> {
+  const createdWin = new BaseWindow({
+    width: 1320,
+    height: 900,
+    minWidth: 980,
+    minHeight: 660,
+    title: 'Just Chat',
+    ...checkWindowOptions,
+    icon: appIcon,
+    backgroundColor: windowBackground(),
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 15, y: 18 } }
+      : {}),
+  });
+  win = createdWin;
+  if (hiddenCheck) {
+    createdWin.on('show', () => {
+      throw new Error('Background check raised its window.');
+    });
+    createdWin.on('focus', () => {
+      throw new Error('Background check raised its window.');
+    });
+  }
+  const createdShellView = new WebContentsView({
+    webPreferences: {
+      backgroundThrottling: !(hiddenCheck || reviewCheck),
+      webviewTag: true,
+      offscreen: hiddenCheck && (smoke || privateCheck || liveCheck),
+      preload: preloadPath,
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      webSecurity: true,
+    },
+  });
+  shellView = createdShellView;
+  const createdShellContents = createdShellView.webContents;
+  shellContents = createdShellContents;
+
+  createdShellContents.on('will-attach-webview', (event, prefs, params) => {
+    const request = guestRequest;
+    if (
+      !request ||
+      request.attaching ||
+      createdShellContents.getURL() !== localPage ||
+      params['src'] !== request.src ||
+      params['partition'] !== request.partition
+    ) {
+      event.preventDefault();
+      return;
+    }
+    request.attaching = true;
+    Object.assign(prefs, {
+      preload: providerPreloadPath,
+      additionalArguments: [`--just-chat-provider=${request.provider.id}`],
+      nodeIntegration: false,
+      nodeIntegrationInSubFrames: false,
+      nodeIntegrationInWorker: false,
+      contextIsolation: true,
+      sandbox: true,
+      webSecurity: true,
+      webviewTag: false,
+      allowRunningInsecureContent: false,
+      backgroundThrottling: false,
+      navigateOnDragDrop: false,
+    });
+  });
+
+  createdShellContents.on('did-attach-webview', (_event, contents) => {
+    const request = guestRequest;
+    if (!request?.attaching || contents.session !== request.ses) {
+      contents.close();
+      return;
+    }
+    // Let the guest finish its initial blank navigation before loading the provider.
+    contents.once('did-finish-load', () => {
+      if (guestRequest !== request) return;
+      guestRequest = null;
+      request.finish(contents);
+    });
+  });
+
+  createdShellView.setBackgroundColor(windowBackground());
+  createdWin.contentView.addChildView(createdShellView);
+  function layoutShell(): void {
+    const size = createdWin.getContentSize();
+    const width = size[0] ?? 0;
+    const height = size[1] ?? 0;
+    createdShellView.setBounds({ x: 0, y: 0, width, height });
+    setVisible();
+  }
+  layoutShell();
+  createdWin.on('resize', layoutShell);
+  createdWin.on('closed', () => {
+    current = null;
+    auth = null;
+    // BaseWindow does not own the lifetimes of its child WebContents.
+    for (const contents of webContents.getAllWebContents()) {
+      if (!contents.isDestroyed()) contents.close({ waitForBeforeUnload: false });
+    }
+  });
+  history = createHistory(
+    createdWin,
+    createdShellContents,
+    distRoot,
+    () => ({
+      records: records.map(({ id, provider, title, updatedAt, preview }) => ({
+        id,
+        title,
+        updatedAt,
+        preview,
+        providerName: providerFor(provider).name,
+      })),
+      selected:
+        screen === 'archive'
+          ? historySelection
+          : screen === 'provider'
+            ? (current?.record.id ?? null)
+            : null,
+    }),
+    id => {
+      createdShellContents.send(IPC_CHANNELS.appHistorySelect, id);
+    },
+    () => shell.openPath(archive.directory),
+  );
+  createdShellContents.on('before-input-event', (event, input) => {
+    handleShellShortcut(event, input);
+  });
+  createdShellContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  createdShellContents.on('will-navigate', event => {
+    event.preventDefault();
+  });
+  createdWin.on('close', requestShutdown);
+  await createdShellContents.loadFile(localPagePath);
+  publish();
+}
+
+app
+  .whenReady()
+  .then(async () => {
+    if (!app.isPackaged && !hiddenCheck && process.platform === 'darwin') {
+      app.dock?.setIcon(appIcon);
+    }
+    setup = await readSetup(userData);
+    screen = liveCheck || setup.step === 'complete' ? 'home' : 'setup';
+    nativeTheme.themeSource = await readAppearance(userData);
+    nativeTheme.on('updated', () => {
+      if (win && !win.isDestroyed()) {
+        win.setBackgroundColor(windowBackground());
+        shellView?.setBackgroundColor(windowBackground());
+      }
+      auth?.view.setBackgroundColor(windowBackground());
+    });
+    await archive.init();
+    await refresh();
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate([
+        {
+          label: 'Just Chat',
+          submenu: [
+            { role: 'about' },
+            { type: 'separator' },
+            { role: 'hide' },
+            { role: 'hideOthers' },
+            { role: 'unhide' },
+            { type: 'separator' },
+            { role: 'quit' },
+          ],
+        },
+        {
+          label: 'Edit',
+          submenu: [
+            { role: 'undo' },
+            { role: 'redo' },
+            { type: 'separator' },
+            { role: 'cut' },
+            { role: 'copy' },
+            { role: 'paste' },
+            { role: 'selectAll' },
+          ],
+        },
+        {
+          label: 'View',
+          submenu: [
+            {
+              label: 'New conversation',
+              accelerator: 'CmdOrCtrl+N',
+              click: () => {
+                shellShortcut('new');
+              },
+            },
+            {
+              label: 'Search history',
+              accelerator: 'CmdOrCtrl+K',
+              click: () => {
+                shellShortcut('search');
+              },
+            },
+            { role: 'togglefullscreen' },
+          ],
+        },
+        { label: 'Window', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { role: 'front' }] },
+      ]),
+    );
+    await createWindow();
+    const activeWin = requireWindow();
+    const activeShellContents = requireShellContents();
+    if (!shellView) throw new Error('Application shell view is unavailable.');
+    const activeShellView = shellView;
+
+    if (process.argv.includes('--check-package')) {
+      const selector = screen === 'setup' ? '[data-action^="setup-"]' : '.launcher';
+      const loaded: unknown = await activeShellContents.executeJavaScript(`new Promise(resolve => {
+        const deadline = Date.now() + 5000;
+        function check() {
+          if (document.querySelector(${JSON.stringify(selector)})) resolve(true);
+          else if (Date.now() >= deadline) resolve(false);
+          else setTimeout(check, 50);
+        }
+        check();
+      })`);
+      const countRaw: unknown = await activeShellContents.executeJavaScript(
+        'document.querySelectorAll("[data-action=new][data-provider]").length',
+      );
+      const count = typeof countRaw === 'number' ? countRaw : -1;
+      const ready = loaded === true && (screen === 'setup' || count === setup.confirmed.length);
+      if (!ready || !existsSync(providerPreloadPath)) {
+        throw new Error('Packaged app assets did not load.');
+      }
+      console.log(
+        JSON.stringify({
+          packaged: app.isPackaged,
+          providerChoices: count,
+          archivePath: archive.directory,
+          userData: app.getPath('userData'),
+          sessionData: app.getPath('sessionData'),
+          logs: app.getPath('logs'),
+          crashDumps: app.getPath('crashDumps'),
+        }),
+      );
+      console.log('JUST_CHAT_PACKAGE_OK');
+      allowQuit = true;
+      app.quit();
+    } else if (smoke) {
+      try {
+        if (!developmentRoot) throw new Error('Smoke test requires a development root.');
+        const { runSmoke } = await loadSmokeHarness();
+        await runSmoke({
+          win: activeWin,
+          hiddenCheck,
+          shellContents: activeShellContents,
+          shellView: activeShellView,
+          archive,
+          dispatch: typedDispatch,
+          state: publicState,
+          current: () => current,
+          authView: () => auth?.view ?? null,
+          historyView: () => history?.view() ?? null,
+          developmentRoot,
+          refresh,
+        });
+        console.log('JUST_CHAT_SMOKE_OK');
+        allowQuit = true;
+        app.quit();
+      } catch (error: unknown) {
+        console.error(error);
+        allowQuit = true;
+        app.exit(1);
+      }
+    } else if (privateCheck) {
+      try {
+        if (!developmentRoot) throw new Error('Private check requires a development root.');
+        const { verifyPrivateSessions } = await loadPrivateProvidersHarness();
+        if (reviewCheck) {
+          activeWin.setIgnoreMouseEvents(true);
+          activeWin.showInactive();
+        }
+        if (visualCheck) activeWin.showInactive();
+        const reveal = reviewCheck
+          ? () => {
+              activeWin.setIgnoreMouseEvents(false);
+              activeWin.setFocusable(true);
+              activeWin.setOpacity(1);
+              activeWin.showInactive();
+            }
+          : null;
+        const passed = await verifyPrivateSessions({
+          dispatch: typedDispatch,
+          state: publicState,
+          current: () => current,
+          developmentRoot,
+          shellContents: activeShellContents,
+          reveal,
+        });
+        await flushCurrent();
+        allowQuit = true;
+        app.exit(passed ? 0 : 1);
+      } catch (error: unknown) {
+        console.error(errorMessage(error));
+        allowQuit = true;
+        app.exit(1);
+      }
+    } else if (liveCheck) {
+      try {
+        if (!developmentRoot) throw new Error('Live check requires a development root.');
+        const { runLiveCheck } = await loadSmokeHarness();
+        await runLiveCheck({
+          win: activeWin,
+          dispatch: typedDispatch,
+          current: () => current,
+          state: publicState,
+          developmentRoot,
+        });
+        console.log('JUST_CHAT_LIVE_CHECK_COMPLETE');
+        allowQuit = true;
+        app.quit();
+      } catch (error: unknown) {
+        console.error(error);
+        allowQuit = true;
+        app.exit(1);
+      }
+    }
+  })
+  .catch((error: unknown) => {
+    console.error(errorMessage(error));
+    app.exit(1);
+  });
+
+app.on('window-all-closed', () => {
+  app.quit();
+});
+
+app.on('before-quit', requestShutdown);

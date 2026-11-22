@@ -1,0 +1,1143 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { parseHTML } from 'linkedom';
+import { mergeSessionMessages, turnOffset } from '../src/desktop/archive.ts';
+import { requestDecision } from '../src/desktop/network-policy.ts';
+import {
+  createAdapter,
+  type AdapterWindowLike,
+  type ProviderDomAdapter,
+} from '../src/preload/dom-adapter.ts';
+import { isElement } from '../src/preload/dom-guards.ts';
+import { CHATGPT_ID, CLAUDE_ID, MISTRAL_ID, type ProviderId } from '../src/shared/ids.ts';
+import { isAuthURL, isProviderURL, providerFor } from '../src/shared/providers.ts';
+import { isWidgetDocument } from '../src/shared/widget-frames.ts';
+
+function adapterWindow(
+  window: ReturnType<typeof parseHTML>['window'],
+  pathname = '/',
+): AdapterWindowLike {
+  return {
+    location: { pathname },
+    Event: window.Event,
+    MouseEvent: window.MouseEvent,
+    KeyboardEvent: window.KeyboardEvent,
+    HTMLTextAreaElement: window.HTMLTextAreaElement,
+  };
+}
+
+function adapter(provider: ProviderId, html: string, pathname = '/'): ProviderDomAdapter {
+  const { document, window } = parseHTML(`<html><body>${html}</body></html>`);
+  return createAdapter(provider, document, adapterWindow(window, pathname));
+}
+
+void test('a private launch URL or an inactive toggle does not unlock sending', () => {
+  assert.equal(
+    adapter(
+      CHATGPT_ID,
+      '<header><button aria-pressed="false">Temporary</button></header><h1>What can I help with?</h1>',
+    ).privateState().verified,
+    false,
+  );
+  assert.equal(
+    adapter(
+      CLAUDE_ID,
+      '<header><button aria-label="Enable incognito">Incognito</button></header>',
+    ).privateState().verified,
+    false,
+  );
+  assert.equal(
+    adapter(MISTRAL_ID, '<button>Temporary chat</button>').privateState().verified,
+    false,
+  );
+});
+
+void test('recognizes active native controls and private labels for each provider', () => {
+  assert.equal(
+    adapter(CLAUDE_ID, '<header><span>Incognito chat</span></header>').privateState().verified,
+    true,
+  );
+  assert.equal(
+    adapter(
+      CHATGPT_ID,
+      '<header><button aria-pressed="true">Temporary</button></header>',
+    ).privateState().verified,
+    true,
+  );
+  assert.equal(
+    adapter(
+      MISTRAL_ID,
+      '<div><a href="/work" aria-label="Exit temporary chat"></a></div>',
+      '/work/temporary-chat',
+    ).privateState().verified,
+    true,
+  );
+});
+
+void test('Claude status stays out of the answer before, between and after prose', () => {
+  const { document, window } = parseHTML(`<div class="font-claude-message">
+    <div id="activity" data-cds="TurnStatus" data-state="pending">
+      <div tabindex="-1"><span>Picturing</span><button>›</button></div>
+      <span role="status">running Claude is thinking</span>
+    </div>
+  </div>`);
+  const page = createAdapter(CLAUDE_ID, document, adapterWindow(window));
+  const block = document.querySelector('#activity');
+  assert.ok(block);
+  assert.deepEqual(page.messages(), []);
+  assert.equal(page.claudeActivity(), '');
+  block.setAttribute('data-state', 'busy');
+  const firstChild = block.firstElementChild;
+  assert.ok(firstChild);
+  firstChild.setAttribute('data-cds-row-title', 'Building the guide');
+  firstChild.insertAdjacentHTML(
+    'beforeend',
+    '<span>Building the guideBuilding the guide</span><span>2m 5 8 s2m 5 9s</span>',
+  );
+  block.insertAdjacentHTML('beforebegin', '<div class="markdown"><p>Here is the guide.</p></div>');
+  block.insertAdjacentHTML(
+    'afterend',
+    '<div class="markdown"><details><summary>Notification banners 5s</summary><ul><li>Banner duration</li></ul></details></div>',
+  );
+  assert.equal(page.claudeActivity(), 'Building the guide');
+  firstChild.removeAttribute('data-cds-row-title');
+  firstChild.setAttribute('data-cds-row', '');
+  const statusEl = block.querySelector('[role="status"]');
+  assert.ok(statusEl);
+  statusEl.textContent = 'Creating a file';
+  assert.equal(page.claudeActivity(), 'Creating a file');
+  assert.equal(page.generating(), true);
+  const completed = block.cloneNode(true);
+  assert.ok(isElement(completed));
+  completed.setAttribute('data-state', 'done');
+  completed.insertAdjacentHTML('beforeend', '<ul><li><p>Provider-only step</p></li></ul>');
+  block.replaceWith(completed);
+  assert.equal(page.claudeActivity(), '');
+  assert.equal(page.generating(), false);
+  const [answer] = page.messages();
+  assert.ok(answer?.role === 'assistant');
+  assert.match(answer.content, /Here is the guide/);
+  assert.match(answer.content, /Notification banners 5s/);
+  assert.doesNotMatch(answer.content, /Building the guide|Provider-only step|Claude is thinking/);
+  assert.equal(answer.hasLiveResult, undefined);
+});
+
+void test('Mistral requires both the native route and the visible exit control', () => {
+  const route = '/work/temporary-chat';
+  const exit = '<a href="/work" aria-label="Exit temporary chat"></a>';
+  assert.equal(adapter(MISTRAL_ID, exit, '/work').privateState().verified, false);
+  assert.equal(
+    adapter(
+      MISTRAL_ID,
+      '<a href="/work/temporary-chat" aria-label="Temporary Chat"></a>',
+      route,
+    ).privateState().verified,
+    false,
+  );
+  assert.equal(
+    adapter(MISTRAL_ID, `<div hidden>${exit}</div>`, route).privateState().verified,
+    false,
+  );
+  assert.equal(
+    adapter(MISTRAL_ID, `<div data-message-role="assistant">${exit}</div>`, route).privateState()
+      .verified,
+    false,
+  );
+  assert.equal(
+    adapter(
+      MISTRAL_ID,
+      '<a href="/chat" aria-label="Exit incognito chat"></a>',
+      '/incognito',
+    ).privateState().verified,
+    true,
+  );
+});
+
+void test('only the matching Mistral announcement can be deferred on a temporary chat route', () => {
+  const markup =
+    '<div role="dialog"><h2>New Connectors, powered by MCP</h2><button>Later</button><button>View Connectors</button></div>';
+  const cases: readonly (readonly [string, string, number])[] = [
+    ['/work/temporary-chat', markup, 1],
+    ['/work', markup, 0],
+    ['/incognito', markup.replace('New Connectors, powered by MCP', 'Sign in'), 0],
+    ['/incognito', `<div data-message-author-role="assistant">${markup}</div>`, 0],
+  ];
+  for (const [pathname, html, expected] of cases) {
+    const { document, window } = parseHTML(`<html><body>${html}</body></html>`);
+    const page = createAdapter(MISTRAL_ID, document, adapterWindow(window, pathname));
+    let clicks = 0;
+    const button = document.querySelector('button');
+    assert.ok(button);
+    button.onclick = () => {
+      clicks++;
+    };
+    page.enablePrivate();
+    page.enablePrivate();
+    assert.equal(clicks, expected);
+    assert.equal(page.privateState().verified, false);
+  }
+});
+
+void test('messages, dialogs, hidden labels, and menu items cannot spoof native private mode', () => {
+  for (const html of [
+    '<div data-message-author-role="assistant"><h1>Temporary Chat</h1></div>',
+    '<article data-testid="conversation-turn-1"><header>Temporary Chat</header></article>',
+    '<div role="dialog"><h1>Temporary Chat</h1></div>',
+    '<dialog open><h1>Temporary Chat</h1></dialog>',
+    '<div aria-modal="true"><h1>Temporary Chat</h1></div>',
+    '<header hidden><span>Temporary Chat</span></header>',
+    '<header><button>Temporary Chat</button></header>',
+    '<nav><span role="menuitem">Temporary Chat</span></nav>',
+  ]) {
+    assert.equal(adapter(CHATGPT_ID, html).privateState().verified, false, html);
+  }
+});
+
+void test('turning private mode off re-locks immediately', () => {
+  const { document, window } = parseHTML(
+    '<html><body><header><button aria-pressed="true">Temporary</button></header></body></html>',
+  );
+  const instance = createAdapter(CHATGPT_ID, document, adapterWindow(window));
+  assert.equal(instance.privateState().verified, true);
+  const btn = document.querySelector('button');
+  assert.ok(btn);
+  btn.setAttribute('aria-pressed', 'false');
+  assert.equal(instance.privateState().verified, false);
+});
+
+void test('extracts ordered messages once, without nested duplicate text', () => {
+  const instance = adapter(
+    CHATGPT_ID,
+    '<div data-message-author-role="user"><div class="whitespace-pre-wrap">A question</div></div><div data-message-author-role="assistant"><div class="markdown">An answer</div></div>',
+  );
+  assert.deepEqual(instance.messages(), [
+    { role: 'user', content: 'A question' },
+    { role: 'assistant', content: 'An answer' },
+  ]);
+  assert.equal(
+    adapter(
+      CLAUDE_ID,
+      '<div class="font-claude-message">One<span class="font-claude-message"> answer</span></div>',
+    ).messages().length,
+    1,
+  );
+});
+
+void test('ChatGPT combines streamed blocks and detects their HTML file action', () => {
+  const { document, window } = parseHTML(`<article data-turn-id="answer-1">
+    <div data-message-author-role="assistant" data-message-id="stream-1"><div class="markdown"><p>Explore the gestures.</p></div></div>
+    <div data-message-author-role="assistant" data-message-id="stream-2"><div class="markdown"><p><a href="sandbox:/mnt/data/gesture-map.html">Open the guide</a></p></div></div>
+  </article>`);
+  const page = createAdapter(CHATGPT_ID, document, adapterWindow(window));
+  const streaming = page.messages(true);
+  assert.equal(streaming.length, 1);
+  const firstStream = streaming[0];
+  assert.ok(firstStream?.role === 'assistant');
+  assert.equal(firstStream.content, 'Explore the gestures.\n\nOpen the guide');
+  assert.equal(firstStream.hasLiveResult, true);
+  const article = document.querySelector('article');
+  assert.ok(article);
+  article.innerHTML =
+    '<div data-message-author-role="assistant" data-message-id="finished"><div class="markdown"><p>Explore the gestures.</p><p><a href="sandbox:/mnt/data/gesture-map.html">Open the guide</a></p></div></div>';
+  const final = page.messages(true);
+  assert.equal(final.length, 1);
+  assert.equal(final[0]?.turnKey, firstStream.turnKey);
+});
+
+void test('network guard rejects unverified chat requests and explicitly saved history', () => {
+  const cases: readonly (readonly [ProviderId, string])[] = [
+    [CLAUDE_ID, 'https://claude.ai/api/organizations/org/chat_conversations/chat/completion'],
+    [CHATGPT_ID, 'https://chatgpt.com/backend-api/conversation'],
+    [MISTRAL_ID, 'https://chat.mistral.ai/api/chat/123'],
+  ];
+  for (const [id, url] of cases) {
+    assert.equal(requestDecision(providerFor(id), { url, method: 'POST' }, false).cancel, true);
+    const uploadData = id === CHATGPT_ID ? [{ bytes: Buffer.from('{"is_temporary":true}') }] : [];
+    assert.equal(
+      requestDecision(providerFor(id), { url, method: 'POST', uploadData }, true).cancel,
+      false,
+    );
+    assert.equal(
+      requestDecision(
+        providerFor(id),
+        { url, method: 'POST', uploadData: [{ bytes: Buffer.from('{"is_temporary":false}') }] },
+        true,
+      ).cancel,
+      true,
+    );
+  }
+});
+
+void test('body detection catches renamed chat endpoints; login and reads remain available', () => {
+  const p = providerFor(CHATGPT_ID);
+  assert.equal(
+    requestDecision(
+      p,
+      {
+        url: 'https://chatgpt.com/backend-api/new-endpoint',
+        method: 'POST',
+        uploadData: [{ bytes: Buffer.from('{"messages":[]}') }],
+      },
+      false,
+    ).cancel,
+    true,
+  );
+  assert.equal(
+    requestDecision(p, { url: 'https://chatgpt.com/api/auth/session', method: 'POST' }, false)
+      .cancel,
+    false,
+  );
+  assert.equal(
+    requestDecision(p, { url: 'https://chatgpt.com/', method: 'GET' }, false).cancel,
+    false,
+  );
+  assert.equal(isProviderURL(p, 'https://chatgpt.com.attacker.test/'), false);
+  assert.equal(isProviderURL(p, 'http://chatgpt.com/'), false);
+  assert.equal(isAuthURL('javascript:alert(1)'), false);
+  assert.equal(isAuthURL('https://v2.auth.mistral.ai/login'), true);
+  assert.equal(isAuthURL('https://v2.auth.mistral.ai.example.org/login'), false);
+});
+
+void test('sign-in views allow account requests without opening known chat routes', () => {
+  const accountRequest = {
+    url: 'https://chatgpt.com/backend-anon/account/check',
+    method: 'POST',
+    uploadData: [{ bytes: Buffer.from('{"query":"account"}') }],
+  };
+  const signingIn = { signingIn: true };
+  assert.deepEqual(requestDecision(providerFor(CHATGPT_ID), accountRequest, false, signingIn), {
+    cancel: false,
+  });
+  assert.deepEqual(
+    requestDecision(
+      providerFor(CHATGPT_ID),
+      { ...accountRequest, url: 'https://chatgpt.com/backend-api/conversation' },
+      false,
+      signingIn,
+    ),
+    { cancel: true },
+  );
+  assert.deepEqual(
+    requestDecision(
+      providerFor(CLAUDE_ID),
+      {
+        url: 'https://claude.ai/verify',
+        method: 'POST',
+        uploadData: [{ bytes: Buffer.from('code=123456') }],
+      },
+      false,
+      signingIn,
+    ),
+    { cancel: false },
+  );
+});
+
+void test('structured answers preserve code, sources and widget presence without storing executable markup', () => {
+  const [message] = adapter(
+    CHATGPT_ID,
+    '<div data-message-author-role="assistant"><div class="markdown"><p>Choose <b>one</b>.</p><pre><code class="language-js">  left()</code></pre><table><tr><th><button>Left</button></th></tr></table><math><mfrac><mi>x</mi><mn>2</mn></mfrac></math></div><iframe srcdoc="secret runtime"></iframe></div>',
+  ).messages();
+  assert.ok(message?.role === 'assistant');
+  assert.equal(message.hasLiveResult, true);
+  const format = message.format ?? [];
+  const pre = format.find(item => typeof item !== 'string' && item.tag === 'pre');
+  assert.ok(pre && typeof pre !== 'string');
+  assert.deepEqual(pre.children[0], { tag: 'code', language: 'js', children: ['  left()'] });
+  const table = format.find(item => typeof item !== 'string' && item.tag === 'table');
+  assert.ok(table && typeof table !== 'string');
+  const firstRow = table.children[0];
+  assert.ok(firstRow && typeof firstRow !== 'string');
+  const firstCell = firstRow.children[0];
+  assert.ok(firstCell && typeof firstCell !== 'string');
+  assert.deepEqual(firstCell.children, ['Left']);
+  const lastFormat = format.at(-1);
+  assert.ok(lastFormat && typeof lastFormat !== 'string');
+  assert.equal(lastFormat.tag, 'math');
+  assert.doesNotMatch(JSON.stringify(message), /secret runtime/);
+});
+
+void test('ChatGPT message submissions require an affirmative request-level privacy flag', () => {
+  for (const url of [
+    'https://chatgpt.com/backend-api/conversation',
+    'https://chatgpt.com/backend-api/f/conversation',
+  ]) {
+    const decide = (value: unknown) =>
+      requestDecision(
+        providerFor(CHATGPT_ID),
+        {
+          url,
+          method: 'POST',
+          uploadData: [{ bytes: Buffer.from(JSON.stringify(value)) }],
+        },
+        true,
+      );
+    assert.equal(decide({ messages: [] }).cancel, true, url);
+    assert.equal(decide({ messages: [{ is_temporary: true }] }).cancel, true, url);
+    assert.equal(decide({ messages: [], is_temporary: true }).cancel, false, url);
+    assert.equal(decide({ messages: [], history_and_training_disabled: true }).cancel, false, url);
+  }
+  // ChatGPT non-chat preflight/sentinel endpoints and WebSockets must remain allowed.
+  assert.equal(
+    requestDecision(
+      providerFor(CHATGPT_ID),
+      {
+        url: 'https://chatgpt.com/backend-api/sentinel/chat-requirements',
+        method: 'POST',
+        uploadData: [{ bytes: Buffer.from('{"p":"token"}') }],
+      },
+      true,
+    ).cancel,
+    false,
+  );
+  assert.equal(
+    requestDecision(
+      providerFor(CHATGPT_ID),
+      {
+        url: 'https://chatgpt.com/backend-api/f/conversation/prepare',
+        method: 'POST',
+        uploadData: [{ bytes: Buffer.from('{"action":"next"}') }],
+      },
+      true,
+    ).cancel,
+    false,
+  );
+  assert.equal(
+    requestDecision(
+      providerFor(CHATGPT_ID),
+      {
+        url: 'wss://chatgpt.com/realtime',
+        method: 'GET',
+      },
+      true,
+    ).cancel,
+    false,
+  );
+  // JSON-escaped negative privacy flags must still be blocked on parsed JSON.
+  assert.equal(
+    requestDecision(
+      providerFor(CLAUDE_ID),
+      {
+        url: 'https://claude.ai/api/organizations/org/chat_conversations/chat/completion',
+        method: 'POST',
+        uploadData: [{ bytes: Buffer.from('{"\\u0069s_temporary":false}') }],
+      },
+      true,
+    ).cancel,
+    true,
+  );
+  assert.equal(
+    requestDecision(
+      providerFor(CHATGPT_ID),
+      {
+        url: 'https://chatgpt.com/backend-api/conversation',
+        method: 'POST',
+        uploadData: [{ bytes: Buffer.from('{"is_temporary":true,"\\u0073ave_to_history":true}') }],
+      },
+      true,
+    ).cancel,
+    true,
+  );
+  // Incomplete JSON inspection (>10,000 entries), oversized (>8 MB), and file/blob chat writes fail closed.
+  const hugeList = Array.from({ length: 10_500 }, (_, i) => i);
+  const incompletePayload = JSON.stringify({
+    is_temporary: true,
+    messages: hugeList,
+    nested: { save_to_history: true },
+  });
+  assert.equal(
+    requestDecision(
+      providerFor(CHATGPT_ID),
+      {
+        url: 'https://chatgpt.com/backend-api/conversation',
+        method: 'POST',
+        uploadData: [{ bytes: Buffer.from(incompletePayload) }],
+      },
+      true,
+    ).cancel,
+    true,
+  );
+  assert.equal(
+    requestDecision(
+      providerFor(CHATGPT_ID),
+      {
+        url: 'https://chatgpt.com/backend-api/conversation',
+        method: 'POST',
+        uploadData: [
+          { bytes: Buffer.from(`{"is_temporary":true,"messages":["${'a'.repeat(8_500_000)}"]}`) },
+        ],
+      },
+      true,
+    ).cancel,
+    true,
+  );
+  assert.equal(
+    requestDecision(
+      providerFor(CLAUDE_ID),
+      {
+        url: 'https://claude.ai/api/organizations/org/chat_conversations/chat/completion',
+        method: 'POST',
+        uploadData: [{ file: '/tmp/payload.json' }],
+      },
+      true,
+    ).cancel,
+    true,
+  );
+  assert.equal(
+    requestDecision(
+      providerFor(MISTRAL_ID),
+      {
+        url: 'https://chat.mistral.ai/api/chat/123',
+        method: 'POST',
+        uploadData: [{ blobUUID: 'blob-123' }],
+      },
+      true,
+    ).cancel,
+    true,
+  );
+});
+
+void test('ChatGPT positional conversation-turn keys stay unique across replaced DOM turns', () => {
+  const { document, window } = parseHTML(
+    `<html><body><div id="messages">
+      <article data-testid="conversation-turn-1"><div data-message-author-role="user">Chat A prompt</div></article>
+      <article data-testid="conversation-turn-2"><div data-message-author-role="assistant"><div class="markdown"><p>Chat A reply</p></div></div></article>
+    </div></body></html>`,
+  );
+  const locationState = {
+    pathname: '/c/11111111-1111-4111-8111-111111111111',
+    origin: 'https://chatgpt.com',
+  };
+  const page = createAdapter(CHATGPT_ID, document, {
+    ...adapterWindow(window),
+    location: locationState,
+  });
+  const snapA = page.snapshot(true);
+  assert.equal(snapA.messages.length, 2);
+  const keysA = snapA.messages.map(m => m.turnKey);
+
+  // Replace with brand-new DOM elements reusing positional conversation-turn-1 / conversation-turn-2.
+  locationState.pathname = '/c/22222222-2222-4222-8222-222222222222';
+  const root = document.querySelector('#messages');
+  assert.ok(root);
+  root.innerHTML = `
+    <article data-testid="conversation-turn-1"><div data-message-author-role="user">Chat B prompt</div></article>
+    <article data-testid="conversation-turn-2"><div data-message-author-role="assistant"><div class="markdown"><p>Chat B reply</p></div></div></article>
+  `;
+  const snapB = page.snapshot(true);
+  assert.equal(snapB.stale, false);
+  assert.equal(snapB.messages.length, 2);
+  assert.notEqual(snapB.messages[0]?.turnKey, keysA[0]);
+  assert.notEqual(snapB.messages[1]?.turnKey, keysA[1]);
+});
+
+void test('route change with delayed DOM replacement does not mix outgoing chat into new chat', () => {
+  const { document, window } = parseHTML(
+    `<html><body>
+      <div id="messages">
+        <div data-message-author-role="user" data-message-id="m1">Message A</div>
+        <div data-message-author-role="assistant" data-message-id="m2">Reply A</div>
+      </div>
+    </body></html>`,
+  );
+  const locationState = { pathname: '/new', origin: 'https://claude.ai' };
+  const winLike = { ...adapterWindow(window), location: locationState };
+  const page = createAdapter(CLAUDE_ID, document, winLike);
+
+  // Promote /new -> /chat/A seamlessly while keeping the same DOM nodes.
+  assert.equal(page.snapshot(true).messages.length, 2);
+  locationState.pathname = '/chat/11111111-1111-4111-8111-111111111111';
+  const promoted = page.snapshot(true);
+  assert.equal(promoted.stale, false);
+  assert.equal(promoted.routeKey, '11111111-1111-4111-8111-111111111111');
+  assert.equal(promoted.messages.length, 2);
+
+  // Switch route to chat B while chat A's DOM is still mounted.
+  locationState.pathname = '/chat/22222222-2222-4222-8222-222222222222';
+  const stale = page.snapshot(true);
+  assert.equal(stale.stale, true);
+  assert.deepEqual(stale.messages, []);
+
+  // Even after an intermediate empty route B -> C, remounting chat A as fresh nodes under C stays stale.
+  const root = document.querySelector('#messages');
+  assert.ok(root);
+  root.innerHTML = '';
+  const emptyOnB = page.snapshot(true);
+  assert.equal(emptyOnB.stale, false);
+  assert.deepEqual(emptyOnB.messages, []);
+
+  locationState.pathname = '/chat/33333333-3333-4333-8333-333333333333';
+  // Partial remount of only A's prompt before its answer must stay stale.
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="m1-partial">Message A</div>';
+  const partialRemount = page.snapshot(true);
+  assert.equal(partialRemount.stale, true);
+  assert.deepEqual(partialRemount.messages, []);
+
+  // Appending A's reply with an added final sentence while A's quarantined prompt stays mounted
+  // (or remounting both fresh with the extended reply) must stay quarantined as stale.
+  const streamingReply = document.createElement('div');
+  streamingReply.setAttribute('data-message-author-role', 'assistant');
+  streamingReply.setAttribute('data-message-id', 'm2-streaming');
+  streamingReply.textContent = 'Reply A. Final sentence.';
+  root.append(streamingReply);
+  const quarantinedStreaming = page.snapshot(true);
+  assert.equal(quarantinedStreaming.stale, true);
+  assert.deepEqual(quarantinedStreaming.messages, []);
+
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="m1-remount-2">Message A</div><div data-message-author-role="assistant" data-message-id="m2-remount-2">Reply A. Final sentence.</div>';
+  const freshStreamingRemount = page.snapshot(true);
+  assert.equal(freshStreamingRemount.stale, true);
+  assert.deepEqual(freshStreamingRemount.messages, []);
+
+  // Full remount of A's turns after the partial remount must also stay stale.
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="m1-remount">Message A</div><div data-message-author-role="assistant" data-message-id="m2-remount">Reply A</div>';
+  const remountedStale = page.snapshot(true);
+  assert.equal(remountedStale.stale, true);
+  assert.deepEqual(remountedStale.messages, []);
+
+  // Lone extended assistant tail remount (without the preceding prompt) must also stay stale.
+  root.innerHTML =
+    '<div data-message-author-role="assistant" data-message-id="m2-tail-only">Reply A. Extra tail.</div>';
+  const tailOnlyStale = page.snapshot(true);
+  assert.equal(tailOnlyStale.stale, true);
+  assert.deepEqual(tailOnlyStale.messages, []);
+
+  // Reusing quarantined DOM containers in place with B's new native IDs and text must recover.
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="m1-reuse">Message A</div><div data-message-author-role="assistant" data-message-id="m2-reuse">Reply A</div>';
+  assert.equal(page.snapshot(true).stale, true);
+  const reusedPrompt = root.children[0];
+  const reusedReply = root.children[1];
+  assert.ok(reusedPrompt && reusedReply);
+  reusedPrompt.setAttribute('data-message-id', 'm-c1');
+  reusedPrompt.textContent = 'Message C reused';
+  reusedReply.setAttribute('data-message-id', 'm-c2');
+  reusedReply.textContent = 'Reply C reused';
+  const recoveredReuse = page.snapshot(true);
+  assert.equal(recoveredReuse.stale, false);
+  assert.equal(recoveredReuse.messages.length, 2);
+  assert.equal(recoveredReuse.messages[0]?.content, 'Message C reused');
+
+  // If outgoing chat D has an earlier exchange + unanswered final prompt, remounting only
+  // the virtualized unanswered final prompt + its first streamed reply under E must stay stale.
+  locationState.pathname = '/chat/44444444-4444-4444-8444-444444444444';
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="md0">Earlier D</div><div data-message-author-role="assistant" data-message-id="md0r">Earlier D reply</div><div data-message-author-role="user" data-message-id="md1">Prompt D</div>';
+  assert.equal(page.snapshot(true).messages.length, 3);
+  locationState.pathname = '/chat/55555555-5555-4555-8555-555555555555';
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="md1-fresh">Prompt D</div><div data-message-author-role="assistant" data-message-id="md2-fresh">First reply to D</div>';
+  const promptPlusFirstReply = page.snapshot(true);
+  assert.equal(promptPlusFirstReply.stale, true);
+  assert.deepEqual(promptPlusFirstReply.messages, []);
+
+  // ID-less quarantined assistant node rewritten wholesale (e.g. loading -> finished result)
+  // must stay quarantined until actually replaced or given affirmative new native ID.
+  root.innerHTML = '<div data-message-author-role="assistant">Earlier D reply</div>';
+  assert.equal(page.snapshot(true).stale, true);
+  const idlessNode = root.children[0];
+  assert.ok(idlessNode);
+  idlessNode.textContent = 'Completely rewritten finished preview result';
+  assert.equal(page.snapshot(true).stale, true);
+
+  // Returning to D via an empty intermediate route restores D's own transcript cleanly.
+  root.innerHTML = '';
+  assert.equal(page.snapshot(true).messages.length, 0);
+  locationState.pathname = '/chat/44444444-4444-4444-8444-444444444444';
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="md0-back">Earlier D</div><div data-message-author-role="assistant" data-message-id="md0r-back">Earlier D reply</div>';
+  const returnedToD = page.snapshot(true);
+  assert.equal(returnedToD.stale, false);
+  assert.equal(returnedToD.messages.length, 2);
+
+  // A mixed viewport containing one outgoing node + one genuinely new incoming node must reject
+  // the mixed snapshot without poisoning the incoming node once the outgoing node unmounts.
+  const outgoingNode = root.children[0];
+  assert.ok(outgoingNode);
+  locationState.pathname = '/chat/66666666-6666-4666-8666-666666666666';
+  const incomingNode = document.createElement('div');
+  incomingNode.setAttribute('data-message-author-role', 'user');
+  incomingNode.setAttribute('data-message-id', 'me1');
+  incomingNode.textContent = 'Brand new chat E';
+  root.replaceChildren(outgoingNode, incomingNode);
+  assert.equal(page.snapshot(true).stale, true);
+  outgoingNode.remove();
+  const afterOutgoingRemoved = page.snapshot(true);
+  assert.equal(afterOutgoingRemoved.stale, false);
+  assert.equal(afterOutgoingRemoved.messages.length, 1);
+  assert.equal(afterOutgoingRemoved.messages[0]?.content, 'Brand new chat E');
+
+  // A freshly remounted outgoing reply beside a brand-new incoming prompt must also be rejected
+  // without poisoning the incoming prompt once the remounted outgoing reply unmounts.
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="me1">Brand new chat E</div><div data-message-author-role="assistant" data-message-id="me2">Distinct outgoing reply from E</div>';
+  assert.equal(page.snapshot(true).messages.length, 2);
+  locationState.pathname = '/chat/77777777-7777-4777-8777-777777777777';
+  const freshRemountedReply = document.createElement('div');
+  freshRemountedReply.setAttribute('data-message-author-role', 'assistant');
+  freshRemountedReply.setAttribute('data-message-id', 'me2-fresh-remount');
+  freshRemountedReply.textContent = 'Distinct outgoing reply from E';
+  const freshPromptF = document.createElement('div');
+  freshPromptF.setAttribute('data-message-author-role', 'user');
+  freshPromptF.setAttribute('data-message-id', 'mf1');
+  freshPromptF.textContent = 'Brand new chat F';
+  root.replaceChildren(freshRemountedReply, freshPromptF);
+  assert.equal(page.snapshot(true).stale, true);
+  freshRemountedReply.remove();
+  const afterFreshRemountRemoved = page.snapshot(true);
+  assert.equal(afterFreshRemountRemoved.stale, false);
+  assert.equal(afterFreshRemountRemoved.messages.length, 1);
+  assert.equal(afterFreshRemountRemoved.messages[0]?.content, 'Brand new chat F');
+
+  // After accepting a clean prompt on F:
+  // - a stale reply BEFORE F's prompt or with E's old native ID (or ID-less) stays rejected,
+  // - Round 38 MAJOR 5: a brand-new provider-ID'd reply immediately after F's own acknowledged
+  //   distinct prompt is accepted even when its sentence repeats an earlier native chat's answer.
+  const lateReplyE = document.createElement('div');
+  lateReplyE.setAttribute('data-message-author-role', 'assistant');
+  lateReplyE.setAttribute('data-message-id', 'me2');
+  lateReplyE.textContent = 'Distinct outgoing reply from E';
+  root.replaceChildren(freshPromptF, lateReplyE);
+  assert.equal(page.snapshot(true).stale, true);
+  const lateIdlessReplyE = document.createElement('div');
+  lateIdlessReplyE.setAttribute('data-message-author-role', 'assistant');
+  lateIdlessReplyE.textContent = 'Distinct outgoing reply from E';
+  root.replaceChildren(freshPromptF, lateIdlessReplyE);
+  assert.equal(page.snapshot(true).stale, true);
+  const lateReplyBeforeF = document.createElement('div');
+  lateReplyBeforeF.setAttribute('data-message-author-role', 'assistant');
+  lateReplyBeforeF.setAttribute('data-message-id', 'me2-before-f');
+  lateReplyBeforeF.textContent = 'Distinct outgoing reply from E';
+  root.replaceChildren(lateReplyBeforeF, freshPromptF);
+  assert.equal(page.snapshot(true).stale, true);
+
+  // Genuine reply on F repeating E's sentence under F's own fresh native assistant ID is accepted
+  // and retains its established identity even if F's prompt scrolls out of view and later returns
+  // with updated final text (Round 39 MAJOR 5).
+  const repeatedSentenceReplyF = document.createElement('div');
+  repeatedSentenceReplyF.setAttribute('data-message-author-role', 'assistant');
+  repeatedSentenceReplyF.setAttribute('data-message-id', 'mf2-repeat');
+  repeatedSentenceReplyF.textContent = 'Distinct outgoing reply from E';
+  root.replaceChildren(freshPromptF, repeatedSentenceReplyF);
+  const acceptedRepeatedF = page.snapshot(true);
+  assert.equal(acceptedRepeatedF.stale, false);
+  assert.equal(acceptedRepeatedF.messages.length, 2);
+  assert.equal(acceptedRepeatedF.messages[1]?.content, 'Distinct outgoing reply from E');
+  // Virtualizing only F's prompt out of view must NOT mark mf2-repeat stale or quarantine it.
+  root.replaceChildren(repeatedSentenceReplyF);
+  const virtualizedRepeatedF = page.snapshot(true);
+  assert.equal(virtualizedRepeatedF.stale, false);
+  assert.equal(virtualizedRepeatedF.messages.length, 1);
+  assert.equal(virtualizedRepeatedF.messages[0]?.content, 'Distinct outgoing reply from E');
+  // Restoring F's prompt and appending final text on mf2-repeat must still be accepted.
+  repeatedSentenceReplyF.textContent = 'Distinct outgoing reply from E — finalized on F';
+  root.replaceChildren(freshPromptF, repeatedSentenceReplyF);
+  const finalizedRepeatedF = page.snapshot(true);
+  assert.equal(finalizedRepeatedF.stale, false);
+  assert.equal(finalizedRepeatedF.messages.length, 2);
+  assert.equal(
+    finalizedRepeatedF.messages[1]?.content,
+    'Distinct outgoing reply from E — finalized on F',
+  );
+
+  const replyF = document.createElement('div');
+  replyF.setAttribute('data-message-author-role', 'assistant');
+  replyF.setAttribute('data-message-id', 'mf2');
+  replyF.textContent = 'OK';
+  root.replaceChildren(freshPromptF, replyF);
+  assert.equal(page.snapshot(true).messages.length, 2);
+
+  // Switch from F (short reply "OK") to G: both exact "OK" and extended "OK, more text from F"
+  // remounted after prompt G must be rejected; even after G accepts a distinct reply, a late
+  // remount of E's or F's reply must still be rejected.
+  locationState.pathname = '/chat/88888888-8888-4888-8888-888888888888';
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="mg1">Brand new chat G</div><div data-message-author-role="assistant" data-message-id="mf2-remount">OK</div>';
+  assert.equal(page.snapshot(true).stale, true);
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="mg1">Brand new chat G</div><div data-message-author-role="assistant" data-message-id="mf2-extended">OK, more text from F</div>';
+  assert.equal(page.snapshot(true).stale, true);
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="mg1">Brand new chat G</div><div data-message-author-role="assistant" data-message-id="mg2">Distinct reply for G</div>';
+  const cleanG = page.snapshot(true);
+  assert.equal(cleanG.stale, false);
+  assert.equal(cleanG.messages.length, 2);
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="mg1">Brand new chat G</div><div data-message-author-role="assistant" data-message-id="mg2">Distinct reply for G</div><div data-message-author-role="assistant" data-message-id="me2-very-late">Distinct outgoing reply from E</div>';
+  assert.equal(page.snapshot(true).stale, true);
+
+  // After G has saved a distinct first exchange:
+  // - an exact fresh-key remount of F's short "OK" immediately after G's follow-up stays rejected,
+  // - a genuine follow-up reply starting with "OK" ("OK, the review is complete.") is accepted,
+  // - an accepted follow-up prompt matching an earlier route's prompt ("Brand new chat F") remains
+  //   owned by G when a subsequent turn is sent instead of freezing G.
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="mg1">Brand new chat G</div><div data-message-author-role="assistant" data-message-id="mg2">Distinct reply for G</div><div data-message-author-role="user" data-message-id="mg3">Follow-up on G</div><div data-message-author-role="assistant" data-message-id="mf2-exact-remount">OK</div>';
+  assert.equal(page.snapshot(true).stale, true);
+
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="mg1">Brand new chat G</div><div data-message-author-role="assistant" data-message-id="mg2">Distinct reply for G</div><div data-message-author-role="user" data-message-id="mg3">Brand new chat F</div><div data-message-author-role="assistant" data-message-id="mg4">OK, the review is complete.</div>';
+  const followUpOnG = page.snapshot(true);
+  assert.equal(followUpOnG.stale, false);
+  assert.equal(followUpOnG.messages.length, 4);
+  assert.equal(followUpOnG.messages[3]?.content, 'OK, the review is complete.');
+
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="mg1">Brand new chat G</div><div data-message-author-role="assistant" data-message-id="mg2">Distinct reply for G</div><div data-message-author-role="user" data-message-id="mg3">Brand new chat F</div><div data-message-author-role="assistant" data-message-id="mg4">OK, the review is complete.</div><div data-message-author-role="user" data-message-id="mg5">Third turn on G</div><div data-message-author-role="assistant" data-message-id="mg6">Third reply on G</div>';
+  const thirdTurnOnG = page.snapshot(true);
+  assert.equal(thirdTurnOnG.stale, false);
+  assert.equal(thirdTurnOnG.messages.length, 6);
+  assert.equal(thirdTurnOnG.messages[5]?.content, 'Third reply on G');
+
+  // An already route-owned reply on G updating its text (same element & native ID) to "OK"
+  // (matching F's short reply) must still be accepted instead of freezing G.
+  const thirdReplyEl = root.querySelector('[data-message-id="mg6"]');
+  assert.ok(thirdReplyEl);
+  thirdReplyEl.textContent = 'OK';
+  const ownedOkReply = page.snapshot(true);
+  assert.equal(ownedOkReply.stale, false);
+  assert.equal(ownedOkReply.messages.length, 6);
+  assert.equal(ownedOkReply.messages[5]?.content, 'OK');
+
+  // An outgoing loading DOM node (whether ID-less or having a generic HTML id) that gains its
+  // first provider data-message-id + rewritten finished text across navigation must stay stale.
+  const loadingOnG = document.createElement('div');
+  loadingOnG.setAttribute('id', 'loading-slot-g');
+  loadingOnG.setAttribute('data-message-author-role', 'assistant');
+  loadingOnG.textContent = 'Building live result on G...';
+  root.append(loadingOnG);
+  assert.equal(page.snapshot(true).messages.length, 7);
+  locationState.pathname = '/chat/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  root.replaceChildren(loadingOnG);
+  loadingOnG.setAttribute('data-message-id', 'mg-final-id');
+  loadingOnG.textContent = 'Finished live result from G';
+  assert.equal(page.snapshot(true).stale, true);
+});
+
+void test('adapter.send allows collapsed multiline echo and short/diverging streaming replies on B', async () => {
+  const { document, window } = parseHTML(
+    `<html><body>
+      <header><h1>Incognito chat</h1></header>
+      <div id="messages">
+        <div data-message-author-role="user" data-message-id="ma1">Please summarize.</div>
+        <div data-message-author-role="assistant" data-message-id="ma2">Sure, here is a detailed outgoing summary from chat A.</div>
+      </div>
+      <form><fieldset>
+        <textarea placeholder="Message"></textarea>
+        <button type="submit" aria-label="Send message">Send</button>
+      </fieldset></form>
+    </body></html>`,
+  );
+  const locationState = {
+    pathname: '/chat/11111111-1111-4111-8111-111111111111',
+    origin: 'https://claude.ai',
+  };
+  const page = createAdapter(CLAUDE_ID, document, {
+    ...adapterWindow(window),
+    location: locationState,
+  });
+  assert.equal(page.snapshot(true).messages.length, 2);
+  locationState.pathname = '/chat/22222222-2222-4222-8222-222222222222';
+  const root = document.querySelector('#messages');
+  assert.ok(root);
+  root.replaceChildren();
+  assert.equal(page.snapshot(true).messages.length, 0);
+  await page.send(
+    'New multiline draft for B.\n\nPlease summarize.',
+    Date.now() + 3000,
+    '22222222-2222-4222-8222-222222222222',
+  );
+  // If A's prompt + A's reply remount with fresh keys right after send, they must still be rejected.
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="ma1-remount">Please summarize.</div><div data-message-author-role="assistant" data-message-id="ma2-remount">Sure, here is a detailed outgoing summary from chat A.</div>';
+  assert.equal(page.snapshot(true).stale, true);
+  // Once B's genuine collapsed echo arrives, accept it while keeping A's reply quarantined.
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="mb1">Please summarize.</div>';
+  const collapsedEcho = page.snapshot(true);
+  assert.equal(collapsedEcho.stale, false);
+  assert.equal(collapsedEcho.messages[0]?.content, 'Please summarize.');
+  // Even after the collapsed echo, A's outgoing reply must still be rejected if it remounts.
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="mb1">Please summarize.</div><div data-message-author-role="assistant" data-message-id="ma2-late">Sure, here is a detailed outgoing summary from chat A.</div>';
+  assert.equal(page.snapshot(true).stale, true);
+  // A short shared streaming prefix ("Sure") must NOT permanently quarantine B's reply node,
+  // and even a longer transient prefix overlap releases once B's streaming text diverges.
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="mb1">Please summarize.</div><div data-message-author-role="assistant" data-message-id="mb2">Sure</div>';
+  const shortPrefix = page.snapshot(true);
+  assert.equal(shortPrefix.stale, false);
+  assert.equal(shortPrefix.messages[1]?.content, 'Sure');
+  const replyNode = root.querySelector('[data-message-id="mb2"]');
+  assert.ok(replyNode);
+  replyNode.textContent = 'Sure, here is a detailed ';
+  assert.equal(page.snapshot(true).stale, true);
+  // A second snapshot reading the same shared prefix must preserve content-only quarantine
+  // (not upgrade it to ownership-based) so diverging on the next update still recovers.
+  assert.equal(page.snapshot(true).stale, true);
+  replyNode.textContent = 'Sure, here is a detailed plan for B instead.';
+  const divergedReply = page.snapshot(true);
+  assert.equal(divergedReply.stale, false);
+  assert.equal(divergedReply.messages.length, 2);
+  assert.equal(divergedReply.messages[1]?.content, 'Sure, here is a detailed plan for B instead.');
+});
+
+void test('fresh-key remount of unanswered outgoing prompt and first reply stays stale after B captures same prompt', async () => {
+  const { document, window } = parseHTML(
+    `<html><body>
+      <header><h1>Incognito chat</h1></header>
+      <div id="messages">
+        <div data-message-author-role="user" data-message-id="mh1">Please summarize.</div>
+      </div>
+      <form><fieldset>
+        <textarea placeholder="Message"></textarea>
+        <button type="submit" aria-label="Send message">Send</button>
+      </fieldset></form>
+    </body></html>`,
+  );
+  const locationState = {
+    pathname: '/chat/99999999-9999-4999-8999-999999999999',
+    origin: 'https://claude.ai',
+  };
+  const page = createAdapter(CLAUDE_ID, document, {
+    ...adapterWindow(window),
+    location: locationState,
+  });
+  assert.equal(page.snapshot(true).messages.length, 1);
+  locationState.pathname = '/chat/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const root = document.querySelector('#messages');
+  assert.ok(root);
+  root.replaceChildren();
+  assert.equal(page.snapshot(true).messages.length, 0);
+  await page.send('Please summarize.', Date.now() + 3000, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="mi1">Please summarize.</div>';
+  assert.equal(page.snapshot(true).stale, false);
+  // A fresh-key remount of H's prompt + H's first reply must still be rejected because its DOM
+  // node / native ID is not route-owned by I.
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="mh1-fresh">Please summarize.</div><div data-message-author-role="assistant" data-message-id="mh2-fresh">Late reply from H</div>';
+  assert.equal(page.snapshot(true).stale, true);
+  // Once I's own route-bound prompt (mi1) renders with I's reply, it is accepted cleanly.
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="mi1">Please summarize.</div><div data-message-author-role="assistant" data-message-id="mi2">Genuine reply for I</div>';
+  const ownReply = page.snapshot(true);
+  assert.equal(ownReply.stale, false);
+  assert.equal(ownReply.messages.length, 2);
+  assert.equal(ownReply.messages[1]?.content, 'Genuine reply for I');
+});
+
+void test('adapter.send refuses to click while a quarantined outgoing transcript is still mounted', async () => {
+  const { document, window } = parseHTML(
+    `<html><body>
+      <header><h1>Incognito chat</h1></header>
+      <div id="messages">
+        <div data-message-author-role="user" data-message-id="ma1">Prompt A</div>
+        <div data-message-author-role="assistant" data-message-id="ma2">Reply A</div>
+      </div>
+      <form><fieldset>
+        <textarea placeholder="Message"></textarea>
+        <button type="submit" aria-label="Send message">Send</button>
+      </fieldset></form>
+    </body></html>`,
+  );
+  const locationState = {
+    pathname: '/chat/11111111-1111-4111-8111-111111111111',
+    origin: 'https://claude.ai',
+  };
+  const page = createAdapter(CLAUDE_ID, document, {
+    ...adapterWindow(window),
+    location: locationState,
+  });
+  assert.equal(page.snapshot(true).messages.length, 2);
+  locationState.pathname = '/chat/22222222-2222-4222-8222-222222222222';
+  const root = document.querySelector('#messages');
+  const sendButton = document.querySelector('button');
+  assert.ok(root && sendButton);
+  root.innerHTML =
+    '<div data-message-author-role="user" data-message-id="ma1-remount">Prompt A</div><div data-message-author-role="assistant" data-message-id="ma2-remount">Reply A</div>';
+  assert.equal(page.snapshot(true).stale, true);
+  let clicked = false;
+  sendButton.addEventListener('click', () => {
+    clicked = true;
+  });
+  await assert.rejects(
+    () => page.send('Prompt B', Date.now() + 3000, '22222222-2222-4222-8222-222222222222'),
+    /still loading/i,
+  );
+  assert.equal(clicked, false);
+  // Quarantine must remain active after the rejected send attempt.
+  assert.equal(page.snapshot(true).stale, true);
+});
+
+void test('adapter.send aborts without clicking when the native conversation route changes mid-send', async () => {
+  const { document, window } = parseHTML(
+    `<html><body>
+      <header><h1>Incognito chat</h1></header>
+      <form><fieldset>
+        <textarea placeholder="Message"></textarea>
+        <button type="submit" aria-label="Send message">Send</button>
+      </fieldset></form>
+    </body></html>`,
+  );
+  const locationState = {
+    pathname: '/chat/11111111-1111-4111-8111-111111111111',
+    origin: 'https://claude.ai',
+  };
+  const page = createAdapter(CLAUDE_ID, document, {
+    ...adapterWindow(window),
+    location: locationState,
+  });
+  const textarea = document.querySelector('textarea');
+  const sendButton = document.querySelector('button');
+  assert.ok(textarea && sendButton);
+  let clicked = false;
+  sendButton.addEventListener('click', () => {
+    clicked = true;
+  });
+  textarea.addEventListener('input', () => {
+    locationState.pathname = '/chat/22222222-2222-4222-8222-222222222222';
+  });
+  await assert.rejects(
+    () => page.send('Draft for chat A', Date.now() + 3000, '11111111-1111-4111-8111-111111111111'),
+    /conversation changed/i,
+  );
+  assert.equal(clicked, false);
+});
+
+void test('long provider message IDs produce bounded collision-safe live keys that still resolve in showResult', () => {
+  const longPrefix = 'id-'.repeat(120);
+  const { document, window } = parseHTML(
+    `<html><body>
+      <header><span>Incognito chat</span></header>
+      <div data-message-author-role="assistant" data-message-id="${longPrefix}A"><div class="markdown"><p>First</p><canvas></canvas></div></div>
+      <div data-message-author-role="assistant" data-message-id="${longPrefix}B"><div class="markdown"><p>Second</p><canvas></canvas></div></div>
+    </body></html>`,
+  );
+  const page = createAdapter(CLAUDE_ID, document, adapterWindow(window));
+  const msgs = page.messages(true);
+  assert.equal(msgs.length, 2);
+  const keyA = msgs[0]?.role === 'assistant' ? msgs[0].liveKey : undefined;
+  const keyB = msgs[1]?.role === 'assistant' ? msgs[1].liveKey : undefined;
+  assert.ok(keyA && keyB);
+  assert.ok(keyA.length <= 256);
+  assert.ok(keyB.length <= 256);
+  assert.notEqual(keyA, keyB);
+  assert.doesNotThrow(() => page.showResult(keyA, true));
+  page.closeResult();
+  assert.doesNotThrow(() => page.showResult(keyB, true));
+  page.closeResult();
+});
+
+void test('only generated preview documents qualify for embedded layout binding', () => {
+  assert.ok(isWidgetDocument('about:srcdoc', CHATGPT_ID));
+  assert.ok(isWidgetDocument('blob:https://chatgpt.com/test-guide', CHATGPT_ID));
+  assert.ok(isWidgetDocument('https://guide.web-sandbox.oaiusercontent.com/render', CHATGPT_ID));
+  for (const url of [
+    'https://chatgpt.com/account',
+    'https://files.oaiusercontent.com/doc',
+    'https://web-sandbox.oaiusercontent.com.example.org/',
+    'blob:https://example.org/doc',
+    'file:///doc.html',
+  ]) {
+    assert.equal(isWidgetDocument(url, CHATGPT_ID), false);
+  }
+  assert.equal(
+    isWidgetDocument('https://guide.web-sandbox.oaiusercontent.com/render', MISTRAL_ID),
+    false,
+  );
+  const host = `https://${'a'.repeat(32)}.claudemcpcontent.com`;
+  assert.ok(isWidgetDocument(host, CLAUDE_ID, 'visualize: Gesture map'));
+  assert.equal(isWidgetDocument(host, CLAUDE_ID, 'Connector settings'), false);
+  assert.equal(isWidgetDocument(host, CHATGPT_ID, 'visualize: Gesture map'), false);
+  assert.equal(isWidgetDocument(`${host}.example.org`, CLAUDE_ID, 'visualize: Gesture map'), false);
+});
+
+void test('empty aria-label attributes fall back to title, visible text, and download filename', () => {
+  const claude = parseHTML(
+    `<html><body>
+      <header><button id="incognito" aria-label="" title="Enable incognito">Ghost</button></header>
+      <button id="send" aria-label="" title="Send message">Go</button>
+      <button id="save" aria-label="">Save chat to history</button>
+      <a id="file" href="blob:https://claude.ai/1" aria-label="" download="gesture-guide.html"></a>
+    </body></html>`,
+  );
+  const page = createAdapter(CLAUDE_ID, claude.document, adapterWindow(claude.window));
+  let clickedIncognito = false;
+  claude.document.querySelector('#incognito')?.addEventListener('click', () => {
+    clickedIncognito = true;
+  });
+  assert.equal(page.enablePrivate(), true);
+  assert.equal(clickedIncognito, true);
+  assert.equal(page.isSendEvent({ target: claude.document.querySelector('#send') }), true);
+  assert.equal(page.isSaveEvent({ target: claude.document.querySelector('#save') }), true);
+  const fileEl = claude.document.querySelector('#file');
+  assert.ok(fileEl);
+  assert.equal(page.fileCard(fileEl), 'gesture-guide.html');
+});
+
+void test('empty message metadata attributes fall back and preserve turn reconciliation', () => {
+  const { document, window } = parseHTML(`<html><body>
+    <div data-message-author-role="" data-message-role="user"><p>Explain gestures</p></div>
+    <article data-turn-id="" data-testid="conversation-turn-2">
+      <div data-message-author-role="assistant" data-message-id="loading-1"><div class="markdown"><p>Building preview...</p></div></div>
+    </article>
+  </body></html>`);
+  const page = createAdapter(CHATGPT_ID, document, adapterWindow(window));
+  const initial = page.messages(true);
+  assert.equal(initial.length, 2);
+  const initialUser = initial[0];
+  const initialAssistant = initial[1];
+  assert.ok(initialUser);
+  assert.ok(initialAssistant);
+  assert.equal(initialUser.role, 'user');
+  assert.equal(initialAssistant.role, 'assistant');
+  const turnKeys = initial.map(item => item.turnKey ?? null);
+
+  const article = document.querySelector('article');
+  assert.ok(article);
+  article.innerHTML =
+    '<div data-message-author-role="assistant" data-message-id="final-2"><div class="markdown"><p>Finished gesture guide.</p></div></div>';
+  const finished = page.messages(true);
+  assert.equal(finished.length, 2);
+  assert.equal(finished[1]?.turnKey, initialAssistant.turnKey);
+
+  const offset = turnOffset(
+    turnKeys,
+    finished.map(item => item.turnKey ?? null),
+    initial,
+    finished,
+  );
+  assert.equal(offset, 0);
+  const reconciled = mergeSessionMessages(initial, finished, offset);
+  assert.equal(reconciled.length, 2);
+  assert.equal(reconciled[0]?.role, 'user');
+  assert.equal(reconciled[1]?.content, 'Finished gesture guide.');
+});
+
+void test('whitespace-only labels fall back, readAnswer omits empty-aria Copy buttons, and malformed links do not break capture', () => {
+  const { document, window } = parseHTML(`<html><body>
+    <header><button id="incognito" aria-label="   " title="Enable incognito">Ghost</button></header>
+    <div data-message-author-role="assistant" data-message-id="a1">
+      <div class="markdown">
+        <p>Keep this answer with <a href="https://">broken link</a>.</p>
+        <button aria-label="">Copy answer</button>
+      </div>
+    </div>
+  </body></html>`);
+  const page = createAdapter(CLAUDE_ID, document, adapterWindow(window));
+  let clicked = false;
+  document.querySelector('#incognito')?.addEventListener('click', () => {
+    clicked = true;
+  });
+  assert.equal(page.enablePrivate(), true);
+  assert.equal(clicked, true);
+  const captured = page.messages(true);
+  assert.equal(captured.length, 1);
+  const reply = captured[0];
+  assert.ok(reply?.role === 'assistant');
+  assert.match(reply.content, /Keep this answer/);
+  assert.doesNotMatch(JSON.stringify(reply.format ?? []), /Copy answer/);
+});

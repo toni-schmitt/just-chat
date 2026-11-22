@@ -1,0 +1,1132 @@
+import { CLAUDE_ID, parseProviderId, type ConversationId, type ProviderId } from '../shared/ids.ts';
+import { type JustChatInvoke, type ShortcutCommand } from '../shared/ipc.ts';
+import {
+  appearanceModeSchema,
+  type ConversationRecord,
+  type CurrentSessionState,
+  type PublicState,
+} from '../shared/models.ts';
+import { type ProviderConfig } from '../shared/providers.ts';
+import { parseWidgetPayload } from '../shared/widget-constants.ts';
+import { answerBody, chatPage, createChat } from './chat.ts';
+import { renderHome } from './home.ts';
+import { renderOnboarding, renderProviderList, updateAuthStatus } from './onboarding.ts';
+import { paintWidget, type WidgetHostElement, type WidgetPacket } from './widget.ts';
+
+const icons: Readonly<Record<string, string>> = {
+  history: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>',
+  settings:
+    '<path d="M4 7h8m4 0h4M4 17h3m4 0h9"/><circle cx="14" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+  chevron: '<path d="m7 10 5 5 5-5"/>',
+  more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  close: '<path d="m6 6 12 12M6 18 18 6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
+  drive: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 13h18M16 16h1M7 16h3"/>',
+  'arrow-up-right': '<path d="M7 17 17 7M7 7h10v10"/>',
+  arrow: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
+  shield: '<path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z"/><path d="m8 12 3 3 5-6"/>',
+  lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/>',
+  ghost: '<path d="M5 21V10a7 7 0 0 1 14 0v11l-3-2-4 2-4-2-3 2Z"/><path d="M9 10v2m6-2v2"/>',
+  reload:
+    '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.3 6.3A8 8 0 0 1 20 12M4 12a8 8 0 0 0 13.7 5.7"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9H3V7Z"/>',
+  download: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/>',
+  edit: '<path d="m15 4 5 5M4 20l5-1L21 7l-5-5L4 14v6Z"/>',
+  trash: '<path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+  back: '<path d="M19 12H5m5-5-5 5 5 5"/>',
+};
+
+const icon = (name: string): string =>
+  `<svg viewBox="0 0 24 24" aria-hidden="true">${icons[name] ?? icons['ghost'] ?? ''}</svg>`;
+
+const htmlEntities: Readonly<Record<string, string>> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
+const escapeHtml = (value: string): string =>
+  value.replace(/[&<>"']/g, character => htmlEntities[character] ?? character);
+
+function requireHTMLElement(selector: string, root: ParentNode = document): HTMLElement {
+  const el = root.querySelector(selector);
+  if (!(el instanceof HTMLElement)) throw new Error(`Missing element: ${selector}`);
+  return el;
+}
+
+function requireDialog(selector: string): HTMLDialogElement {
+  const el = document.querySelector(selector);
+  if (!(el instanceof HTMLDialogElement)) throw new Error(`Missing dialog: ${selector}`);
+  return el;
+}
+
+function requireForm(selector: string): HTMLFormElement {
+  const el = document.querySelector(selector);
+  if (!(el instanceof HTMLFormElement)) throw new Error(`Missing form: ${selector}`);
+  return el;
+}
+
+function requireInput(selector: string): HTMLInputElement {
+  const el = document.querySelector(selector);
+  if (!(el instanceof HTMLInputElement)) throw new Error(`Missing input: ${selector}`);
+  return el;
+}
+
+function errorText(error: unknown): string {
+  const msg = error instanceof Error ? error.message : String(error);
+  return msg.replace(/^Error invoking remote method '[^']+': Error: /, '');
+}
+
+let state: PublicState | null = null;
+let selectedRecord: ConversationRecord | null = null;
+let lastScreenKey = '';
+let shownNotice = '';
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+let renameId: ConversationId | null = null;
+let busy = false;
+let historyOpen = false;
+
+const signInDialog = requireDialog('#claude-link-dialog');
+const signInForm = requireForm('#claude-sign-in');
+const claudeLinkInput = requireInput('#claude-link');
+const claudeLinkError = requireHTMLElement('#claude-link-error');
+const renameDialog = requireDialog('#rename-dialog');
+const renameForm = requireForm('#rename-form');
+const renameInput = requireInput('#rename-input');
+const renameError = requireHTMLElement('#rename-error');
+const shellNotice = requireHTMLElement('#shell-notice');
+const noticeText = requireHTMLElement('#notice-text');
+const chatOptions = requireHTMLElement('#chat-options');
+const historyToggle = requireHTMLElement('#history-toggle');
+const newChatBtn = requireHTMLElement('#new-chat');
+const shellBar = requireHTMLElement('.shell-bar');
+const setupTitlebar = requireHTMLElement('.setup-titlebar');
+const toolbarTitle = requireHTMLElement('#toolbar-title');
+const toolbarActions = requireHTMLElement('.shell-actions');
+const sessionStatus = requireHTMLElement('#session-status');
+const statusLabel = requireHTMLElement('#status-label');
+const statusIcon = requireHTMLElement('#status-icon');
+const archiveOptionsBtn = requireHTMLElement('#archive-options');
+const sessionOptionsPanel = requireHTMLElement('#session-options');
+const transcriptOptionsPanel = requireHTMLElement('#transcript-options');
+const providerInstruction = requireHTMLElement('#provider-instruction');
+const providerRetention = requireHTMLElement('#provider-retention');
+const saveStatus = requireHTMLElement('#save-status');
+
+function closeSignIn(): void {
+  signInDialog.close();
+  signInForm.reset();
+  claudeLinkError.textContent = '';
+}
+
+function providerOf(id: ProviderId): ProviderConfig {
+  const found = state?.providers.find(value => value.id === id);
+  if (!found) throw new Error(`Unknown provider: ${id}`);
+  return found;
+}
+
+function toast(message: string, error = false): void {
+  if (!message) return;
+  noticeText.textContent = message;
+  shellNotice.classList.toggle('error', error);
+  shellNotice.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(
+    () => {
+      shellNotice.hidden = true;
+    },
+    error ? 15000 : 9000,
+  );
+}
+
+const invoke: JustChatInvoke = async (action, ...args) => {
+  try {
+    return await window.justChat.invoke(action, ...args);
+  } catch (error: unknown) {
+    toast(errorText(error), true);
+    throw error;
+  }
+};
+
+function setHistory(open: boolean): void {
+  window.justChat.toggleHistory(open, shellBar.getBoundingClientRect().bottom);
+}
+
+function home(currentState: PublicState): string {
+  return renderHome(
+    currentState.providers.filter(p => currentState.setup.confirmed.includes(p.id)),
+  );
+}
+
+function focusProviders(id?: string): void {
+  const rowAction = id
+    ? workspace.querySelector(`#settings-providers button[data-provider="${CSS.escape(id)}"]`)
+    : null;
+  const target = rowAction ?? document.querySelector('#settings-providers-title');
+  if (target instanceof HTMLElement) target.focus();
+}
+
+function privacy(currentState: PublicState): string {
+  return `<section class="privacy-page">
+    <h2>Settings</h2>
+    <div class="privacy-card appearance-card"><fieldset aria-describedby="appearance-help">
+      <legend>Appearance</legend>
+      <div class="appearance-options">${Object.entries({
+        system: 'Use system setting',
+        light: 'Light',
+        dark: 'Dark',
+      })
+        .map(
+          ([mode, label]) =>
+            `<label><input type="radio" name="appearance" value="${mode}" ${currentState.appearance === mode ? 'checked' : ''}><span>${label}</span></label>`,
+        )
+        .join('')}</div>
+      <p id="appearance-help">Live results and sign-in pages may use the provider’s theme.</p>
+    </fieldset></div>
+    <section id="settings-providers" aria-labelledby="settings-providers-title">
+      <h3 class="settings-group-title" id="settings-providers-title" tabindex="-1">Accounts</h3>
+      ${renderProviderList(currentState.providers, currentState.setup.confirmed, { escape: escapeHtml, icon }, true)}
+      <p class="accounts-help">Just Chat stores each account’s sign-in separately on this computer.</p>
+    </section>
+    <h3 class="settings-group-title">Privacy and storage</h3>
+    <div class="privacy-details">
+      <details><summary>Private chats and what each service keeps</summary>
+        <p>Just Chat checks the provider’s Incognito or Temporary indicator before sending. If the indicator is missing, open provider setup to check the session.</p>
+        <p>Your messages go directly to the service you choose. Just Chat saves your history on this computer and uses no analytics or cloud sync.</p>
+        ${currentState.providers
+          .map(
+            p =>
+              `<div class="provider-retention"><strong>${escapeHtml(p.name)}</strong><p>${escapeHtml(p.retention)}</p><button class="text-button" data-action="policy" data-provider="${escapeHtml(p.id)}">Read ${escapeHtml(p.name)} policy ↗</button></div>`,
+          )
+          .join('')}
+      </details>
+      <details><summary>Saved chats</summary>
+        <p>Just Chat saves chats as unencrypted files on this computer. Anyone with access to the files can read them. Your backups may include copies.</p>
+        <p><code>${escapeHtml(currentState.archivePath)}</code></p>
+        <button class="text-button" data-action="folder">Open saved chats folder</button>
+      </details>
+      <details><summary>Continue a saved chat</summary>
+        <p>Open a new private chat, then choose <strong>Add saved messages to draft</strong>. When you send the draft, the service receives those messages again.</p>
+        <p>Only message text carries over. Attachments, generated files and work done by tools stay behind. A long chat may be too large to send in one message.</p>
+      </details>
+    </div>
+  </section>`;
+}
+
+function archivePage(): string {
+  if (!selectedRecord) return '<p class="history-empty">Open history to choose a conversation.</p>';
+  const { title, messages, updatedAt } = selectedRecord;
+  const p = providerOf(selectedRecord.provider);
+  const saved = new Date(updatedAt).toLocaleString(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  });
+  return `<section class="transcript"><header class="transcript-heading">
+    <div class="transcript-provider"><img class="provider-icon" src="../../assets/providers/${escapeHtml(p.id)}.png" alt="" width="18" height="18">${escapeHtml(p.name)}</div>
+    <h2>${escapeHtml(title)}</h2>
+    <p>Saved locally · ${saved} · ${String(messages.length)} ${messages.length === 1 ? 'message' : 'messages'}</p>
+    </header>
+    <p class="transcript-note">${icon('lock')}<span>This opens a new ${escapeHtml(p.privateName)} chat. ${escapeHtml(p.name)} receives your saved messages when you send the draft.</span></p>
+    ${messages
+      .map(
+        message =>
+          `<article class="transcript-turn"><h3 class="${message.role === 'assistant' ? 'chat-sr' : ''}">${message.role === 'user' ? 'You' : 'Reply'}</h3><div class="transcript-text">${escapeHtml(message.content)}</div></article>`,
+      )
+      .join('')}
+  </section>`;
+}
+
+const chatUI = createChat(invoke);
+const workspace = requireHTMLElement('#workspace');
+const chatWorkspace = requireHTMLElement('#chat-workspace');
+chatWorkspace.innerHTML = chatPage();
+const chatScroll = requireHTMLElement('.chat-scroll', chatWorkspace);
+const liveRegion = requireHTMLElement('#live-region', chatWorkspace);
+// The provider lives in the same layout box throughout a scroll gesture.
+const guestHost = document.createElement('div');
+guestHost.className = 'provider-surface';
+chatScroll.append(guestHost);
+
+let guest: WebviewElement | null = null;
+let lastBounds = '';
+let authRegion: HTMLElement | null = null;
+let measuredSession = '';
+let switching = false;
+let preferredKey = '';
+let focusKey = '';
+let newestKey = '';
+let parkedVersion = -1;
+let preferredAt = 0;
+const unavailable = new Set<string>();
+const observed = new Set<Element>();
+
+const widgetLayouts = new Map<string, WidgetPacket>();
+
+window.justChat.onWidgetLayout(packet => {
+  if (packet.sessionId !== state?.current?.sessionId) return;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(packet.layout);
+  } catch {
+    widgetLayouts.set(packet.key, { layout: null, originalOnly: true, version: packet.version });
+    measureProvider();
+    return;
+  }
+  const parsed = parseWidgetPayload(raw);
+  if (!parsed || 'originalOnly' in parsed) {
+    widgetLayouts.set(packet.key, { layout: null, originalOnly: true, version: packet.version });
+  } else {
+    widgetLayouts.set(packet.key, {
+      layout: parsed,
+      originalOnly: false,
+      version: packet.version,
+    });
+  }
+  measureProvider();
+});
+
+function findWidgetHost(slot: HTMLElement): WidgetHostElement | null {
+  const existing = slot.querySelector('.widget-content');
+  return existing instanceof HTMLDivElement ? existing : null;
+}
+
+function updateWidget(slot: HTMLElement, view: CurrentSessionState): boolean {
+  const key = slot.dataset['key'];
+  if (!key) return false;
+  const packet = widgetLayouts.get(key);
+  let host = findWidgetHost(slot);
+  // A provider rebind can report its parked viewport before the chat column
+  // has a size. Never replace a correctly wrapped card with that first layout.
+  if (
+    view.verified &&
+    (!packet ||
+      (!packet.layout && !packet.originalOnly && host) ||
+      (packet.layout && Math.abs(packet.layout.width - slot.clientWidth) > 2))
+  ) {
+    return Boolean(host);
+  }
+  if (packet?.layout && view.verified) {
+    if (!host) {
+      const created: WidgetHostElement = document.createElement('div');
+      created.className = 'widget-content';
+      slot.append(created);
+      host = created;
+    }
+    const activeHost = host;
+    activeHost.toggleAttribute('data-opening-file', view.openingFile === key);
+    if (activeHost.layoutPacket !== packet) {
+      try {
+        paintWidget(activeHost, packet.layout, async (control, value, element) => {
+          if (state?.current?.sessionId !== view.sessionId) return;
+          // A remounted result gets fresh control handles; wait for its own layout.
+          let live: CurrentSessionState | null = state.current;
+          let resolvedControl = control;
+          if (
+            live.panel !== 'inline' ||
+            live.resultKey !== key ||
+            live.panelVersion !== packet.version
+          ) {
+            const label = element.textContent;
+            const deadline = Date.now() + 3500;
+            const mountedState = await window.justChat.invoke('panel', {
+              id: live.id,
+              mode: 'inline',
+              key,
+            });
+            live = mountedState.current;
+            if (live?.sessionId !== view.sessionId || live.resultKey !== key) return;
+            while (
+              activeHost.layoutPacket?.version !== live.panelVersion &&
+              activeHost.isConnected &&
+              Date.now() < deadline
+            ) {
+              await new Promise(resolve => setTimeout(resolve, 24));
+            }
+            if (
+              activeHost.layoutPacket?.version !== live.panelVersion ||
+              element.textContent !== label
+            ) {
+              return;
+            }
+            const nextControl = activeHost.controlHandles?.get(element);
+            if (nextControl === undefined) return;
+            resolvedControl = nextControl;
+          }
+          await window.justChat.invoke(
+            'widget-control',
+            value !== undefined
+              ? {
+                  sessionId: view.sessionId,
+                  version: live.panelVersion,
+                  key,
+                  control: resolvedControl,
+                  value,
+                }
+              : {
+                  sessionId: view.sessionId,
+                  version: live.panelVersion,
+                  key,
+                  control: resolvedControl,
+                },
+          );
+        });
+        activeHost.layoutPacket = packet;
+      } catch {
+        packet.layout = null;
+        packet.originalOnly = true;
+        activeHost.remove();
+        return false;
+      }
+    }
+    return true;
+  }
+  host?.remove();
+  return false;
+}
+
+const visibility = new IntersectionObserver(measureProvider, {
+  root: chatScroll,
+  threshold: [0, 0.5, 1],
+});
+
+function parkGuest(): void {
+  guestHost.removeAttribute('data-mounted');
+  guestHost.removeAttribute('data-layout-source');
+  guest?.removeAttribute('data-mounted');
+  if (guest) guest.inert = true;
+}
+
+window.justChat.onMountProvider(({ src, partition }) => {
+  guest?.remove();
+  const created = document.createElement('webview');
+  created.className = 'provider-guest';
+  created.inert = true;
+  created.setAttribute('partition', partition);
+  created.setAttribute('allowpopups', '');
+  created.setAttribute('src', src);
+  created.addEventListener('did-start-navigation', event => {
+    if (event.isMainFrame) parkGuest();
+  });
+  guest = created;
+  guestHost.append(created);
+});
+
+window.justChat.onUnmountProvider(() => {
+  parkGuest();
+  guest?.remove();
+  guest = null;
+});
+
+window.justChat.onParkProvider(({ sessionId, version }) => {
+  if (sessionId === measuredSession) parkedVersion = version;
+  parkGuest();
+});
+
+function measureProvider(): void {
+  const currentAuth = state?.auth ?? null;
+  const covered = signInDialog.open || historyOpen || !chatOptions.hidden;
+  const previewId =
+    state?.screen === 'provider' ? (state.current?.filePreviewId ?? undefined) : undefined;
+  const nativeView = currentAuth?.id ?? previewId;
+  const nativeRegion = currentAuth ? authRegion : previewId ? liveRegion : null;
+  if (nativeView && nativeRegion) {
+    const { x, y, width, height } = nativeRegion.getBoundingClientRect();
+    const bounds = { x, y, width, height: covered ? 0 : height };
+    const signature = JSON.stringify([nativeView, bounds]);
+    if (lastBounds !== signature) {
+      lastBounds = signature;
+      window.justChat.setProviderBounds(nativeView, bounds);
+    }
+  }
+  if (state?.screen !== 'provider' && state?.current?.panel === 'inline') return;
+  const view = state?.screen === 'provider' ? state.current : null;
+  if (!view || !guest) {
+    parkGuest();
+    return;
+  }
+  if (measuredSession !== view.sessionId) {
+    measuredSession = view.sessionId;
+    preferredKey = '';
+    focusKey = '';
+    newestKey = '';
+    parkedVersion = -1;
+    widgetLayouts.clear();
+    unavailable.clear();
+  }
+  const slots = [...chatScroll.querySelectorAll('.inline-result')].filter(
+    (el): el is HTMLElement => el instanceof HTMLElement,
+  );
+  const columnWidth = slots.find(slot => slot.clientWidth)?.clientWidth;
+  if (
+    columnWidth &&
+    guestHost.style.getPropertyValue('--inline-width') !== `${String(columnWidth)}px`
+  ) {
+    guestHost.style.setProperty('--inline-width', `${String(columnWidth)}px`);
+  }
+  for (const slot of observed) {
+    if (!slot.isConnected) {
+      visibility.unobserve(slot);
+      observed.delete(slot);
+    }
+  }
+  const separate = ['recovery', 'result', 'file'].includes(view.panel);
+  let target: HTMLElement | null = separate ? liveRegion : null;
+  const clip = chatScroll.getBoundingClientRect();
+  let best = '';
+  let score = 0;
+  let resizedEarlierTurn = false;
+  let grewLatest = false;
+  const latest = slots.at(-1)?.dataset['key'] ?? '';
+  const atEnd =
+    chatScroll.scrollHeight > chatScroll.clientHeight &&
+    chatScroll.scrollHeight - chatScroll.clientHeight - chatScroll.scrollTop < 3;
+  const followGrowth = atEnd && view.provider !== CLAUDE_ID;
+  if (latest && latest !== newestKey) {
+    newestKey = latest;
+    preferredKey = latest;
+    preferredAt = chatScroll.scrollTop;
+  }
+  for (const slot of slots) {
+    const key = slot.dataset['key'] ?? '';
+    if (!observed.has(slot)) {
+      observed.add(slot);
+      visibility.observe(slot);
+    }
+    const oldHeight = followGrowth ? slot.offsetHeight : 0;
+    const projected = updateWidget(slot, view);
+    slot.toggleAttribute('data-projected', projected);
+    const widgetHost = findWidgetHost(slot);
+    slot.toggleAttribute(
+      'data-partial',
+      projected && widgetHost?.layoutPacket?.layout?.partial === true,
+    );
+    if (followGrowth && key !== latest && slot.offsetHeight !== oldHeight)
+      resizedEarlierTurn = true;
+    if (followGrowth && key === latest && slot.offsetHeight > oldHeight && view.generating) {
+      grewLatest = true;
+    }
+    const active = view.panel === 'inline' && view.resultKey === key && view.verified;
+    if (active) target = slot;
+    slot.toggleAttribute('data-live', active && !covered && view.panelVersion >= parkedVersion);
+    // A projected turn can scroll and paint independently. Only rebind its
+    // source for interaction, or when there is no active result after a remount.
+    if (
+      separate ||
+      covered ||
+      unavailable.has(key) ||
+      (projected && view.resultKey && key !== view.resultKey && key !== focusKey)
+    ) {
+      continue;
+    }
+    const rect = slot.getBoundingClientRect();
+    const pixels = Math.min(rect.bottom, clip.bottom) - Math.max(rect.top, clip.top);
+    if (pixels <= 0) continue;
+    const fraction = pixels / Math.max(1, Math.min(rect.height, clip.height));
+    const preferred =
+      key === preferredKey &&
+      (key === focusKey || Math.abs(chatScroll.scrollTop - preferredAt) < 16);
+    // Keep the active document mounted across partial visibility at a boundary.
+    const rank =
+      key === focusKey
+        ? 4
+        : atEnd && key === latest
+          ? 3
+          : preferred
+            ? 2
+            : fraction + (active ? 0.15 : 0);
+    if (rank >= score) {
+      best = key;
+      score = rank;
+    }
+  }
+  const readingEarlier = Boolean(
+    preferredKey &&
+    preferredKey !== latest &&
+    (focusKey === preferredKey || view.resultKey === preferredKey),
+  );
+  if (
+    !focusKey &&
+    !readingEarlier &&
+    !separate &&
+    !covered &&
+    latest &&
+    !unavailable.has(latest) &&
+    !widgetLayouts.has(latest)
+  ) {
+    best = latest;
+  }
+  if (readingEarlier && !separate && !covered) best = preferredKey;
+  if ((resizedEarlierTurn || grewLatest) && !readingEarlier) {
+    chatScroll.scrollTop = chatScroll.scrollHeight - chatScroll.clientHeight;
+    if (latest && !focusKey && !separate && !covered) best = latest;
+  }
+  if (
+    best &&
+    view.verified &&
+    !switching &&
+    best !== view.resultKey &&
+    Object.values(view.liveKeys).includes(best)
+  ) {
+    switching = true;
+    const requestedKey = best;
+    const requestedSession = view.sessionId;
+    void window.justChat
+      .invoke('panel', { id: view.id, mode: 'inline', key: requestedKey })
+      .catch(() => {
+        if (measuredSession === requestedSession) unavailable.add(requestedKey);
+      })
+      .finally(() => {
+        switching = false;
+        setTimeout(measureProvider, 0);
+      });
+  }
+  liveRegion.toggleAttribute('data-guest-target', separate);
+  if (
+    !target ||
+    previewId ||
+    covered ||
+    view.panelVersion < parkedVersion ||
+    (!view.verified && !['recovery', 'file'].includes(view.panel))
+  ) {
+    parkGuest();
+    return;
+  }
+  const localLayout = !separate;
+  const sourceMinimum = localLayout && view.provider === CLAUDE_ID ? chatScroll.clientHeight : 40;
+  guestHost.style.setProperty(
+    '--source-height',
+    `${String(Math.max(sourceMinimum, view.resultHeight || target.clientHeight))}px`,
+  );
+  guestHost.toggleAttribute('data-layout-source', localLayout);
+  guest.inert = localLayout;
+  guest.setAttribute('data-mounted', view.panel);
+  guestHost.setAttribute('data-mounted', view.panel);
+  if (focusKey && view.resultKey === focusKey && target.hasAttribute('data-projected')) {
+    preferredAt = chatScroll.scrollTop;
+    focusKey = '';
+    if (!localLayout) guest.focus({ preventScroll: true });
+  }
+}
+
+const boundsObserver = new ResizeObserver(measureProvider);
+boundsObserver.observe(workspace);
+boundsObserver.observe(chatScroll);
+chatScroll.addEventListener('scrollend', measureProvider);
+chatScroll.addEventListener('activate-result', event => {
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) return;
+  const key = target.dataset['key'];
+  if (!key) return;
+  if (widgetLayouts.get(key)?.originalOnly && state?.current?.verified) {
+    void invoke('panel', { id: state.current.id, mode: 'result', key }).catch(() => undefined);
+    return;
+  }
+  focusKey = key;
+  preferredKey = key;
+  preferredAt = chatScroll.scrollTop;
+  unavailable.delete(preferredKey);
+  measureProvider();
+});
+window.addEventListener('resize', measureProvider);
+
+function setOptions(open: boolean): void {
+  chatOptions.hidden = !open;
+  measureProvider();
+  for (const control of document.querySelectorAll('[data-action="options"]')) {
+    control.setAttribute('aria-expanded', String(open));
+  }
+}
+
+let returnPosition: { readonly session: string; readonly top: number } | null = null;
+
+function setHidden(selector: string, hidden: boolean, root: ParentNode = document): void {
+  const el = root.querySelector(selector);
+  if (el instanceof HTMLElement) el.hidden = hidden;
+}
+
+function render(next: PublicState): void {
+  const active = next.screen === 'provider' ? next.current : null;
+  const archived = next.screen === 'archive' ? selectedRecord : null;
+  const isSetup = next.screen === 'setup';
+  const currentAuth = next.auth;
+  const previousAuth = state?.auth ?? null;
+  const inSetup = isSetup || Boolean(currentAuth);
+  const leavingSetup = state?.screen === 'setup' && !isSetup;
+  const key = currentAuth
+    ? currentAuth.id
+    : [
+        next.screen,
+        active?.id ?? archived?.id ?? '',
+        next.setup.step,
+        ...next.setup.confirmed,
+      ].join(':');
+  const changed = key !== lastScreenKey;
+  if (signInDialog.open && (changed || (!currentAuth && active?.verified))) closeSignIn();
+  if (state?.screen === 'provider' && next.screen !== 'provider' && state.current) {
+    returnPosition = { session: state.current.sessionId, top: chatScroll.scrollTop };
+  }
+  state = next;
+  if (changed) {
+    document.body.classList.toggle('in-setup', inSetup);
+    shellBar.hidden = inSetup;
+    setupTitlebar.hidden = !inSetup;
+    workspace.setAttribute('aria-labelledby', inSetup ? 'setup-title' : 'toolbar-title');
+    if (renameDialog.open && !archived) renameDialog.close();
+    lastScreenKey = key;
+    lastBounds = '';
+    setOptions(false);
+    shellNotice.hidden = true;
+    if (authRegion) boundsObserver.unobserve(authRegion);
+    workspace.hidden = Boolean(active);
+    chatWorkspace.hidden = !active && !next.current;
+    chatWorkspace.toggleAttribute('data-background', !active);
+    chatWorkspace.inert = !active;
+    if (inSetup) {
+      workspace.innerHTML = renderOnboarding(
+        { ...next.setup, providers: next.providers, auth: currentAuth },
+        { escape: escapeHtml, icon },
+      );
+    } else {
+      workspace.innerHTML = active
+        ? ''
+        : next.screen === 'archive'
+          ? archivePage()
+          : next.screen === 'privacy'
+            ? privacy(next)
+            : home(next);
+    }
+    if (archived) {
+      workspace.querySelectorAll('.transcript-turn').forEach((turn, index) => {
+        const message = archived.messages[index];
+        if (!message) return;
+        if (message.role === 'assistant' && message.format && turn.lastElementChild) {
+          turn.lastElementChild.replaceWith(answerBody(message, invoke));
+        }
+        if (message.role === 'assistant' && message.hasLiveResult) {
+          const note = document.createElement('p');
+          note.className = 'chat-link';
+          note.textContent = 'Interactive result from the original session';
+          turn.append(note);
+        }
+      });
+    }
+    workspace.scrollTop = 0;
+    const foundAuthView = currentAuth ? document.querySelector('#setup-auth-view') : null;
+    authRegion = foundAuthView instanceof HTMLElement ? foundAuthView : null;
+    if (authRegion) boundsObserver.observe(authRegion);
+    if (inSetup) {
+      const finish =
+        previousAuth && !currentAuth
+          ? workspace.querySelector('[data-action="setup-finish"]:enabled')
+          : null;
+      const focusTarget = finish ?? document.querySelector('#setup-title') ?? workspace;
+      if (focusTarget instanceof HTMLElement) focusTarget.focus({ preventScroll: true });
+    } else if (previousAuth && next.screen === 'privacy') {
+      focusProviders(previousAuth.provider);
+    } else if (leavingSetup) {
+      const focusTarget = workspace.querySelector('[data-action="new"]') ?? workspace;
+      if (focusTarget instanceof HTMLElement) focusTarget.focus();
+    }
+  }
+  if (currentAuth) updateAuthStatus(workspace, currentAuth);
+  const p = active ? providerOf(active.provider) : null;
+  toolbarTitle.textContent = p
+    ? p.name
+    : next.screen === 'archive'
+      ? 'Local transcript'
+      : 'Just Chat';
+  newChatBtn.hidden = next.screen === 'home';
+  setHidden('[data-action="privacy"]', next.screen === 'privacy', toolbarActions);
+  setHidden('[data-action="return"]', !next.current || Boolean(active), toolbarActions);
+  setHidden(
+    '[data-action="resume"]',
+    !archived || !next.setup.confirmed.includes(archived.provider),
+    toolbarActions,
+  );
+  setHidden(
+    '[data-action="providers"]',
+    !archived || next.setup.confirmed.includes(archived.provider),
+    toolbarActions,
+  );
+  setHidden(
+    '[data-action="paste-link"]',
+    !active || p?.id !== CLAUDE_ID || active.verified,
+    toolbarActions,
+  );
+  const prepareBtn = toolbarActions.querySelector('[data-action="prepare"]');
+  if (prepareBtn instanceof HTMLButtonElement) {
+    prepareBtn.hidden = !active?.needsContext;
+    prepareBtn.disabled = !active?.verified;
+  }
+  sessionStatus.hidden = !active;
+  archiveOptionsBtn.hidden = !archived;
+  sessionOptionsPanel.hidden = !active;
+  transcriptOptionsPanel.hidden = !archived;
+  if (active && p) {
+    chatUI.update(active, p);
+    if (!active.panel) lastBounds = '';
+    const waitingFor = p.privateName === 'Temporary' ? 'Temporary Chat' : p.privateName;
+    const label = active.verified
+      ? `${p.privateName} detected`
+      : active.checkingAfterSend
+        ? 'Checking native private mode'
+        : `Waiting for ${waitingFor}`;
+    if (statusLabel.textContent !== label) {
+      statusLabel.textContent = label;
+      statusIcon.innerHTML = icon(active.verified ? 'shield' : 'lock');
+    }
+    sessionStatus.classList.toggle('verified', active.verified);
+    sessionStatus.title = `${active.evidence} · Session details and controls`;
+    providerInstruction.textContent = p.instruction;
+    providerRetention.textContent = p.retention;
+    saveStatus.textContent = active.savedAt
+      ? `Saved locally at ${new Date(active.savedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })} · ${String(active.count)} ${active.count === 1 ? 'message' : 'messages'}`
+      : 'Text is saved on this computer as you chat.';
+  }
+  const message = next.error || next.notice;
+  if (!message) shownNotice = '';
+  if (message && message !== shownNotice) {
+    shownNotice = message;
+    toast(message, Boolean(next.error));
+  }
+  measureProvider();
+  if (changed && active && returnPosition?.session === active.sessionId) {
+    chatScroll.scrollTop = returnPosition.top;
+    returnPosition = null;
+  }
+}
+
+window.justChat.onHistoryVisibility(open => {
+  historyOpen = open;
+  measureProvider();
+  historyToggle.setAttribute('aria-expanded', String(open));
+});
+
+window.justChat.onHistorySelect(id => {
+  void (async () => {
+    try {
+      selectedRecord = await invoke('read', { id });
+      render(await invoke('screen', { screen: 'archive' }));
+      workspace.focus();
+    } catch {
+      // handled by invoke toast
+    }
+  })();
+});
+
+function focusDraft(): void {
+  const el = document.querySelector('#chat-draft');
+  if (el instanceof HTMLElement) el.focus();
+}
+
+document.addEventListener('click', event => {
+  const rawTarget = event.target;
+  if (!(rawTarget instanceof Element)) return;
+  const target = rawTarget.closest('[data-action]');
+  const action = target instanceof HTMLElement ? target.dataset['action'] : undefined;
+  if (historyOpen && action !== 'history') setHistory(false);
+  if (
+    !(target instanceof HTMLElement) ||
+    (target instanceof HTMLButtonElement && target.disabled)
+  ) {
+    return;
+  }
+  if (!action) return;
+  if (action === 'history') {
+    setHistory(!historyOpen);
+    return;
+  }
+  if (action === 'options') {
+    closeSignIn();
+    const open = Boolean(chatOptions.hidden);
+    setOptions(open);
+    if (open) {
+      const firstBtn = chatOptions.querySelector('div:not([hidden]) button');
+      if (firstBtn instanceof HTMLElement) firstBtn.focus();
+    }
+    return;
+  }
+  if (busy) return;
+  void (async () => {
+    try {
+      busy = true;
+      switch (action) {
+        case 'return':
+          render(await invoke('screen', { screen: 'provider' }));
+          focusDraft();
+          break;
+        case 'setup-connect': {
+          const providerId = parseProviderId(target.dataset['provider']);
+          render(await invoke('setup-connect', { provider: providerId }));
+          break;
+        }
+        case 'provider-sign-out': {
+          const providerId = parseProviderId(target.dataset['provider']);
+          render(await invoke('provider-sign-out', { provider: providerId }));
+          focusProviders(providerId);
+          break;
+        }
+        case 'home':
+          selectedRecord = null;
+          render(await invoke('screen', { screen: 'home' }));
+          workspace.focus();
+          break;
+        case 'privacy':
+          selectedRecord = null;
+          render(await invoke('screen', { screen: 'privacy' }));
+          workspace.focus();
+          break;
+        case 'providers':
+          selectedRecord = null;
+          render(await invoke('screen', { screen: 'privacy' }));
+          focusProviders();
+          break;
+        case 'new': {
+          selectedRecord = null;
+          const providerId = parseProviderId(target.dataset['provider']);
+          render(await invoke('new', { provider: providerId }));
+          focusDraft();
+          break;
+        }
+        case 'resume':
+          if (!selectedRecord) break;
+          render(await invoke('resume', { id: selectedRecord.id }));
+          focusDraft();
+          break;
+        case 'paste-link':
+        case 'setup-paste-link':
+          setOptions(false);
+          signInDialog.showModal();
+          measureProvider();
+          break;
+        case 'rename':
+          if (!selectedRecord) break;
+          renameId = selectedRecord.id;
+          renameInput.value = selectedRecord.title;
+          renameError.textContent = '';
+          renameDialog.showModal();
+          renameInput.select();
+          break;
+        case 'delete': {
+          if (!selectedRecord) break;
+          const deletingId = selectedRecord.id;
+          const next = await invoke('delete', { id: deletingId });
+          if (!next.records.some(record => record.id === deletingId)) {
+            selectedRecord = null;
+            lastScreenKey = '';
+            render(await invoke('screen', { screen: 'home' }));
+          } else {
+            render(next);
+          }
+          break;
+        }
+        case 'export':
+          if (!selectedRecord) break;
+          render(await invoke('export', { id: selectedRecord.id }));
+          break;
+        case 'policy': {
+          const providerId = parseProviderId(target.dataset['provider']);
+          await invoke('policy', { provider: providerId });
+          break;
+        }
+        case 'check':
+          render(await invoke('check'));
+          break;
+        case 'reload':
+          render(await invoke('reload'));
+          break;
+        case 'prepare':
+          render(await invoke('prepare'));
+          break;
+        case 'folder':
+          render(await invoke('folder'));
+          break;
+        case 'setup-start':
+          render(await invoke('setup-start'));
+          break;
+        case 'setup-welcome':
+          render(await invoke('setup-welcome'));
+          break;
+        case 'setup-close':
+          render(await invoke('setup-close'));
+          break;
+        case 'setup-retry':
+          render(await invoke('setup-retry'));
+          break;
+        case 'setup-confirm':
+          render(await invoke('setup-confirm'));
+          break;
+        case 'setup-finish':
+          render(await invoke('setup-finish'));
+          break;
+        default:
+          break;
+      }
+    } catch {
+      // handled by invoke toast
+    } finally {
+      busy = false;
+    }
+  })();
+});
+
+document.addEventListener('change', event => {
+  const target = event.target;
+  if (!(target instanceof HTMLInputElement) || !target.matches('input[name="appearance"]')) return;
+  const parsed = appearanceModeSchema.safeParse(target.value);
+  if (!parsed.success) return;
+  void invoke('appearance', { mode: parsed.data }).catch(() => {
+    if (!state) return;
+    const saved = document.querySelector(`input[name="appearance"][value="${state.appearance}"]`);
+    if (saved instanceof HTMLInputElement) saved.checked = true;
+  });
+});
+
+signInForm.addEventListener('submit', event => {
+  event.preventDefault();
+  if (busy || !signInDialog.open || !state) return;
+  const submitBtn = signInForm.querySelector('[type="submit"]');
+  if (!(submitBtn instanceof HTMLButtonElement)) return;
+  const currentState = state;
+  busy = true;
+  submitBtn.disabled = true;
+  claudeLinkError.textContent = '';
+  void (async () => {
+    try {
+      const currentAuth = currentState.auth;
+      if (currentAuth) {
+        const next = await window.justChat.invoke('setup-link', {
+          id: currentAuth.id,
+          url: claudeLinkInput.value,
+        });
+        render(next);
+      } else if (currentState.current) {
+        await window.justChat.invoke('claude-sign-in', {
+          id: currentState.current.id,
+          url: claudeLinkInput.value,
+        });
+      }
+      closeSignIn();
+      measureProvider();
+    } catch (error: unknown) {
+      claudeLinkError.textContent = errorText(error);
+      claudeLinkInput.select();
+    } finally {
+      submitBtn.disabled = false;
+      busy = false;
+    }
+  })();
+});
+
+requireHTMLElement('#cancel-sign-in').addEventListener('click', () => {
+  if (!busy) closeSignIn();
+});
+signInDialog.addEventListener('cancel', event => {
+  event.preventDefault();
+  if (!busy) closeSignIn();
+});
+signInDialog.addEventListener('close', measureProvider);
+workspace.addEventListener('focusin', event => {
+  if (event.target === authRegion) window.justChat.focusProvider();
+});
+
+renameForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const id = renameId;
+  if (!id) return;
+  void (async () => {
+    try {
+      await invoke('rename', { id, title: renameInput.value });
+      selectedRecord = await invoke('read', { id });
+      render(await invoke('state'));
+      const heading = document.querySelector('.transcript-heading h2');
+      if (heading) heading.textContent = selectedRecord.title;
+      renameDialog.close();
+    } catch (error: unknown) {
+      renameError.textContent = errorText(error);
+      renameInput.focus();
+    }
+  })();
+});
+
+requireHTMLElement('#rename-cancel').addEventListener('click', () => {
+  renameDialog.close();
+});
+requireHTMLElement('#dismiss-notice').addEventListener('click', () => {
+  shellNotice.hidden = true;
+  const focusTarget = document.querySelector('#setup-title') ?? historyToggle;
+  if (focusTarget instanceof HTMLElement) focusTarget.focus();
+});
+
+function shortcut(command: ShortcutCommand): void {
+  if (document.querySelector('dialog:modal')) return;
+  if (state?.screen === 'setup' || state?.auth) {
+    if (command === 'toolbar') {
+      const target =
+        workspace.querySelector('[data-action="setup-close"]') ??
+        document.querySelector('#setup-title');
+      if (target instanceof HTMLElement) target.focus();
+    }
+    return;
+  }
+  if (command === 'search') setHistory(true);
+  if (command === 'toolbar') historyToggle.focus();
+  if (command === 'new') {
+    if (state?.screen === 'home') {
+      const choice = document.querySelector('.launcher-choice');
+      if (choice instanceof HTMLElement) choice.focus();
+    } else {
+      newChatBtn.click();
+    }
+  }
+}
+
+document.addEventListener('keydown', event => {
+  if (event.defaultPrevented || document.querySelector('dialog:modal')) return;
+  if (event.key === 'F6' && (state?.screen === 'provider' || state?.auth)) {
+    event.preventDefault();
+    const draftEl = document.querySelector('#chat-draft');
+    if (
+      state.auth ||
+      (state.current?.panel &&
+        (state.current.panel !== 'inline' || document.activeElement !== draftEl))
+    ) {
+      window.justChat.focusProvider();
+    } else if (document.activeElement === draftEl) {
+      historyToggle.focus();
+    } else if (draftEl instanceof HTMLElement) {
+      draftEl.focus();
+    }
+  } else if (event.key === 'Escape' && (state?.screen === 'setup' || state?.auth)) {
+    const back = workspace.querySelector('.setup-back');
+    if (back instanceof HTMLElement) {
+      event.preventDefault();
+      back.click();
+    }
+  } else if (event.key === 'Escape' && !chatOptions.hidden) {
+    setOptions(false);
+    const optionsBtn = document.querySelector('[data-action="options"]:not([hidden])');
+    if (optionsBtn instanceof HTMLElement) optionsBtn.focus();
+  }
+});
+
+const mac = window.justChat.platform === 'darwin';
+document.documentElement.dataset['platform'] = window.justChat.platform;
+requireHTMLElement('#search-shortcut').textContent = mac ? '⌘ K' : 'Ctrl K';
+historyToggle.title = `Search history (${mac ? '⌘' : 'Ctrl+'}K) · F6 to switch chat focus`;
+newChatBtn.title = `New conversation (${mac ? '⌘' : 'Ctrl+'}N)`;
+document.querySelectorAll('[data-icon]').forEach(node => {
+  if (node instanceof HTMLElement && node.dataset['icon']) {
+    node.innerHTML = icon(node.dataset['icon']);
+  }
+});
+
+window.justChat.onShortcut(shortcut);
+window.justChat.subscribe(render);
+void invoke('state')
+  .then(render)
+  .catch(() => undefined);

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>History</title>
+    <link rel="stylesheet" href="./theme.css" />
+    <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./shell.css" />
+    <script type="module" src="./history.js"></script>
+  </head>
+  <body class="history-window">
+    <aside id="history" aria-label="Conversation history" inert>
+      <label class="history-search"
+        ><input
+          id="search"
+          type="search"
+          placeholder="Search history"
+          aria-label="Search local conversations"
+      /></label>
+      <h2 class="history-heading">Local history <span id="chat-count"></span></h2>
+      <nav id="conversation-list" aria-label="Local conversations"></nav>
+      <button class="shell-tool history-folder" type="button">Open saved chats folder</button>
+    </aside>
+  </body>
+</html>

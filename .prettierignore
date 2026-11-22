@@ -1,0 +1,7 @@
+dist/
+.tsbuild/
+.local/
+release/
+assets/
+design/
+package-lock.json

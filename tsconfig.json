@@ -1,0 +1,11 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./src/shared" },
+    { "path": "./src/desktop" },
+    { "path": "./src/preload" },
+    { "path": "./src/renderer" },
+    { "path": "./scripts" },
+    { "path": "./test" }
+  ]
+}
