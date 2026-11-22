@@ -244,6 +244,12 @@ button.chat-link:not(.chat-copy):hover {
   font-weight: 500;
   line-height: 1.4;
 }
+#edit-missing {
+  margin-bottom: 6px;
+}
+#edit-missing:not([hidden]) + #recover-chat {
+  margin-inline-start: 12px;
+}
 #recover-chat {
   margin-bottom: 6px;
 }

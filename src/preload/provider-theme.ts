@@ -1,4 +1,5 @@
 import {
+  getElementInnerText,
   isElement,
   isHTMLElement,
   isHTMLIFrameElement,
@@ -233,6 +234,14 @@ export function themeAnswer(
       field = el.control;
     }
     if (field === el && !el.matches(buttonsSelector)) return undefined;
+    if (
+      field === el &&
+      el.matches('button,[role=button]') &&
+      !getElementInnerText(el).trim() &&
+      el.querySelector('img')
+    ) {
+      return undefined;
+    }
     if (
       field.matches(':disabled,[data-disabled]:not([data-disabled=false])') ||
       field.closest('[aria-disabled=true]')

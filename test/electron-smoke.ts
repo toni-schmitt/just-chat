@@ -21,6 +21,7 @@ import {
 import {
   CHATGPT_ID,
   CLAUDE_ID,
+  GEMINI_ID,
   MISTRAL_ID,
   PROVIDER_IDS,
   type ProviderId,
@@ -46,6 +47,26 @@ import { checkWidgetHandoff } from './widget-check.ts';
 
 export function fixture(provider: ProviderId, signingIn = false): string {
   if (signingIn) {
+    if (provider === GEMINI_ID) {
+      return `<!doctype html><html><head><title>Provider sign-in fixture</title></head><body>
+        <a id="fixture-account" role="button"></a><script>
+        const account = document.querySelector('#fixture-account');
+        function paint() {
+          const signedIn = localStorage.getItem('fixture.session') === 'signed-in';
+          if (signedIn) {
+            account.href = 'https://accounts.google.com/SignOutOptions';
+            account.setAttribute('aria-label', 'Google Account: Fixture User (fixture@example.com)');
+            account.textContent = 'F';
+          } else {
+            account.removeAttribute('href');
+            account.removeAttribute('aria-label');
+            account.textContent = 'Sign in';
+          }
+        }
+        account.onclick = e => { e.preventDefault(); localStorage.setItem('fixture.session', 'signed-in'); paint(); };
+        paint();
+        </script></body></html>`;
+    }
     return `<!doctype html><html><head><title>Provider sign-in fixture</title></head><body>
       <button id="fixture-account"></button><script>
       const account = document.querySelector('#fixture-account');
@@ -58,21 +79,72 @@ export function fixture(provider: ProviderId, signingIn = false): string {
       </script></body></html>`;
   }
   const privateLabel = provider === CLAUDE_ID ? 'Incognito chat' : 'Temporary Chat';
-  const indicator =
+  const headerHTML =
     provider === MISTRAL_ID
-      ? '<a id="private-label" href="/work" aria-label="Exit temporary chat">Exit</a>'
-      : `<span id="private-label">${privateLabel}</span>`;
+      ? '<header><a id="private-label" href="/work" aria-label="Exit temporary chat">Exit</a></header>'
+      : provider === GEMINI_ID
+        ? '<bard-sidenav><button id="close-sidebar" aria-label="Close sidebar" aria-expanded="true">Close</button><button id="sidebar-temp" data-test-id="temp-chat-button" aria-pressed="true" aria-label="Temporary chat">Temporary chat</button></bard-sidenav>'
+        : `<header><span id="private-label">${privateLabel}</span></header>`;
+  const messagesContainer =
+    provider === GEMINI_ID
+      ? `<top-bar-actions><div class="top-bar-actions"><div class="right-section"><div id="temp-off-wrap" data-test-id="temp-chat-button-container"><temp-chat-button><button aria-label="Turn off temporary chat"></button></temp-chat-button></div></div></div></top-bar-actions><infinite-scroller data-test-id="chat-history-container"><div id="private-label" class="temporary-chat-header" hidden><span class="info-text">${privateLabel}</span></div><div id="messages"></div></infinite-scroller>`
+      : '<div id="messages"></div>';
   const content =
     provider === CHATGPT_ID
       ? '<textarea id="prompt-textarea"></textarea>'
-      : '<div contenteditable="true" role="textbox"></div>';
-  return `<!doctype html><html><head><title>Provider fixture — not a live account</title></head><body><header>${indicator}</header><main><div id="messages"></div>${content}<button aria-label="Send message">Send</button></main><script>
+      : provider === GEMINI_ID
+        ? '<rich-textarea><div class="ql-editor" contenteditable="true" role="textbox" aria-label="Enter a prompt here"></div></rich-textarea>'
+        : '<div contenteditable="true" role="textbox"></div>';
+  const sendButton =
+    provider === GEMINI_ID
+      ? '<button class="send-button" aria-label="Send message">Send</button>'
+      : '<button aria-label="Send message">Send</button>';
+  const mainBody =
+    provider === GEMINI_ID
+      ? `<bard-sidenav-content id="gemini-content"><main>${messagesContainer}${content}${sendButton}</main></bard-sidenav-content>`
+      : `<main>${messagesContainer}${content}${sendButton}</main>`;
+  return `<!doctype html><html><head><title>Provider fixture — not a live account</title></head><body>${headerHTML}${mainBody}<script>
+    const isGemini = ${JSON.stringify(provider === GEMINI_ID)};
+    if (isGemini) {
+      let sidebarExpanded = true;
+      const closeBtn = document.querySelector('#close-sidebar');
+      const geminiContent = document.querySelector('#gemini-content');
+      function syncOverlayDrawer() {
+        if (sidebarExpanded && window.innerWidth < 900) geminiContent.setAttribute('aria-hidden', 'true');
+        else geminiContent.removeAttribute('aria-hidden');
+      }
+      closeBtn.onclick = () => {
+        sidebarExpanded = false;
+        closeBtn.setAttribute('hidden', '');
+        closeBtn.setAttribute('aria-expanded', 'false');
+        syncOverlayDrawer();
+      };
+      window.addEventListener('resize', syncOverlayDrawer);
+      fetch('/_/BardChatUi/data/batchexecute?rpcids=aPya6c&source-path=%2Fapp', {
+        method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: 'f.req=' + encodeURIComponent(JSON.stringify([[['aPya6c', '[]', null, 'generic']]])),
+      }).catch(() => {});
+    }
     const box = document.querySelector('textarea,[contenteditable]');
     document.querySelector('[aria-label="Send message"]').onclick = () => {
       const root = document.querySelector('#messages');
-      const user = document.createElement('div');
-      user.dataset.messageAuthorRole = 'user';
-      user.textContent = box.value ?? box.innerText;
+      const userText = box.value ?? box.innerText;
+      const user = document.createElement(isGemini ? 'user-query' : 'div');
+      if (isGemini) {
+        // Mirror exact live Gemini transition: "Turn off temporary chat" button is removed,
+        // sidebar temp-chat-button becomes unpressed, and .temporary-chat-header becomes visible.
+        document.querySelector('#temp-off-wrap')?.remove();
+        document.querySelector('#sidebar-temp')?.setAttribute('aria-pressed', 'false');
+        document.querySelector('#private-label')?.removeAttribute('hidden');
+        const body = document.createElement('div'); body.className = 'query-text';
+        const sr = document.createElement('h5'); sr.className = 'cdk-visually-hidden'; sr.textContent = 'You said ' + userText;
+        const line = document.createElement('p'); line.className = 'query-text-line'; line.textContent = userText;
+        body.append(sr, line);
+        user.append(body);
+      } else {
+        user.dataset.messageAuthorRole = 'user';
+        user.textContent = userText;
+      }
       setTimeout(deliver, window.fixtureDelay ?? 320);
       function deliver() {
         root.append(user);
@@ -85,13 +157,18 @@ export function fixture(provider: ProviderId, signingIn = false): string {
           document.body.append(alert); return;
         }
         if ('value' in box) box.value = ''; else box.textContent = '';
-        const answer = document.createElement('div');
-        answer.dataset.messageAuthorRole = 'assistant';
-        answer.innerHTML = '<div class="markdown" style="background:#101010;color:white"><p>Choose a starting screen.</p><table><tr><th>Gesture</th><td>Left edge</td></tr></table><pre><code class="language-js">let enabled = true;</code></pre><a href="https://example.com/gestures">Reference</a></div><iframe title="Gesture settings"></iframe>';
+        const answer = document.createElement(isGemini ? 'model-response' : 'div');
+        if (isGemini) {
+          answer.innerHTML = '<span class="cdk-visually-hidden">Gemini said</span><message-content><div class="markdown markdown-main-panel" style="background:#101010;color:white"><p>Choose a starting screen.</p><table><tr><th>Gesture</th><td>Left edge</td></tr></table><pre><code class="language-js">let enabled = true;</code></pre><a href="https://example.com/gestures">Reference</a></div></message-content><iframe title="Gesture settings"></iframe><message-actions><button aria-label="Good response">Good</button><button aria-label="Copy">Copy</button></message-actions>';
+        } else {
+          answer.dataset.messageAuthorRole = 'assistant';
+          answer.innerHTML = '<div class="markdown" style="background:#101010;color:white"><p>Choose a starting screen.</p><table><tr><th>Gesture</th><td>Left edge</td></tr></table><pre><code class="language-js">let enabled = true;</code></pre><a href="https://example.com/gestures">Reference</a></div><iframe title="Gesture settings"></iframe>';
+        }
         root.append(answer);
         answer.querySelector('iframe').srcdoc = '<svg width=16 height=12><circle cx=6 cy=6 r=4 /></svg><button id="gesture" aria-pressed="true" style="background:color(srgb .93 .93 .93);color:#111" onclick="this.textContent=&quot;Right edge&quot;">Left edge</button>';
         const stop = document.createElement('button');
-        stop.setAttribute('aria-label', 'Stop generating'); document.body.append(stop);
+        if (isGemini) stop.className = 'send-button stop';
+        stop.setAttribute('aria-label', isGemini ? 'Stop response' : 'Stop generating'); document.body.append(stop);
         setTimeout(() => { answer.querySelector('p').firstChild.data += ' Select a gesture.'; stop.remove(); }, window.fixtureGenerateMs ?? 900);
       }
     };
@@ -182,7 +259,7 @@ async function checkAppearance(
             contents,
             `(() => {
               const icons = [...document.querySelectorAll('#settings-providers .provider-icon')];
-              return icons.length === 3 && icons.every(icon => icon.complete && icon.naturalWidth > 0);
+              return icons.length === 4 && icons.every(icon => icon.complete && icon.naturalWidth > 0);
             })()`,
           ),
         `provider icons loaded in ${mode} mode`,
@@ -387,7 +464,7 @@ export async function runSmoke({
       shellContents,
       'document.querySelectorAll("#settings-providers .setup-row").length',
     ),
-    3,
+    4,
   );
   assert.ok(
     await evalBool(
@@ -438,7 +515,7 @@ export async function runSmoke({
     () =>
       evalBool(
         shellContents,
-        'document.querySelectorAll("[data-action=new][data-provider]").length === 3',
+        'document.querySelectorAll("[data-action=new][data-provider]").length === 4',
       ),
     'connected providers on Stillpoint home',
   );
@@ -454,7 +531,7 @@ export async function runSmoke({
     () =>
       evalBool(
         shellContents,
-        'document.querySelectorAll("[data-action=new][data-provider]").length === 3',
+        'document.querySelectorAll("[data-action=new][data-provider]").length === 4',
       ),
     'home after reload',
   );
@@ -466,7 +543,7 @@ export async function runSmoke({
     'Promise.race([new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))), new Promise(resolve => setTimeout(resolve, 400))])',
   );
   await capture('home.png');
-  results.push('Desktop home renders with three native-mode provider choices.');
+  results.push('Desktop home renders with four native-mode provider choices.');
   await checkAppearance(win, shellContents, dispatch, capture);
   results.push(
     'Appearance controls persist all three modes, update native chrome, and follow emulated system scheme changes.',
@@ -753,7 +830,33 @@ export async function runSmoke({
     }
 
     await checkFileAndDiagram(provider, contents, shellContents, until, current, capture, dispatch);
-    await evalVoid(contents, 'document.querySelector("#private-label").remove()');
+    if (provider === GEMINI_ID) {
+      // Removing Temporary Chat and immediately issuing StreamGenerate in the same tick must be blocked live.
+      const raced = await evalString(
+        contents,
+        `(async () => {
+          const label = document.querySelector('#private-label');
+          label.remove();
+          try {
+            await fetch('https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate', {
+              method: 'POST',
+              headers: { 'content-type': 'application/x-www-form-urlencoded' },
+              body: 'f.req=' + encodeURIComponent(JSON.stringify([null, JSON.stringify([['raced prompt']])])),
+            });
+            return 'allowed';
+          } catch {
+            return 'blocked';
+          }
+        })()`,
+      );
+      assert.equal(
+        raced,
+        'blocked',
+        'Gemini blocks StreamGenerate immediately after mode-off without a stale window',
+      );
+    } else {
+      await evalVoid(contents, 'document.querySelector("#private-label").remove()');
+    }
     await until(() => !state().current?.verified, `${provider} re-lock`);
     await evalVoid(
       shellContents,
@@ -985,9 +1088,10 @@ export async function runSmoke({
     assert.equal((await archive.get(id)).messages.length, 4);
     if (provider !== MISTRAL_ID) {
       const secondId = state().current?.id;
+      const prefix = provider === GEMINI_ID ? '/app/' : '/chat/';
       await evalVoid(
         resumedSession.contents,
-        "history.pushState({}, '', '/chat/22222222-2222-4222-8222-222222222222')",
+        `history.pushState({}, '', '${prefix}22222222-2222-4222-8222-222222222222')`,
       );
       await until(
         () => current()?.nativeKey === '22222222-2222-4222-8222-222222222222',
@@ -995,10 +1099,13 @@ export async function runSmoke({
       );
       await evalVoid(
         resumedSession.contents,
-        "location.assign('/chat/33333333-3333-4333-8333-333333333333')",
+        `location.assign('${prefix}33333333-3333-4333-8333-333333333333')`,
       );
       await until(
-        () => state().current?.id !== secondId && Boolean(state().current?.verified),
+        () =>
+          state().current?.id !== secondId &&
+          current()?.nativeKey === '33333333-3333-4333-8333-333333333333' &&
+          Boolean(state().current?.verified),
         `${provider} full-page conversation navigation creates a new local record`,
       );
       if (provider === CHATGPT_ID) {

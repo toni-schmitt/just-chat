@@ -622,6 +622,11 @@ export const providerCommandRequestSchema = z.discriminatedUnion('action', [
   }),
   z.object({
     id: z.string(),
+    action: z.literal('verify-now'),
+    expiresAt: z.number(),
+  }),
+  z.object({
+    id: z.string(),
     action: z.literal('widget-control'),
     value: z.object({ key: z.string(), control: z.number().int(), value: z.string() }),
     expiresAt: z.number(),

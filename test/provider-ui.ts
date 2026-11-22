@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import type { WebContents, WebFrameMain } from 'electron';
 import { z } from 'zod';
 import { type LiveSession, type TypedDispatch } from '../src/desktop/test-hooks.ts';
-import { CHATGPT_ID, CLAUDE_ID, MISTRAL_ID, type ProviderId } from '../src/shared/ids.ts';
+import {
+  CHATGPT_ID,
+  CLAUDE_ID,
+  GEMINI_ID,
+  MISTRAL_ID,
+  type ProviderId,
+} from '../src/shared/ids.ts';
 import { clickAt, COMPOSER_PROGRESS_SCRIPT, composerProgressSchema } from './claude-sailfish.ts';
 import {
   errorMessage,
@@ -323,6 +329,213 @@ export async function checkFileAndDiagram(
       'native exit control restores verification',
     );
     assert.equal(await evalString(shell, "document.querySelector('#chat-draft').value"), draft);
+  } else if (provider === GEMINI_ID) {
+    await evalVoid(
+      guest,
+      `(() => {
+        const answer = document.querySelector('[data-just-chat-result=inline]');
+        const thoughts = document.createElement('model-thoughts');
+        thoughts.id = 'gemini-thoughts';
+        thoughts.innerHTML = '<button aria-expanded="false">Show thinking</button><div class="thoughts-content">Internal Gemini chain of thought</div>';
+        const chip = document.createElement('immersive-entry-chip');
+        chip.innerHTML = '<button id="gemini-canvas-card">Gesture map<br>Code · HTML</button>';
+        chip.querySelector('button').onclick = () => {
+          const pane = document.createElement('extended-response-panel');
+          pane.innerHTML = '<h2>Gesture map</h2><button aria-label="Close preview">×</button><iframe title="gesture-map.html" src="https://fixture.scf.usercontent.goog/fixture-gemini-canvas"></iframe>';
+          pane.querySelector('button').onclick = () => pane.remove();
+          document.body.append(pane);
+        };
+        const frame = document.createElement('iframe');
+        frame.id = 'gemini-visual';
+        frame.title = 'Sailfish gesture preview';
+        frame.sandbox = 'allow-scripts';
+        frame.src = 'https://fixture.scf.usercontent.goog/fixture-gemini-widget';
+        answer.prepend(thoughts);
+        answer.append(chip, frame);
+      })()`,
+    );
+    await until(
+      () =>
+        evalBool(
+          shell,
+          `${root}?.querySelector('#gemini-canvas-card')?.matches('button.answer-file') &&
+          Boolean(${root}.querySelector('#gem-phone')) &&
+          ${root}.querySelector('#gemini-context')?.textContent === 'In app' &&
+          !${root}.textContent.includes('Internal Gemini chain of thought') &&
+          !${root}.textContent.includes('Gemini said')`,
+        ),
+      'Gemini projects Canvas card and scf.usercontent.goog widget while omitting model-thoughts and screen-reader chrome',
+    );
+    await evalVoid(shell, `${root}.querySelector('#gemini-context').click()`);
+    await until(
+      () =>
+        evalBool(shell, `${root}?.querySelector('#gemini-context')?.textContent === 'Lock screen'`),
+      'inline Gemini widget control updates from the sandbox frame',
+    );
+    await evalVoid(shell, `${root}.querySelector('#gemini-canvas-card').click()`);
+    await until(
+      () =>
+        evalBool(
+          shell,
+          "Boolean(document.querySelector('webview[data-mounted=file]')?.checkVisibility({ opacityProperty: true }) && document.querySelector('#panel-title').textContent === 'Gesture map')",
+        ),
+      'opened Gemini Canvas preview is visible in the app',
+    );
+    const view = await evalSchema(
+      shell,
+      "(() => { const { x, y } = document.querySelector('webview[data-mounted=file]').getBoundingClientRect(); return { x, y }; })()",
+      pointSchema,
+    );
+    const hosted = await evalSchema(
+      guest,
+      `(() => {
+        const frame = document.querySelector('[data-just-chat-file-frame]');
+        const { left, top } = frame.getBoundingClientRect();
+        return { x: left + frame.clientLeft, y: top + frame.clientTop, url: frame.src };
+      })()`,
+      hostedFrameSchema,
+    );
+    let frame: WebFrameMain | undefined;
+    await until(async () => {
+      frame = guest.mainFrame.frames.find(child => child.url === hosted.url);
+      if (!frame) return false;
+      return evalBool(frame, "Boolean(document.querySelector('button'))").catch(() => false);
+    }, 'the hosted Gemini Canvas file loads');
+    assert.ok(frame);
+    const loadedFrame = frame;
+    const local = await evalSchema(
+      loadedFrame,
+      "(() => { const b = document.querySelector('button').getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()",
+      pointSchema,
+    );
+    const target = { x: hosted.x + local.x, y: hosted.y + local.y };
+    const point = { x: view.x + target.x, y: view.y + target.y };
+    assert.equal(
+      await evalString(
+        shell,
+        `document.elementFromPoint(${String(point.x)}, ${String(point.y)})?.localName ?? ''`,
+      ),
+      'webview',
+    );
+    assert.ok(
+      await evalBool(
+        guest,
+        `Boolean(document.elementFromPoint(${String(target.x)}, ${String(target.y)})?.hasAttribute('data-just-chat-file-frame'))`,
+      ),
+    );
+    await clickAt(guest, target, [{ url: loadedFrame.url, point: local }]);
+    await until(
+      () => evalBool(loadedFrame, "document.querySelector('button').textContent === '456'"),
+      'pointer input reaches the visible Gemini Canvas preview',
+      2500,
+    );
+    const prevVersion = await evalNumber(
+      shell,
+      "document.querySelector('.inline-result .widget-content')?.layoutPacket?.version ?? -1",
+    );
+    await evalVoid(shell, "document.querySelector('#close-panel').click()");
+    await until(
+      () =>
+        evalBool(
+          shell,
+          `Boolean(${root}?.querySelector('#gemini-canvas-card')) && (document.querySelector('.inline-result[data-live] .widget-content')?.layoutPacket?.version ?? -1) > ${String(prevVersion)}`,
+        ),
+      'back returns to the live Gemini conversation',
+    );
+    assert.ok(await evalBool(guest, "!document.querySelector('extended-response-panel iframe')"));
+    // Re-open Canvas and confirm navigating the preview frame off scf.usercontent.goog closes the panel.
+    await evalVoid(shell, `${root}.querySelector('#gemini-canvas-card').click()`);
+    await until(
+      () =>
+        evalBool(
+          shell,
+          "Boolean(document.querySelector('webview[data-mounted=file]')?.checkVisibility({ opacityProperty: true }))",
+        ),
+      'Gemini Canvas reopens',
+    );
+    await evalVoid(
+      guest,
+      "document.querySelector('[data-just-chat-file-frame]').src = 'https://other.example/untrusted-preview'",
+    );
+    await until(
+      () => evalBool(shell, "!document.querySelector('webview[data-mounted=file]')"),
+      'untrusted Canvas navigation closes the file preview',
+    );
+
+    // Recording regression: Gemini generated image renders inline without broken overlay chrome,
+    // keeps Temporary Chat verified when sidebar was open, and opens in the zoomable viewer modal.
+    await evalVoid(
+      guest,
+      `(() => {
+        const answer = document.querySelector('[data-just-chat-result=inline]');
+        const wrap = document.createElement('generated-image');
+        wrap.id = 'gemini-generated-image';
+        wrap.innerHTML = \`
+          <single-image class="generated-image large">
+            <div class="image-container">
+              <div class="overlay-container">
+                <button id="gemini-img-btn" class="image-button"><img id="gemini-img" src="/fixture-reference.png" alt="Sailfish gesture map, AI generated" style="width:260px;height:260px;display:block"></button>
+                <animate-button><button aria-label="Animate image">Animate</button></animate-button>
+                <copy-button><button aria-label="Copy image">Copy</button></copy-button>
+                <download-generated-image-button><button aria-label="Download full size image">Download</button></download-generated-image-button>
+              </div>
+            </div>
+          </single-image>\`;
+        wrap.querySelector('#gemini-img-btn').onclick = () => { document.body.dataset.wrongImageSurface = 'true'; };
+        answer.append(wrap);
+      })()`,
+    );
+    await until(
+      () =>
+        evalBool(
+          shell,
+          `Boolean(${root}?.querySelector('#gemini-img')?.complete && ${root}.querySelector('#gemini-img').naturalWidth > 0 &&
+          !${root}.querySelector('[aria-label="Animate image"]') &&
+          !${root}.querySelector('[aria-label="Download full size image"]') &&
+          document.querySelector('#session-status').classList.contains('verified'))`,
+        ),
+      'Gemini generated image projects inline without overlay chrome while staying verified',
+    );
+    assert.ok(
+      await evalBool(
+        guest,
+        "!document.querySelector('#gemini-content')?.hasAttribute('aria-hidden')",
+      ),
+      'Gemini sidebar collapsed so bard-sidenav-content stays accessible at inline width',
+    );
+    await evalVoid(shell, `${root}.querySelector('#gemini-img-btn').click()`);
+    await until(
+      () =>
+        evalBool(
+          shell,
+          `${root}?.querySelector('dialog.diagram-view:modal img')?.getBoundingClientRect().width > 120`,
+        ),
+      'clicking Gemini generated image opens the zoomable image modal',
+    );
+    assert.ok(
+      await evalBool(guest, '!document.body.dataset.wrongImageSurface'),
+      'clicking generated image opens Just Chat modal rather than hidden provider lightbox',
+    );
+    await evalVoid(
+      shell,
+      `${root}.querySelector('dialog.diagram-view [aria-label="Zoom in"]').click()`,
+    );
+    assert.equal(
+      await evalString(
+        shell,
+        `${root}.querySelector('dialog.diagram-view [aria-label="Reset zoom"]').textContent`,
+      ),
+      '125%',
+    );
+    await evalVoid(shell, `${root}.querySelector('dialog.diagram-view button').click()`);
+    await until(
+      () =>
+        evalBool(
+          shell,
+          `!${root}?.querySelector('dialog.diagram-view') && Boolean(${root}?.querySelector('#gemini-img'))`,
+        ),
+      'closing image modal returns to the inline generated image',
+    );
   }
 
   if (provider === CHATGPT_ID || provider === CLAUDE_ID) {
@@ -846,12 +1059,15 @@ async function checkUnifiedElements(
 }
 
 interface ControlSpec {
+  readonly modelTestAttr?: string;
   readonly modelTestId: string;
   readonly models: readonly [string, string];
+  readonly upgradeLabel?: string;
   readonly effortKind: 'menu' | 'toggle';
   readonly efforts?: readonly string[];
   readonly effortStart: string;
   readonly effortPick?: string;
+  readonly angularMenu?: boolean;
 }
 
 async function checkComposerControlsAndLimits(
@@ -881,26 +1097,44 @@ async function checkComposerControlsAndLimits(
             effortStart: 'Instant',
             effortPick: 'Thinking',
           }
-        : {
-            modelTestId: 'model-selector',
-            models: ['Mistral Large', 'Mistral Small'],
-            effortKind: 'toggle',
-            effortStart: 'Think',
-          };
+        : provider === GEMINI_ID
+          ? {
+              modelTestAttr: 'data-test-id',
+              modelTestId: 'bard-mode-menu-button',
+              models: ['Auto', 'Everyday help'],
+              upgradeLabel: 'Upgrade to Google AI Pro',
+              effortKind: 'toggle',
+              effortStart: 'Deep Think',
+              angularMenu: true,
+            }
+          : {
+              modelTestId: 'model-selector',
+              models: ['Mistral Large', 'Mistral Small'],
+              effortKind: 'toggle',
+              effortStart: 'Think',
+            };
 
   await evalVoid(
     guest,
     `(() => {
       document.querySelector('#jc-controls-fixture')?.remove();
       const spec = ${JSON.stringify(spec)};
-      const box = document.createElement('div');
+      const box = document.createElement(spec.angularMenu ? 'bard-mode-switcher' : 'div');
       box.id = 'jc-controls-fixture';
       const mBtn = document.createElement('button');
       mBtn.id = 'jc-fix-model';
-      mBtn.dataset.testid = spec.modelTestId;
+      mBtn.setAttribute(spec.modelTestAttr || 'data-testid', spec.modelTestId);
       mBtn.setAttribute('aria-haspopup', 'menu');
       mBtn.setAttribute('aria-expanded', 'false');
-      mBtn.textContent = spec.models[0];
+      let selectedModel = spec.models[0];
+      function paintModel() {
+        if (spec.angularMenu) {
+          mBtn.innerHTML = '<span class="mode-label">' + selectedModel + '</span><mat-icon aria-hidden="true">keyboard_arrow_down</mat-icon>';
+        } else {
+          mBtn.textContent = selectedModel;
+        }
+      }
+      paintModel();
       let openPop = null;
       function closePop() {
         openPop?.remove(); openPop = null;
@@ -911,13 +1145,19 @@ async function checkComposerControlsAndLimits(
         if (openPop && openPop.dataset.owner === 'model') { closePop(); return; }
         closePop();
         mBtn.setAttribute('aria-expanded', 'true');
-        const pop = document.createElement('div'); pop.setAttribute('role', 'menu'); pop.dataset.owner = 'model';
-        for (const name of [...spec.models, 'Upgrade to Pro']) {
+        const pop = document.createElement('div');
+        if (spec.angularMenu) pop.className = 'mat-mdc-menu-panel';
+        pop.setAttribute('role', 'menu'); pop.dataset.owner = 'model';
+        const promo = spec.upgradeLabel || 'Upgrade to Pro';
+        for (const name of [...spec.models, promo]) {
           const item = document.createElement('button');
-          item.setAttribute('role', name === 'Upgrade to Pro' ? 'menuitem' : 'menuitemradio');
-          if (name !== 'Upgrade to Pro') item.setAttribute('aria-checked', String(mBtn.textContent === name));
-          item.innerHTML = name === 'Upgrade to Pro' ? 'Upgrade to Pro' : '<div>' + name + '</div><div>Fast private replies</div>';
-          item.onclick = () => { if (name !== 'Upgrade to Pro') mBtn.textContent = name; closePop(); };
+          if (spec.angularMenu) item.className = 'mat-mdc-menu-item';
+          item.setAttribute('role', name === promo ? 'menuitem' : 'menuitemradio');
+          if (name !== promo) item.setAttribute('aria-checked', String(selectedModel === name));
+          item.innerHTML = name === promo ? promo : spec.angularMenu
+            ? (selectedModel === name ? '<mat-icon fonticon="check" aria-hidden="true">check</mat-icon>' : '') + '<span class="mat-mdc-menu-item-text"><span>' + name + '</span><span>Fast private replies</span></span>'
+            : '<div>' + name + '</div><div>Fast private replies</div>';
+          item.onclick = () => { if (name !== promo) { selectedModel = name; paintModel(); } closePop(); };
           pop.append(item);
         }
         openPop = pop; document.body.append(pop);
@@ -1011,7 +1251,10 @@ async function checkComposerControlsAndLimits(
     `${provider} updates unified model pill after selection`,
   );
   assert.equal(
-    await evalString(guest, "document.querySelector('#jc-fix-model').textContent"),
+    await evalString(
+      guest,
+      "document.querySelector('#jc-fix-model .mode-label')?.textContent || document.querySelector('#jc-fix-model').textContent",
+    ),
     spec.models[1],
     `${provider} forwards model selection to the hidden provider page`,
   );

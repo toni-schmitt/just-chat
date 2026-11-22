@@ -201,8 +201,10 @@ export function paintWidget(
       .diagram-close{order:2}
       .diagram-zoom .diagram-btn{min-height:28px;min-width:30px;padding:3px 8px;border:0;border-radius:6px;background:transparent}
       .diagram-zoom .diagram-btn:hover{background:var(--hover)}
-      .diagram-stage{flex:1;min-height:0;overflow:auto;display:grid;place-items:center;padding:18px;background:var(--still-surface)}
+      button[data-jc-image-button]{background:transparent!important;border:0!important;padding:0!important;box-shadow:none!important}
+      .diagram-stage{flex:1;min-height:0;overflow:auto;display:grid;place-items:safe center;padding:18px;background:var(--still-surface)}
       .diagram-stage>svg{width:calc(100% * var(--zoom,1))!important;height:calc(100% * var(--zoom,1))!important;min-height:0!important;min-width:0!important;max-width:none!important;max-height:none!important;pointer-events:none}
+      .diagram-stage>img{width:calc(100% * var(--zoom,1))!important;max-height:calc(100% * var(--zoom,1))!important;height:auto!important;min-height:0!important;min-width:0!important;max-width:none!important;object-fit:contain!important;border-radius:8px;pointer-events:none}
       @media(prefers-reduced-motion:reduce){*{transition:none!important}button:active,[role=button]:active{transform:none!important}}`);
     shadow.adoptedStyleSheets = [sheet];
   }
@@ -522,6 +524,12 @@ export function paintWidget(
     }
     children.forEach((child, i) => patch(el, el.childNodes[i], child, depth + 1));
     while (el.childNodes.length > children.length) el.lastChild?.remove();
+    const imageButton =
+      tag === 'button' && !el.textContent.trim() && Boolean(el.querySelector('img'));
+    el.toggleAttribute('data-jc-image-button', imageButton);
+    if (imageButton && !el.getAttribute('aria-label')) {
+      el.setAttribute('aria-label', 'Open image');
+    }
     return el;
   }
 
@@ -534,11 +542,18 @@ export function paintWidget(
     head.className = 'diagram-head';
     const title = document.createElement('span');
     title.className = 'diagram-title';
+    const isImage = diagram.localName === 'img';
     const barTitle = el
       .closest('[data-jc-diagram-card]')
       ?.querySelector('[data-jc-diagram-bar]')
       ?.getAttribute('data-jc-diagram-bar');
-    title.textContent = firstNonEmpty(barTitle, el.getAttribute('aria-label'), el.title, 'Diagram');
+    const rawAlt = isImage
+      ? (diagram.getAttribute('alt') ?? '').replace(/^[\s,·•-]+|[\s,·•-]+$/g, '')
+      : '';
+    const imageTitle = rawAlt && !/^ai generated$/i.test(rawAlt) ? rawAlt : 'Image';
+    title.textContent = isImage
+      ? imageTitle
+      : firstNonEmpty(barTitle, el.getAttribute('aria-label'), el.title, 'Diagram');
     // Keep Back as the first button in DOM order so keyboard and test focus land on closing cleanly.
     const back = document.createElement('button');
     back.type = 'button';
@@ -586,7 +601,9 @@ export function paintWidget(
     };
     zoomGroup.append(zoomOut, zoomReset, zoomIn);
     head.append(title, back, zoomGroup);
-    stage.append(diagram.cloneNode(true));
+    const media = diagram.cloneNode(true);
+    if (isImage && media instanceof Element) media.removeAttribute('style');
+    stage.append(media);
     const toolbar = document.querySelector('.shell-bar');
     const toolbarBottom = toolbar ? toolbar.getBoundingClientRect().bottom : 48;
     dialog.style.setProperty('--diagram-top', `${String(Math.ceil(toolbarBottom + 8))}px`);
@@ -603,12 +620,35 @@ export function paintWidget(
     shadow.append(dialog);
     dialog.showModal();
   }
-
   function action(event: Event): void {
-    const targetNode = event
-      .composedPath()
-      .find((n): n is Element => n instanceof Element && actions.has(n));
-    if (!targetNode) return;
+    const path = event.composedPath();
+    const largePhoto = (node: Element | undefined): HTMLImageElement | null => {
+      if (!node || node.closest('a[href], dialog')) return null;
+      const imgs: HTMLImageElement[] =
+        node instanceof HTMLImageElement
+          ? [node]
+          : [...node.querySelectorAll('img')].filter(
+              (el): el is HTMLImageElement => el instanceof HTMLImageElement,
+            );
+      return (
+        imgs.find(img => {
+          const box = img.getBoundingClientRect();
+          return box.width >= 120 && box.height >= 120;
+        }) ?? null
+      );
+    };
+    const targetNode = path.find((n): n is Element => n instanceof Element && actions.has(n));
+    if (!targetNode) {
+      if (event.type === 'click') {
+        const imgNode = path.find((n): n is HTMLImageElement => n instanceof HTMLImageElement);
+        const photo = largePhoto(imgNode);
+        if (photo) {
+          event.preventDefault();
+          openDiagramModal(photo, photo);
+        }
+      }
+      return;
+    }
     const disabled =
       (targetNode instanceof HTMLButtonElement ||
         targetNode instanceof HTMLInputElement ||
@@ -633,6 +673,17 @@ export function paintWidget(
       return;
     }
     if (event.type !== 'input') event.preventDefault();
+    if (
+      targetNode instanceof HTMLElement &&
+      !targetNode.textContent.trim() &&
+      !targetNode.querySelector('input,select,textarea')
+    ) {
+      const photo = largePhoto(targetNode);
+      if (photo) {
+        openDiagramModal(targetNode, photo);
+        return;
+      }
+    }
     if (targetNode instanceof HTMLElement && targetNode.dataset['jcDiagramAction'] === 'copy') {
       const card = targetNode.closest('[data-jc-diagram-card]');
       const code = card?.querySelector('pre')?.textContent;

@@ -4,12 +4,14 @@ const PROVIDER_HOSTS: Readonly<Record<RawProviderId, readonly string[]>> = {
   chatgpt: ['chatgpt.com'],
   claude: ['claude.ai'],
   mistral: ['chat.mistral.ai'],
+  gemini: ['gemini.google.com'],
 };
 
 const WIDGET_ZONES: Readonly<Record<RawProviderId, readonly string[]>> = {
   chatgpt: ['web-sandbox.oaiusercontent.com'],
   claude: [],
   mistral: [],
+  gemini: ['scf.usercontent.goog'],
 };
 
 // Admit only self-contained previews or the provider's dedicated output origin.

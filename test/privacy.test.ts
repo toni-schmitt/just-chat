@@ -9,7 +9,13 @@ import {
   type ProviderDomAdapter,
 } from '../src/preload/dom-adapter.ts';
 import { isElement } from '../src/preload/dom-guards.ts';
-import { CHATGPT_ID, CLAUDE_ID, MISTRAL_ID, type ProviderId } from '../src/shared/ids.ts';
+import {
+  CHATGPT_ID,
+  CLAUDE_ID,
+  GEMINI_ID,
+  MISTRAL_ID,
+  type ProviderId,
+} from '../src/shared/ids.ts';
 import { isAuthURL, isProviderURL, providerFor } from '../src/shared/providers.ts';
 import { isWidgetDocument } from '../src/shared/widget-frames.ts';
 
@@ -50,6 +56,13 @@ void test('a private launch URL or an inactive toggle does not unlock sending', 
     adapter(MISTRAL_ID, '<button>Temporary chat</button>').privateState().verified,
     false,
   );
+  assert.equal(
+    adapter(
+      GEMINI_ID,
+      '<nav><button data-test-id="temp-chat-button" aria-label="Temporary chat">Temporary chat</button></nav><h1>Hello</h1>',
+    ).privateState().verified,
+    false,
+  );
 });
 
 void test('recognizes active native controls and private labels for each provider', () => {
@@ -69,6 +82,13 @@ void test('recognizes active native controls and private labels for each provide
       MISTRAL_ID,
       '<div><a href="/work" aria-label="Exit temporary chat"></a></div>',
       '/work/temporary-chat',
+    ).privateState().verified,
+    true,
+  );
+  assert.equal(
+    adapter(
+      GEMINI_ID,
+      '<header><span data-test-id="temporary-chat-label">Temporary chat</span></header>',
     ).privateState().verified,
     true,
   );
@@ -249,20 +269,45 @@ void test('network guard rejects unverified chat requests and explicitly saved h
     [CLAUDE_ID, 'https://claude.ai/api/organizations/org/chat_conversations/chat/completion'],
     [CHATGPT_ID, 'https://chatgpt.com/backend-api/conversation'],
     [MISTRAL_ID, 'https://chat.mistral.ai/api/chat/123'],
+    [
+      GEMINI_ID,
+      'https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate',
+    ],
   ];
   for (const [id, url] of cases) {
     assert.equal(requestDecision(providerFor(id), { url, method: 'POST' }, false).cancel, true);
-    const uploadData = id === CHATGPT_ID ? [{ bytes: Buffer.from('{"is_temporary":true}') }] : [];
+    const uploadData =
+      id === CHATGPT_ID
+        ? [{ bytes: Buffer.from('{"is_temporary":true}') }]
+        : id === GEMINI_ID
+          ? [
+              {
+                bytes: Buffer.from(
+                  'f.req=' +
+                    encodeURIComponent(JSON.stringify([null, JSON.stringify([['Hello']])])),
+                ),
+              },
+            ]
+          : [];
     assert.equal(
       requestDecision(providerFor(id), { url, method: 'POST', uploadData }, true).cancel,
       false,
     );
+    const saved =
+      id === GEMINI_ID
+        ? [
+            {
+              bytes: Buffer.from(
+                'f.req=' +
+                  encodeURIComponent(
+                    JSON.stringify([null, JSON.stringify({ is_temporary: false })]),
+                  ),
+              ),
+            },
+          ]
+        : [{ bytes: Buffer.from('{"is_temporary":false}') }];
     assert.equal(
-      requestDecision(
-        providerFor(id),
-        { url, method: 'POST', uploadData: [{ bytes: Buffer.from('{"is_temporary":false}') }] },
-        true,
-      ).cancel,
+      requestDecision(providerFor(id), { url, method: 'POST', uploadData: saved }, true).cancel,
       true,
     );
   }

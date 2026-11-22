@@ -20,7 +20,7 @@ import { startCapture, type CaptureMetrics, type ScrollResults } from './matrix-
 
 const SNAPSHOT_SCRIPT = `(side => {
   const visible = el => el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
-  const assistant = '[data-turn="assistant"],[data-message-author-role="assistant"],[data-message-role="assistant"],[data-message-author="assistant"],[data-testid="assistant-message"],[data-testid="assistant-message-content"],.font-claude-message,[data-response-body],[data-dil-response]';
+  const assistant = '[data-turn="assistant"],[data-message-author-role="assistant"],[data-message-role="assistant"],[data-message-author="assistant"],[data-testid="assistant-message"],[data-testid="assistant-message-content"],.font-claude-message,[data-response-body],[data-dil-response],model-response';
   const select = selector => [...document.querySelectorAll(selector)].filter(visible);
   const roots = [];
   if (side === 'shell') {

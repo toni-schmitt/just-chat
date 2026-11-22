@@ -12,7 +12,13 @@ import {
   createWidgetIdRegistry,
   type EmbeddedFrameState,
 } from '../src/preload/widget-layout.ts';
-import { CHATGPT_ID, CLAUDE_ID, MISTRAL_ID, type ProviderId } from '../src/shared/ids.ts';
+import {
+  CHATGPT_ID,
+  CLAUDE_ID,
+  GEMINI_ID,
+  MISTRAL_ID,
+  type ProviderId,
+} from '../src/shared/ids.ts';
 import {
   parseFrameLayout,
   parseWidgetPayload,
@@ -145,6 +151,40 @@ void test('all providers omit raw reply action bars, feedback buttons, reasoning
     assert.equal(msg.hasLiveResult, true);
     assert.doesNotMatch(msg.content, /Thought for 1s|Rewrite|10:51pm|More options/);
   }
+
+  // Gemini: model-thoughts + message-actions + screen-reader prefix
+  {
+    const { document, adapter } = create(
+      GEMINI_ID,
+      `
+      <model-response>
+        <span id="gem-sr" class="cdk-visually-hidden">Gemini said</span>
+        <model-thoughts id="gem-thoughts">
+          <button aria-expanded="false">Show thinking</button>
+          <div class="thoughts-content">Internal reasoning trace</div>
+        </model-thoughts>
+        <message-content>
+          <div class="markdown markdown-main-panel"><p>Swipe from the top edge to close an app.</p></div>
+        </message-content>
+        <message-actions id="gem-actions">
+          <button aria-label="Good response">Good</button>
+          <button aria-label="Bad response">Bad</button>
+          <button aria-label="Share &amp; export">Share</button>
+          <button aria-label="Modify response">Modify</button>
+          <button aria-label="Copy">Copy</button>
+        </message-actions>
+      </model-response>`,
+    );
+    const root = mustSelect(document, 'model-response');
+    const omit = adapter.activityRoots(root);
+    assert.ok(omit.has(mustSelect(document, '#gem-thoughts')));
+    assert.ok(omit.has(mustSelect(document, '#gem-actions')));
+    assert.ok(omit.has(mustSelect(document, '#gem-sr')));
+    const [msg] = adapter.messages();
+    assert.ok(msg?.role === 'assistant');
+    assert.equal(msg.content, 'Swipe from the top edge to close an app.');
+    assert.equal(msg.hasLiveResult, undefined);
+  }
 });
 
 void test('currentActivity extracts clean live task labels for ChatGPT and Mistral without timers or duplicates', () => {
@@ -167,6 +207,16 @@ void test('currentActivity extracts clean live task labels for ChatGPT and Mistr
     </div>`,
   );
   assert.equal(mistral.adapter.currentActivity(), 'Thinking');
+
+  const gemini = create(
+    GEMINI_ID,
+    `
+    <user-query><div class="query-text">Explain gestures</div></user-query>
+    <model-response>
+      <model-thoughts><button aria-expanded="false">Show thinking</button></model-thoughts>
+    </model-response>`,
+  );
+  assert.equal(gemini.adapter.currentActivity(), 'Thinking');
 });
 
 void test('fileCardInfo classifies HTML, SVG, and interactive artifact cards across providers without hijacking external links', () => {
@@ -768,4 +818,140 @@ void test('collectWidget classifies custom role=button expand controls in diagra
   const deepMsgs = deepAdapter.messages(true);
   assert.equal(deepMsgs.length, 1);
   assert.ok(Date.now() - deepStart < 5000, 'deep wrapper block capture took too long');
+});
+
+void test('fileCardInfo classifies Gemini Canvas and immersive chips without hijacking external links', () => {
+  const gemini = create(
+    GEMINI_ID,
+    `
+    <immersive-entry-chip id="g-wrap"><button id="g-html">Gesture map\nCode · HTML</button></immersive-entry-chip>
+    <button id="g-canvas" data-test-id="immersive-entry-chip">Phone simulator\nCanvas · Interactive</button>
+    <a id="g-ext" href="https://other.example/map.html">External map.html</a>`,
+  );
+  assert.equal(gemini.adapter.fileCardInfo(mustSelect(gemini.document, '#g-wrap')), null);
+  assert.deepEqual(gemini.adapter.fileCardInfo(mustSelect(gemini.document, '#g-html')), {
+    title: 'Gesture map',
+    subtitle: 'HTML preview',
+  });
+  assert.deepEqual(gemini.adapter.fileCardInfo(mustSelect(gemini.document, '#g-canvas')), {
+    title: 'Phone simulator',
+    subtitle: 'Interactive preview',
+  });
+  assert.equal(gemini.adapter.fileCardInfo(mustSelect(gemini.document, '#g-ext')), null);
+});
+
+void test('collectWidget preserves native pixels for blob bitmaps and uses high single-image budget while upscaling SVGs', () => {
+  const { document, window } = parseHTML(
+    '<html><body><div id="root"><img id="photo" alt="Infographic"><img id="icon" alt="Icon"></div></body></html>',
+  );
+  Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true });
+  Object.defineProperty(window, 'getComputedStyle', {
+    value: () => ({ display: 'block', visibility: 'visible', getPropertyValue: () => '' }),
+    configurable: true,
+  });
+  const root = mustSelect(document, '#root');
+  Object.defineProperty(root, 'getBoundingClientRect', {
+    value: () => ({ width: 700, height: 400 }),
+    configurable: true,
+  });
+  const photo = mustSelect(document, '#photo');
+  Object.defineProperties(photo, {
+    complete: { value: true, configurable: true },
+    naturalWidth: { value: 1024, configurable: true },
+    naturalHeight: { value: 559, configurable: true },
+    currentSrc: { value: 'blob:https://gemini.google.com/generated-1', configurable: true },
+    getBoundingClientRect: { value: () => ({ width: 648, height: 354 }), configurable: true },
+  });
+  const icon = mustSelect(document, '#icon');
+  Object.defineProperties(icon, {
+    complete: { value: true, configurable: true },
+    naturalWidth: { value: 24, configurable: true },
+    naturalHeight: { value: 24, configurable: true },
+    currentSrc: { value: 'data:image/png;base64,AA==', configurable: true },
+    getBoundingClientRect: { value: () => ({ width: 24, height: 24 }), configurable: true },
+  });
+
+  const draws: { w: number; h: number }[] = [];
+  const fakeCanvas = document.createElement('canvas');
+  Object.defineProperty(fakeCanvas, 'getContext', {
+    value: () => ({
+      drawImage: (_node: unknown, _x: number, _y: number, w: number, h: number) => {
+        draws.push({ w, h });
+      },
+    }),
+    configurable: true,
+  });
+  Object.defineProperty(fakeCanvas, 'toDataURL', {
+    value: (mime?: string, quality?: number) => {
+      if (mime === 'image/png') return `data:image/png;base64,${'A'.repeat(600000)}`;
+      return `data:image/webp;base64,${quality === 0.94 ? 'B'.repeat(200000) : 'C'.repeat(100000)}`;
+    },
+    configurable: true,
+  });
+  Object.defineProperty(document, 'createElement', {
+    value: (): HTMLCanvasElement => fakeCanvas,
+    configurable: true,
+  });
+
+  const result = collectWidget(root, createWidgetIdRegistry());
+  assert.ok(result && 'layout' in result && result.layout);
+  assert.deepEqual(
+    draws[0],
+    { w: 1024, h: 559 },
+    'blob bitmap stays at exact 1:1 native pixels on 2x display',
+  );
+  assert.ok(typeof result.layout.tree !== 'string');
+  const firstChild = result.layout.tree.children[0];
+  assert.ok(firstChild && typeof firstChild !== 'string' && typeof firstChild.raster === 'string');
+  assert.ok(
+    firstChild.raster.startsWith('data:image/png;base64,'),
+    'single large image keeps lossless PNG within 1.1 MB budget',
+  );
+
+  // Vector SVG images still sample at displayScale * dpr
+  const { document: svgDoc, window: svgWin } = parseHTML(
+    '<html><body><div id="root"><img id="vec" alt="Diagram"></div></body></html>',
+  );
+  Object.defineProperty(svgWin, 'devicePixelRatio', { value: 2, configurable: true });
+  Object.defineProperty(svgWin, 'getComputedStyle', {
+    value: () => ({ display: 'block', visibility: 'visible', getPropertyValue: () => '' }),
+    configurable: true,
+  });
+  const svgRoot = mustSelect(svgDoc, '#root');
+  Object.defineProperty(svgRoot, 'getBoundingClientRect', {
+    value: () => ({ width: 700, height: 500 }),
+    configurable: true,
+  });
+  const vec = mustSelect(svgDoc, '#vec');
+  Object.defineProperties(vec, {
+    complete: { value: true, configurable: true },
+    naturalWidth: { value: 80, configurable: true },
+    naturalHeight: { value: 100, configurable: true },
+    currentSrc: { value: 'data:image/svg+xml,%3Csvg%3E%3C/svg%3E', configurable: true },
+    getBoundingClientRect: { value: () => ({ width: 360, height: 450 }), configurable: true },
+  });
+  const svgDraws: { w: number; h: number }[] = [];
+  const fakeSvgCanvas = svgDoc.createElement('canvas');
+  Object.defineProperty(fakeSvgCanvas, 'getContext', {
+    value: () => ({
+      drawImage: (_node: unknown, _x: number, _y: number, w: number, h: number) => {
+        svgDraws.push({ w, h });
+      },
+    }),
+    configurable: true,
+  });
+  Object.defineProperty(fakeSvgCanvas, 'toDataURL', {
+    value: () => 'data:image/png;base64,AAAA',
+    configurable: true,
+  });
+  Object.defineProperty(svgDoc, 'createElement', {
+    value: (): HTMLCanvasElement => fakeSvgCanvas,
+    configurable: true,
+  });
+  collectWidget(svgRoot, createWidgetIdRegistry());
+  assert.deepEqual(
+    svgDraws[0],
+    { w: 720, h: 900 },
+    'SVG image still upscales to display pixels on 2x display',
+  );
 });

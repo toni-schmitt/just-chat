@@ -1,5 +1,5 @@
 import { ipcRenderer, webFrame } from 'electron';
-import { CLAUDE_ID, isProviderId, MISTRAL_ID } from '../shared/ids.ts';
+import { CLAUDE_ID, GEMINI_ID, isProviderId, MISTRAL_ID } from '../shared/ids.ts';
 import {
   estimateSnapshotMessageSize,
   IPC_CHANNELS,
@@ -111,6 +111,7 @@ if (
     );
   }
   let lastState = '';
+  let lastVerified = false;
   let triedEnable = false;
   let scheduled: ReturnType<typeof setTimeout> | null = null;
   let controlBusy = false;
@@ -137,7 +138,7 @@ if (
   widgetIds.standardProse = node =>
     node.ownerDocument === document &&
     node.matches(
-      '.markdown,.prose,.standard-markdown,.progressive-markdown,[data-markdown-text-style],[data-testid="message-content"]',
+      '.markdown,.markdown-main-panel,.prose,.standard-markdown,.progressive-markdown,[data-markdown-text-style],[data-testid="message-content"],message-content',
     );
 
   interface FilePaneState {
@@ -150,7 +151,7 @@ if (
   let fileAttempt: object | null = null;
   let filePane: FilePaneState | null = null;
   const paneSelector =
-    'dialog[open],[role="dialog"],aside,[role="complementary"],[data-testid*="preview"],[data-testid*="artifact"],[data-testid*="file-view"]';
+    'dialog[open],[role="dialog"],aside,[role="complementary"],[data-testid*="preview"],[data-testid*="artifact"],[data-testid*="file-view"],extended-response-panel,immersive-panel,code-immersive-panel';
 
   function htmlFileFrame(pane: Element): HTMLIFrameElement | undefined {
     return [...pane.querySelectorAll('iframe')].filter(isHTMLIFrameElement).find(frame => {
@@ -158,7 +159,13 @@ if (
       return (
         frame.hasAttribute('srcdoc') ||
         /^data:text\/html[;,]/i.test(frame.src) ||
-        (provider === CLAUDE_ID && url?.origin === 'https://www.claudeusercontent.com')
+        (provider === CLAUDE_ID && url?.origin === 'https://www.claudeusercontent.com') ||
+        (provider === GEMINI_ID &&
+          url?.protocol === 'https:' &&
+          !url.username &&
+          !url.password &&
+          !url.port &&
+          /(?:^|\.)scf\.usercontent\.goog$/i.test(url.hostname))
       );
     });
   }
@@ -220,9 +227,9 @@ if (
           filePane = { pane, frame, modal, popover: pane.getAttribute('popover') };
           pane.setAttribute('data-just-chat-file', '');
           frame.setAttribute('data-just-chat-file-frame', '');
-          const frameUrl = frame.hasAttribute('srcdoc') ? 'about:srcdoc' : frame.src;
+          const frameUrl = frame.hasAttribute('srcdoc') ? 'about:srcdoc' : frame.src || '';
           const frameToken =
-            webFrame.getFrameForSelector('[data-just-chat-file-frame]')?.frameToken ?? null;
+            webFrame.getFrameForSelector('iframe[data-just-chat-file-frame]')?.frameToken ?? null;
           if (!modal) {
             pane.setAttribute('popover', 'manual');
             tryShowPopover(pane);
@@ -783,6 +790,7 @@ if (
       verified = adapter.privateState().verified;
     } else {
       if (provider === MISTRAL_ID) adapter.deferAnnouncement();
+      if (provider === GEMINI_ID) adapter.dismissSidebar();
       const baseState = adapter.privateState();
       const activity = adapter.claudeStatus() ?? null;
       const isGenerating = adapter.generating(activity);
@@ -816,6 +824,7 @@ if (
         ipcRenderer.send(IPC_CHANNELS.providerState, state);
       }
       verified = state.verified;
+      lastVerified = verified;
     }
     if (!verified) {
       if (forceSnapshot) return checkUnsavedPreview(recordId);
@@ -930,6 +939,10 @@ if (
             for (let attempt = 0; attempt < 8 && !adapter.privateState().verified; attempt++) {
               await new Promise(resolve => setTimeout(resolve, 100));
             }
+            if (!adapter.privateState().verified) throw new Error('Private mode is not verified.');
+            lastState = '';
+            break;
+          case 'verify-now':
             if (!adapter.privateState().verified) throw new Error('Private mode is not verified.');
             lastState = '';
             break;
@@ -1117,6 +1130,8 @@ if (
     let refreshMessages = false;
     const mutationObserver = new MutationObserver(records => {
       adapter.syncRouteNodes();
+      if (provider === GEMINI_ID) adapter.dismissSidebar();
+      if (lastVerified && !adapter.privateState().verified) report(false);
       refreshMessages ||= !onlyClaudeStatus(records);
       scheduled ??= setTimeout(() => {
         scheduled = null;
@@ -1133,7 +1148,12 @@ if (
       attributeFilter: [
         'aria-pressed',
         'aria-checked',
+        'aria-selected',
+        'aria-current',
+        'aria-label',
+        'aria-busy',
         'aria-disabled',
+        'aria-hidden',
         'disabled',
         'data-state',
         'data-is-streaming',

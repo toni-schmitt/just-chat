@@ -65,7 +65,7 @@ export function readAnswer(
       // answer, as do the visible labels of citation and artifact controls.
       const buttonLabel = firstNonEmpty(node.getAttribute('aria-label'), node.textContent).trim();
       if (
-        /^(copy|copy code|copy answer|copy response|copy to clipboard|read aloud|edit question|delete question|rewrite|regenerate|retry|good response|bad response|thumbs? (?:up|down)|give (?:positive|negative) feedback|more actions|more options|share)\b/i.test(
+        /^(?:(?:copy|copy code|copy answer|copy response|copy to clipboard|read aloud|edit question|delete question|rewrite|regenerate|retry|good response|bad response|thumbs? (?:up|down)|give (?:positive|negative) feedback|more actions|more options|share)\b|(?:listen|redo(?: response)?|modify response|double-check response|export to docs|draft in gmail|show drafts|view other drafts|show thinking|hide thinking)$)/i.test(
           buttonLabel,
         )
       ) {

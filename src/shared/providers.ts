@@ -1,6 +1,7 @@
 import {
   CHATGPT_ID,
   CLAUDE_ID,
+  GEMINI_ID,
   MISTRAL_ID,
   parseProviderId,
   type ProviderId,
@@ -59,10 +60,26 @@ export const PROVIDERS: Readonly<Record<RawProviderId, ProviderConfig>> = Object
       'Temporary chats stay out of your Mistral history. Mistral doesn’t train on them, but may keep data when the law requires it.',
     policy: 'https://docs.mistral.ai/vibe',
   },
+  gemini: {
+    id: GEMINI_ID,
+    name: 'Gemini',
+    signInURL: 'https://gemini.google.com/app',
+    url: 'https://gemini.google.com/app',
+    hosts: ['gemini.google.com'],
+    privateName: 'Temporary',
+    instruction:
+      'Sign in with a personal Google Account, open the menu, and select Temporary chat next to New chat. Wait for the Temporary chat label.',
+    retention:
+      'Temporary chats stay out of your Gemini history and Google doesn’t train on them. Google keeps a copy for about two months for safety. Personal Google Accounts only.',
+    policy: 'https://support.google.com/gemini/answer/13594961',
+  },
 });
 
 const AUTH_HOSTS: readonly string[] = [
   'accounts.google.com',
+  'accounts.youtube.com',
+  'consent.google.com',
+  'gds.google.com',
   'appleid.apple.com',
   'auth.openai.com',
   'auth0.openai.com',
@@ -104,14 +121,29 @@ export function claudeSignInURL(input: unknown): string {
 export function isAuthURL(input: string): boolean {
   try {
     const url = new URL(input);
-    return url.protocol === 'https:' && AUTH_HOSTS.includes(url.hostname);
+    if (url.protocol !== 'https:') return false;
+    if (
+      url.hostname === 'www.google.com' &&
+      /^\/sorry(?:\/|$)/.test(url.pathname) &&
+      !url.username &&
+      !url.password &&
+      !url.port
+    ) {
+      const next = url.searchParams.get('continue');
+      return (
+        !next ||
+        isProviderURL(PROVIDERS.gemini, next) ||
+        (new URL(next).hostname !== 'www.google.com' && isAuthURL(next))
+      );
+    }
+    return AUTH_HOSTS.includes(url.hostname);
   } catch {
     return false;
   }
 }
 
 export function nativeConversationKey(pathname: string, provider?: ProviderId): string {
-  const match = /\/(?:chat|c)\/([a-z0-9-]{16,})/i.exec(pathname)?.[1];
+  const match = /\/(?:chat|c|app)\/([a-z0-9-]{16,})/i.exec(pathname)?.[1];
   if (match) return match;
   if (provider === MISTRAL_ID) {
     const normalized = pathname.replace(/\/$/, '') || '/';

@@ -456,6 +456,7 @@ function measureProvider(): void {
     parkedVersion = -1;
     widgetLayouts.clear();
     unavailable.clear();
+    guestHost.style.removeProperty('--inline-width');
   }
   const slots = [...chatScroll.querySelectorAll('.inline-result')].filter(
     (el): el is HTMLElement => el instanceof HTMLElement,
