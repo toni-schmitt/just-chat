@@ -1,0 +1,771 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { parseHTML } from 'linkedom';
+import { validateMessages } from '../src/desktop/archive.ts';
+import {
+  createAdapter,
+  type AdapterWindowLike,
+  type ProviderDomAdapter,
+} from '../src/preload/dom-adapter.ts';
+import {
+  collectWidget,
+  createWidgetIdRegistry,
+  type EmbeddedFrameState,
+} from '../src/preload/widget-layout.ts';
+import { CHATGPT_ID, CLAUDE_ID, MISTRAL_ID, type ProviderId } from '../src/shared/ids.ts';
+import {
+  parseFrameLayout,
+  parseWidgetPayload,
+  widgetStyles,
+} from '../src/shared/widget-constants.ts';
+
+function create(
+  provider: ProviderId,
+  html: string,
+  pathname = '/',
+): { document: Document; window: AdapterWindowLike; adapter: ProviderDomAdapter } {
+  const { document, window } = parseHTML(`<html><body>${html}</body></html>`);
+  const win: AdapterWindowLike = {
+    location: { pathname },
+    Event: window.Event,
+    MouseEvent: window.MouseEvent,
+    KeyboardEvent: window.KeyboardEvent,
+    HTMLTextAreaElement: window.HTMLTextAreaElement,
+  };
+  return { document, window: win, adapter: createAdapter(provider, document, win) };
+}
+
+function mustSelect(doc: Document, selector: string): Element {
+  const el = doc.querySelector(selector);
+  assert.ok(el, `Expected element matching ${selector}`);
+  return el;
+}
+
+void test('all providers omit raw reply action bars, feedback buttons, reasoning disclosures, and timestamps', () => {
+  // Claude: trailing PUA icon bar + feedback + tool activity
+  {
+    const { document, adapter } = create(
+      CLAUDE_ID,
+      `
+      <div class="font-claude-message">
+        <div data-testid="tool-use">Running tool 12s</div>
+        <div class="standard-markdown"><p>Use the top corners to close an app.</p></div>
+        <div id="action-row">
+          <button>\uE001</button>
+          <button>\uE002</button>
+          <button>\uE003</button>
+        </div>
+        <button aria-label="Give positive feedback">Helpful</button>
+        <button aria-label="Copy answer">Copy</button>
+      </div>`,
+    );
+    const root = mustSelect(document, '.font-claude-message');
+    const omit = adapter.activityRoots(root);
+    assert.ok(
+      omit.has(mustSelect(document, '#action-row')),
+      'omits Claude PUA icon-only footer bar',
+    );
+    assert.ok(omit.has(mustSelect(document, '[data-testid="tool-use"]')));
+    assert.ok(omit.has(mustSelect(document, '[aria-label="Give positive feedback"]')));
+    assert.ok(omit.has(mustSelect(document, '[aria-label="Copy answer"]')));
+    const [msg] = adapter.messages();
+    assert.ok(msg?.role === 'assistant');
+    assert.equal(msg.content, 'Use the top corners to close an app.');
+    assert.equal(msg.hasLiveResult, undefined);
+  }
+
+  // ChatGPT: thinking disclosure + turn action buttons
+  {
+    const { document, adapter } = create(
+      CHATGPT_ID,
+      `
+      <article data-turn-id="turn-1" data-turn="assistant">
+        <button aria-expanded="true" aria-controls="gpt-thought">Thought for 4s</button>
+        <div id="gpt-thought" role="region">Internal reasoning trace</div>
+        <div data-message-author-role="assistant" data-message-id="msg-1">
+          <div class="markdown"><p>Swipe from the left edge to peek at Home.</p></div>
+        </div>
+        <div data-testid="message-actions">
+          <button data-testid="copy-turn-action-button" aria-label="Copy">Copy</button>
+          <button data-testid="good-response-turn-action-button" aria-label="Good response">Good</button>
+          <button data-testid="bad-response-turn-action-button" aria-label="Bad response">Bad</button>
+          <button aria-label="Read aloud">Read aloud</button>
+        </div>
+      </article>`,
+    );
+    const root = mustSelect(document, 'article');
+    const omit = adapter.activityRoots(root);
+    assert.ok(omit.has(mustSelect(document, '[aria-controls="gpt-thought"]')));
+    assert.ok(omit.has(mustSelect(document, '#gpt-thought')));
+    assert.ok(omit.has(mustSelect(document, '[data-testid="message-actions"]')));
+    const [msg] = adapter.messages();
+    assert.ok(msg?.role === 'assistant');
+    assert.equal(msg.content, 'Swipe from the left edge to peek at Home.');
+    assert.equal(msg.hasLiveResult, undefined);
+  }
+
+  // Mistral: reasoning + Rewrite + More options + trailing timestamp, while keeping diagram toolbar
+  {
+    const { document, adapter } = create(
+      MISTRAL_ID,
+      `
+      <div data-message-author-role="assistant">
+        <button aria-expanded="false">Thought for 1s</button>
+        <div class="markdown"><p>See the gesture flow below.</p></div>
+        <div id="diagram-card">
+          <div class="bar">
+            <span>mermaid</span>
+            <button id="diag-copy">Copy</button>
+            <button id="diag-code" aria-label="Code view" aria-pressed="false">Code</button>
+            <button id="diag-preview" aria-label="Preview" aria-pressed="true">Preview</button>
+            <button id="diag-expand" aria-label="Expand preview">Expand</button>
+          </div>
+          <svg viewBox="0 0 200 100" width="200" height="100"><rect width="200" height="100"/></svg>
+        </div>
+        <button id="table-more" aria-label="More options">More options</button>
+        <button id="rewrite">Rewrite</button>
+        <span id="ts">10:51pm</span>
+      </div>`,
+    );
+    const root = mustSelect(document, '[data-message-author-role="assistant"]');
+    const omit = adapter.activityRoots(root);
+    assert.ok(omit.has(mustSelect(document, '#table-more')));
+    assert.ok(omit.has(mustSelect(document, '#rewrite')));
+    assert.ok(omit.has(mustSelect(document, '#ts')));
+    assert.equal(
+      omit.has(mustSelect(document, '#diag-copy')),
+      false,
+      'keeps diagram card Copy button for unified toolbar',
+    );
+    assert.equal(omit.has(mustSelect(document, '#diag-code')), false);
+    assert.equal(omit.has(mustSelect(document, '#diag-preview')), false);
+    assert.equal(omit.has(mustSelect(document, '#diag-expand')), false);
+    const [msg] = adapter.messages();
+    assert.ok(msg?.role === 'assistant');
+    assert.equal(msg.hasLiveResult, true);
+    assert.doesNotMatch(msg.content, /Thought for 1s|Rewrite|10:51pm|More options/);
+  }
+});
+
+void test('currentActivity extracts clean live task labels for ChatGPT and Mistral without timers or duplicates', () => {
+  const gpt = create(
+    CHATGPT_ID,
+    `
+    <div data-message-author-role="user">Explain gestures</div>
+    <article data-turn="assistant">
+      <div data-testid="thinking-status">Searching the webSearching the web</div>
+    </article>`,
+  );
+  assert.equal(gpt.adapter.currentActivity(), 'Searching the web');
+
+  const mistral = create(
+    MISTRAL_ID,
+    `
+    <div data-message-author-role="user">Explain gestures</div>
+    <div data-message-author-role="assistant">
+      <button aria-expanded="false">Thinking 14s</button>
+    </div>`,
+  );
+  assert.equal(mistral.adapter.currentActivity(), 'Thinking');
+});
+
+void test('fileCardInfo classifies HTML, SVG, and interactive artifact cards across providers without hijacking external links', () => {
+  const claude = create(
+    CLAUDE_ID,
+    `
+    <button id="html-card">Gesture map\nCode · HTML</button>
+    <button id="react-card">Gesture explorer\nCode · React</button>
+    <button id="svg-card">Phone layout\nCode · SVG</button>
+    <a id="ext" href="https://other.example/map.html">External doc.html</a>`,
+  );
+  assert.deepEqual(claude.adapter.fileCardInfo(mustSelect(claude.document, '#html-card')), {
+    title: 'Gesture map',
+    subtitle: 'HTML preview',
+  });
+  assert.deepEqual(claude.adapter.fileCardInfo(mustSelect(claude.document, '#react-card')), {
+    title: 'Gesture explorer',
+    subtitle: 'Interactive preview',
+  });
+  assert.deepEqual(claude.adapter.fileCardInfo(mustSelect(claude.document, '#svg-card')), {
+    title: 'Phone layout',
+    subtitle: 'SVG preview',
+  });
+  assert.equal(claude.adapter.fileCardInfo(mustSelect(claude.document, '#ext')), null);
+
+  const chatgpt = create(
+    CHATGPT_ID,
+    `
+    <a id="sandbox-html" href="sandbox:/mnt/data/guide.html">Open gesture guide</a>
+    <a id="dl-svg" download="phone.svg" href="blob:https://chatgpt.com/1">Download phone.svg</a>`,
+  );
+  assert.deepEqual(chatgpt.adapter.fileCardInfo(mustSelect(chatgpt.document, '#sandbox-html')), {
+    title: 'Open gesture guide',
+    subtitle: 'Interactive HTML',
+  });
+  assert.deepEqual(chatgpt.adapter.fileCardInfo(mustSelect(chatgpt.document, '#dl-svg')), {
+    title: 'Download phone.svg',
+    subtitle: 'SVG preview',
+  });
+
+  const mistral = create(
+    MISTRAL_ID,
+    `<a id="m-dl" download="guide.html" href="blob:https://chat.mistral.ai/1">Open guide.html</a>`,
+  );
+  assert.deepEqual(mistral.adapter.fileCardInfo(mustSelect(mistral.document, '#m-dl')), {
+    title: 'Open guide.html',
+    subtitle: 'Interactive HTML',
+  });
+});
+
+void test('usageLimit detects provider quota banners with reset times and ignores transcript text or privacy notices', () => {
+  // Real Claude banner wording with PUA icons and trailing link
+  {
+    const { adapter } = create(
+      CLAUDE_ID,
+      `
+      <div>Incognito sessions stay out of your history and search, and aren’t used to train Claude. Learn more</div>
+      <div id="limit-banner">
+        <span>\uE10F You’ve hit your limit for Claude messages.</span>
+        <span>Resets Nov 25 at 5:00 AM.</span>
+        <a href="/settings/usage">View your usage details.</a>
+      </div>`,
+    );
+    assert.equal(
+      adapter.usageLimit(),
+      'You’ve hit your limit for Claude messages. Resets Nov 25 at 5:00 AM.',
+    );
+  }
+  // ChatGPT alert banner
+  {
+    const { adapter } = create(
+      CHATGPT_ID,
+      `<div role="alert">You've reached our limit of messages per hour. Please try again later. Upgrade to Plus</div>`,
+    );
+    assert.equal(
+      adapter.usageLimit(),
+      "You've reached our limit of messages per hour. Please try again later.",
+    );
+  }
+  // Transcript text discussing limits must NEVER trigger usageLimit
+  {
+    const { adapter } = create(
+      CLAUDE_ID,
+      `
+      <div class="font-user-message">Why does Claude say You’ve hit your limit for Claude messages?</div>
+      <div class="font-claude-message"><div class="standard-markdown"><p>You’ve hit your limit for Claude messages means you reached the rate limit.</p></div></div>`,
+    );
+    assert.equal(adapter.usageLimit(), '');
+  }
+});
+
+void test('composerControls reads and switches model and effort controls across providers while skipping promo items', async () => {
+  // Claude: model menu + effort menu
+  {
+    const { document, adapter } = create(
+      CLAUDE_ID,
+      `
+      <header><h1>Incognito chat</h1></header>
+      <form>
+        <button id="m-btn" data-testid="model-selector-dropdown" aria-haspopup="menu" aria-expanded="false">Opus 5.5</button>
+        <button id="e-btn" aria-label="Thinking effort" aria-haspopup="menu" aria-expanded="false">Medium</button>
+      </form>`,
+    );
+    const mBtn = mustSelect(document, '#m-btn');
+    const eBtn = mustSelect(document, '#e-btn');
+    let menuEl: HTMLElement | null = null;
+    if ('onclick' in mBtn) {
+      mBtn.onclick = () => {
+        if (menuEl) {
+          menuEl.remove();
+          menuEl = null;
+          mBtn.setAttribute('aria-expanded', 'false');
+          return;
+        }
+        mBtn.setAttribute('aria-expanded', 'true');
+        menuEl = document.createElement('div');
+        menuEl.setAttribute('role', 'menu');
+        menuEl.innerHTML = `
+          <button role="menuitemradio" aria-checked="true"><span>Opus 5.5</span><span>Most capable</span></button>
+          <button role="menuitemradio" aria-checked="false"><span>Sonnet 4.6</span><span>Fast everyday work</span></button>
+          <button role="menuitem">Upgrade to Pro</button>
+          <button role="menuitem">Manage subscription</button>
+          <button type="button">Compare plans</button>`;
+        menuEl.querySelectorAll('[role="menuitemradio"]').forEach(opt => {
+          if ('onclick' in opt) {
+            opt.onclick = () => {
+              mBtn.textContent = opt.firstElementChild?.textContent ?? '';
+              menuEl?.remove();
+              menuEl = null;
+              mBtn.setAttribute('aria-expanded', 'false');
+            };
+          }
+        });
+        document.body.append(menuEl);
+      };
+    }
+    if ('onclick' in eBtn) {
+      eBtn.onclick = () => {
+        if (menuEl) {
+          menuEl.remove();
+          menuEl = null;
+          eBtn.setAttribute('aria-expanded', 'false');
+          return;
+        }
+        eBtn.setAttribute('aria-expanded', 'true');
+        menuEl = document.createElement('div');
+        menuEl.setAttribute('role', 'menu');
+        menuEl.innerHTML = `
+          <button role="menuitemradio" aria-checked="false">Low</button>
+          <button role="menuitemradio" aria-checked="true">Medium</button>
+          <button role="menuitemradio" aria-checked="false">High</button>`;
+        menuEl.querySelectorAll('[role="menuitemradio"]').forEach(opt => {
+          if ('onclick' in opt) {
+            opt.onclick = () => {
+              eBtn.textContent = opt.textContent;
+              menuEl?.remove();
+              menuEl = null;
+              eBtn.setAttribute('aria-expanded', 'false');
+            };
+          }
+        });
+        document.body.append(menuEl);
+      };
+    }
+    assert.deepEqual(adapter.composerControls(), [
+      { kind: 'model', label: 'Opus 5.5', controlType: 'menu', disabled: false },
+      { kind: 'effort', label: 'Medium', controlType: 'menu', disabled: false },
+    ]);
+    const options = await adapter.readControlOptions('model');
+    assert.deepEqual(
+      options.map(o => o.label),
+      ['Opus 5.5', 'Sonnet 4.6'],
+    );
+    assert.equal(options[0]?.selected, true);
+    await assert.rejects(() => adapter.selectControl('model', 'Sonnet'), /isn’t available/);
+    await assert.rejects(() => adapter.selectControl('model', 'Upgrade to Pro'), /isn’t available/);
+    await assert.rejects(() => adapter.selectControl('model', 'Compare plans'), /isn’t available/);
+    await adapter.selectControl('model', 'Sonnet 4.6');
+    await adapter.selectControl('effort', 'High');
+    assert.deepEqual(
+      adapter.composerControls().map(c => c.label),
+      ['Sonnet 4.6', 'High'],
+    );
+  }
+
+  // Mistral: model select + Think toggle
+  {
+    const { document, adapter } = create(
+      MISTRAL_ID,
+      `
+      <a href="/" aria-label="Exit temporary chat">Exit</a>
+      <form>
+        <select aria-label="Select model">
+          <option value="large" selected>Mistral Large</option>
+          <option value="small">Mistral Small</option>
+        </select>
+        <button id="think" aria-pressed="false">Think</button>
+      </form>`,
+      '/work/temporary-chat',
+    );
+    const think = mustSelect(document, '#think');
+    if ('onclick' in think) {
+      think.onclick = () => {
+        think.setAttribute('aria-pressed', String(think.getAttribute('aria-pressed') !== 'true'));
+      };
+    }
+    assert.deepEqual(adapter.composerControls(), [
+      { kind: 'model', label: 'Mistral Large', controlType: 'menu', disabled: false },
+      { kind: 'effort', label: 'Think', controlType: 'toggle', disabled: false, active: false },
+    ]);
+    const options = await adapter.readControlOptions('model');
+    assert.deepEqual(
+      options.map(o => o.label),
+      ['Mistral Large', 'Mistral Small'],
+    );
+    await adapter.selectControl('model', 'Mistral Small');
+    await adapter.selectControl('effort', 'Think');
+    assert.deepEqual(adapter.composerControls(), [
+      { kind: 'model', label: 'Mistral Small', controlType: 'menu', disabled: false },
+      { kind: 'effort', label: 'Think', controlType: 'toggle', disabled: false, active: true },
+    ]);
+  }
+});
+
+void test('send aborts without clicking when a usage limit is present and generating detects outer streaming wrappers', async () => {
+  let clicks = 0;
+  const { document, adapter } = create(
+    CLAUDE_ID,
+    `
+    <header><h1>Incognito chat</h1></header>
+    <div id="banner">You’ve hit your limit for Claude messages. Resets Nov 25 at 5:00 AM.</div>
+    <form>
+      <textarea placeholder="Message"></textarea>
+      <button aria-label="Send message">Send</button>
+    </form>`,
+  );
+  const sendBtn = mustSelect(document, 'button');
+  if ('onclick' in sendBtn) {
+    sendBtn.onclick = () => {
+      clicks++;
+    };
+  }
+  await assert.rejects(
+    () => adapter.send('Hello', Date.now() + 5000),
+    /hit your limit for Claude messages/,
+  );
+  assert.equal(clicks, 0, 'send must never click the provider button when limited');
+
+  // Limit appearing mid-send while the provider Send button is still disabled must abort without clicking once enabled.
+  let midClicks = 0;
+  const mid = create(
+    CLAUDE_ID,
+    `
+    <header><h1>Incognito chat</h1></header>
+    <form><fieldset>
+      <textarea placeholder="Message"></textarea>
+      <button aria-label="Send message" disabled>Send</button>
+    </fieldset></form>`,
+  );
+  const midBtn = mustSelect(mid.document, 'button');
+  if ('onclick' in midBtn) {
+    midBtn.onclick = () => {
+      midClicks++;
+    };
+  }
+  setTimeout(() => {
+    const banner = mid.document.createElement('div');
+    banner.textContent = 'You’ve hit your limit for Claude messages. Resets Nov 25 at 5:00 AM.';
+    mid.document.body.append(banner);
+    if ('disabled' in midBtn) midBtn.disabled = false;
+  }, 80);
+  await assert.rejects(
+    () => mid.adapter.send('Mid-flight', Date.now() + 5000),
+    /hit your limit for Claude messages/,
+  );
+  assert.equal(midClicks, 0, 'in-flight send aborts before clicking when a usage limit arrives');
+
+  const streaming = create(
+    CHATGPT_ID,
+    `<div data-is-streaming="true"><div data-message-author-role="assistant"><div class="markdown"><p>Streaming chunk…</p></div></div></div>`,
+  );
+  assert.equal(
+    streaming.adapter.generating(),
+    true,
+    'detects data-is-streaming on outer turn wrapper',
+  );
+});
+
+void test('collectWidget rejects malformed bound frame layouts cleanly instead of throwing', () => {
+  const { document, window } = parseHTML(
+    '<html><body><div id="root"><iframe title="Bad frame" src="about:srcdoc"></iframe><button>Keep</button></div></body></html>',
+  );
+  const mockStyle: Pick<CSSStyleDeclaration, 'display' | 'visibility' | 'getPropertyValue'> = {
+    display: 'block',
+    visibility: 'visible',
+    getPropertyValue: () => '',
+  };
+  Object.defineProperty(window, 'getComputedStyle', {
+    value: () => mockStyle,
+    configurable: true,
+  });
+  const root = mustSelect(document, '#root');
+  Object.defineProperty(root, 'getBoundingClientRect', {
+    value: () => ({ width: 640, height: 120 }),
+    configurable: true,
+  });
+  const ids = createWidgetIdRegistry();
+  const makeMalformedFrame = (node: HTMLIFrameElement, badLayout: unknown): EmbeddedFrameState => {
+    const state: EmbeddedFrameState = {
+      node,
+      url: 'about:srcdoc',
+      slot: 'slot-1',
+      handles: new Map(),
+      attempts: 0,
+    };
+    Object.defineProperty(state, 'layout', { value: badLayout, configurable: true });
+    return state;
+  };
+  const result = collectWidget(root, ids, node =>
+    makeMalformedFrame(node, { styles: null, tree: {} }),
+  );
+  assert.ok(result && !result.pending);
+  assert.equal(result.layout.partial, true);
+  assert.ok(JSON.stringify(result.layout.tree).includes('Bad frame'));
+
+  // Invalid style index inside an otherwise shaped frame layout also falls back cleanly instead of throwing
+  const badStyle = collectWidget(root, ids, node =>
+    makeMalformedFrame(node, {
+      styles: [],
+      tree: { tag: 'div', attrs: {}, style: 99, control: 0, input: null, children: [] },
+      partial: false,
+      width: 640,
+    }),
+  );
+  assert.equal(badStyle, null);
+});
+
+void test('widget layout parsers enforce depth budgets iteratively and align renderer style limits', () => {
+  const emptyStyle = widgetStyles.map(() => '');
+  let deep: Record<string, unknown> = {
+    tag: 'span',
+    attrs: {},
+    style: 0,
+    control: 0,
+    input: null,
+    children: ['leaf'],
+  };
+  for (let i = 0; i < 1500; i++) {
+    deep = {
+      tag: 'div',
+      attrs: {},
+      style: 0,
+      control: 0,
+      input: null,
+      children: [deep],
+    };
+  }
+  const deepPayload = { tree: deep, styles: [emptyStyle], partial: false, width: 640 };
+  assert.equal(parseFrameLayout(deepPayload), null);
+  assert.equal(parseWidgetPayload(deepPayload), null);
+
+  const leaf = {
+    tag: 'div',
+    attrs: {},
+    style: 0,
+    control: 0,
+    input: null,
+    children: ['ok'],
+  };
+  const styles2001 = Array.from({ length: 2001 }, () => emptyStyle);
+  const payload2001 = { tree: leaf, styles: styles2001, partial: false, width: 640 };
+  assert.equal(parseFrameLayout(payload2001), null);
+  assert.notEqual(parseWidgetPayload(payload2001), null);
+
+  // Unsupported widget tags are rejected up front by both parsers
+  const unsupportedTagPayload = {
+    tree: { tag: 'script', attrs: {}, style: 0, control: 0, input: null, children: ['x'] },
+    styles: [emptyStyle],
+    partial: false,
+    width: 640,
+  };
+  assert.equal(parseFrameLayout(unsupportedTagPayload), null);
+  assert.equal(parseWidgetPayload(unsupportedTagPayload), null);
+
+  // Text nodes count toward the 2,500-node budget
+  const manyTextChildren = Array.from({ length: 2500 }, () => 't');
+  const textFloodPayload = {
+    tree: { tag: 'div', attrs: {}, style: 0, control: 0, input: null, children: manyTextChildren },
+    styles: [emptyStyle],
+    partial: false,
+    width: 640,
+  };
+  assert.equal(parseFrameLayout(textFloodPayload), null);
+  assert.equal(parseWidgetPayload(textFloodPayload), null);
+
+  // Oversized style rows are rejected up front before Zod inspects cells
+  const oversizedRowPayload = {
+    tree: leaf,
+    styles: [Array.from({ length: 50000 }, () => '')],
+    partial: false,
+    width: 640,
+  };
+  assert.equal(parseFrameLayout(oversizedRowPayload), null);
+  assert.equal(parseWidgetPayload(oversizedRowPayload), null);
+});
+
+void test('malformed SVG use references fall back cleanly and multi-block replies share one format budget', () => {
+  const { document, window } = parseHTML(
+    '<html><body><div id="root"><svg viewBox="0 0 120 120" width="120" height="120"><use href="https://"></use></svg><button>Keep</button></div></body></html>',
+  );
+  const mockStyle: Pick<CSSStyleDeclaration, 'display' | 'visibility' | 'getPropertyValue'> = {
+    display: 'block',
+    visibility: 'visible',
+    getPropertyValue: () => '',
+  };
+  Object.defineProperty(window, 'getComputedStyle', {
+    value: () => mockStyle,
+    configurable: true,
+  });
+  const root = mustSelect(document, '#root');
+  Object.defineProperty(root, 'getBoundingClientRect', {
+    value: () => ({ width: 640, height: 140 }),
+    configurable: true,
+  });
+  const collected = collectWidget(root, createWidgetIdRegistry());
+  assert.ok(collected && !collected.pending);
+  assert.equal(collected.layout.partial, true);
+
+  const block1 = '<p><span>a</span></p>'.repeat(3500);
+  const block2 = '<p><span>b</span></p>'.repeat(250);
+  const { adapter } = create(
+    CHATGPT_ID,
+    `<article data-turn-id="t-big"><div data-message-author-role="assistant"><div class="markdown">${block1}</div><div class="markdown"><div data-testid="thinking-summary">Thought for 2s</div>${block2}<p>Final conclusion survives.</p></div></div></article>`,
+  );
+  const msgs = adapter.messages(true);
+  assert.equal(msgs.length, 1);
+  assert.match(msgs[0]?.content ?? '', /Final conclusion survives\./);
+  assert.doesNotMatch(msgs[0]?.content ?? '', /Thought for 2s/);
+  if (msgs[0]?.role === 'assistant' && msgs[0].format) {
+    assert.match(JSON.stringify(msgs[0].format), /Final conclusion survives\./);
+    assert.doesNotMatch(JSON.stringify(msgs[0].format), /Thought for 2s/);
+  }
+  assert.doesNotThrow(() => validateMessages(msgs));
+
+  // Depth-cutoff formatting falls back to plain text so deep closing paragraphs are never hidden,
+  // and deep activity-containing roots walk iteratively without overflowing the call stack.
+  const deepOpen = '<div>'.repeat(45);
+  const deepClose = '</div>'.repeat(45);
+  const { adapter: deepAdapter } = create(
+    CHATGPT_ID,
+    `<article data-turn-id="t-deep"><div data-message-author-role="assistant"><div class="markdown"><div data-testid="thinking-summary">Hidden thought</div><p>Opening paragraph.</p>${deepOpen}<p>Deep closing paragraph.</p>${deepClose}</div></div></article>`,
+  );
+  const deepMsgs = deepAdapter.messages(true);
+  assert.equal(deepMsgs.length, 1);
+  assert.match(deepMsgs[0]?.content ?? '', /Opening paragraph\./);
+  assert.match(deepMsgs[0]?.content ?? '', /Deep closing paragraph\./);
+  assert.doesNotMatch(deepMsgs[0]?.content ?? '', /Hidden thought/);
+  assert.equal(deepMsgs[0]?.role === 'assistant' ? deepMsgs[0].format : undefined, undefined);
+});
+
+void test('collectWidget classifies custom role=button expand controls in diagram cards', () => {
+  const { document, window } = parseHTML(
+    `<html><body>
+      <div id="root">
+        <div id="card">
+          <div id="bar">
+            <span>mermaid</span>
+            <div id="expand" role="button" aria-label="Expand preview">Expand</div>
+          </div>
+          <svg viewBox="0 0 200 120" width="200" height="120"><rect width="200" height="120"/></svg>
+        </div>
+      </div>
+    </body></html>`,
+  );
+  const mockStyle: Pick<CSSStyleDeclaration, 'display' | 'visibility' | 'getPropertyValue'> = {
+    display: 'block',
+    visibility: 'visible',
+    getPropertyValue: () => '',
+  };
+  Object.defineProperty(window, 'getComputedStyle', {
+    value: () => mockStyle,
+    configurable: true,
+  });
+  const root = mustSelect(document, '#root');
+  Object.defineProperty(root, 'getBoundingClientRect', {
+    value: () => ({ width: 640, height: 220 }),
+    configurable: true,
+  });
+  const svg = mustSelect(document, 'svg');
+  Object.defineProperty(svg, 'getBoundingClientRect', {
+    value: () => ({ width: 200, height: 120 }),
+    configurable: true,
+  });
+  const collected = collectWidget(root, createWidgetIdRegistry());
+  assert.ok(collected && !collected.pending);
+  assert.match(JSON.stringify(collected.layout.tree), /"diagramAction":"expand"/);
+
+  // Deeply nested shadow roots (> MAX_WIDGET_DEPTH = 60) and wide widgets (> MAX_WIDGET_NODES = 2500)
+  // stay bounded during preliminary widget structure discovery and projection.
+  let host = document.createElement('div');
+  const outer = host;
+  for (let i = 0; i < 75; i++) {
+    const child = document.createElement('div');
+    if (i === 74) {
+      const deepBtn = document.createElement('button');
+      deepBtn.textContent = 'Expand preview';
+      child.append(deepBtn);
+    }
+    const fakeShadow = document.createElement('div');
+    fakeShadow.append(child);
+    Object.defineProperty(host, 'shadowRoot', { value: fakeShadow, configurable: true });
+    host = child;
+  }
+  root.append(outer);
+  assert.equal(collectWidget(root, createWidgetIdRegistry()), null);
+
+  const wideRoot = document.createElement('div');
+  Object.defineProperty(wideRoot, 'getBoundingClientRect', {
+    value: () => ({ width: 640, height: 220 }),
+    configurable: true,
+  });
+  let tailMatchCalls = 0;
+  for (let i = 0; i < 6000; i++) {
+    const btn = document.createElement('button');
+    btn.textContent = `Item ${String(i)}`;
+    if (i >= 2500) {
+      const origMatches = btn.matches.bind(btn);
+      Object.defineProperty(btn, 'matches', {
+        value: (sel: string): boolean => {
+          tailMatchCalls++;
+          return origMatches(sel);
+        },
+        configurable: true,
+      });
+    }
+    wideRoot.append(btn);
+  }
+  document.body.append(wideRoot);
+  assert.equal(collectWidget(wideRoot, createWidgetIdRegistry()), null);
+  assert.equal(
+    tailMatchCalls,
+    0,
+    `expected queryDeep/visit to stop at node budget without scanning tail siblings, got ${String(tailMatchCalls)}`,
+  );
+
+  // Diagram structure scanning caches diagram-body lookups per card/bar instead of rescanning per control.
+  const diagramCardRoot = document.createElement('div');
+  Object.defineProperty(diagramCardRoot, 'getBoundingClientRect', {
+    value: () => ({ width: 640, height: 260 }),
+    configurable: true,
+  });
+  const diagramCard = document.createElement('div');
+  const diagramBar = document.createElement('div');
+  for (let i = 0; i < 800; i++) {
+    const btn = document.createElement('button');
+    btn.setAttribute('aria-label', 'Expand diagram');
+    diagramBar.append(btn);
+  }
+  const diagramSvg = document.createElement('svg');
+  diagramSvg.setAttribute('width', '240');
+  diagramSvg.setAttribute('height', '160');
+  let diagramSvgMatches = 0;
+  const origSvgMatches = diagramSvg.matches.bind(diagramSvg);
+  Object.defineProperty(diagramSvg, 'matches', {
+    value: (sel: string): boolean => {
+      if (sel === 'pre,svg') diagramSvgMatches++;
+      return origSvgMatches(sel);
+    },
+    configurable: true,
+  });
+  diagramCard.append(diagramBar, diagramSvg);
+  diagramCardRoot.append(diagramCard);
+  document.body.append(diagramCardRoot);
+  collectWidget(diagramCardRoot, createWidgetIdRegistry());
+  assert.ok(
+    diagramSvgMatches <= 10,
+    `expected cached diagram-body scan per card, got ${String(diagramSvgMatches)}`,
+  );
+
+  // 3,000 flat sibling markdown blocks and deep wrapper chains capture linearly.
+  const flatBlocks = '<div class="markdown"><p>x</p></div>'.repeat(3000);
+  const { adapter: flatAdapter } = create(
+    CHATGPT_ID,
+    `<article data-turn-id="t-flat"><div data-message-author-role="assistant">${flatBlocks}</div></article>`,
+  );
+  const flatStart = Date.now();
+  const flatMsgs = flatAdapter.messages(true);
+  assert.equal(flatMsgs.length, 1);
+  assert.ok(Date.now() - flatStart < 5000, 'flat block capture took too long');
+
+  const deepOpen = '<div class="wrapper">'.repeat(200);
+  const deepClose = '</div>'.repeat(200);
+  const deepBlocks = '<div class="markdown"><p>y</p></div>'.repeat(1500);
+  const { adapter: deepAdapter } = create(
+    CHATGPT_ID,
+    `<article data-turn-id="t-deep"><div data-message-author-role="assistant">${deepOpen}${deepBlocks}${deepClose}</div></article>`,
+  );
+  const deepStart = Date.now();
+  const deepMsgs = deepAdapter.messages(true);
+  assert.equal(deepMsgs.length, 1);
+  assert.ok(Date.now() - deepStart < 5000, 'deep wrapper block capture took too long');
+});

@@ -1,0 +1,4062 @@
+import assert from 'node:assert/strict';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  app,
+  dialog,
+  nativeTheme,
+  type BaseWindow,
+  type MessageBoxReturnValue,
+  type SaveDialogReturnValue,
+  type WebContents,
+} from 'electron';
+import { z } from 'zod';
+import { readAppearance } from '../src/desktop/appearance.ts';
+import {
+  type LiveCheckContext,
+  type SmokeContext,
+  type TypedDispatch,
+} from '../src/desktop/test-hooks.ts';
+import {
+  CHATGPT_ID,
+  CLAUDE_ID,
+  MISTRAL_ID,
+  PROVIDER_IDS,
+  type ProviderId,
+} from '../src/shared/ids.ts';
+import {
+  type AppearanceMode,
+  type ConversationRecord,
+  type PublicState,
+} from '../src/shared/models.ts';
+import { COMPOSER_PROGRESS_SCRIPT, composerProgressSchema } from './claude-sailfish.ts';
+import {
+  errorMessage,
+  evalBool,
+  evalNumber,
+  evalSchema,
+  evalSchemaOrNull,
+  evalString,
+  evalUnknown,
+  evalVoid,
+} from './eval-helpers.ts';
+import { checkFileAndDiagram } from './provider-ui.ts';
+import { checkWidgetHandoff } from './widget-check.ts';
+
+export function fixture(provider: ProviderId, signingIn = false): string {
+  if (signingIn) {
+    return `<!doctype html><html><head><title>Provider sign-in fixture</title></head><body>
+      <button id="fixture-account"></button><script>
+      const account = document.querySelector('#fixture-account');
+      function paint() {
+        const signedIn = localStorage.getItem('fixture.session') === 'signed-in';
+        account.textContent = signedIn ? 'Log out' : 'Log in';
+      }
+      account.onclick = () => { localStorage.setItem('fixture.session', 'signed-in'); paint(); };
+      paint();
+      </script></body></html>`;
+  }
+  const privateLabel = provider === CLAUDE_ID ? 'Incognito chat' : 'Temporary Chat';
+  const indicator =
+    provider === MISTRAL_ID
+      ? '<a id="private-label" href="/work" aria-label="Exit temporary chat">Exit</a>'
+      : `<span id="private-label">${privateLabel}</span>`;
+  const content =
+    provider === CHATGPT_ID
+      ? '<textarea id="prompt-textarea"></textarea>'
+      : '<div contenteditable="true" role="textbox"></div>';
+  return `<!doctype html><html><head><title>Provider fixture — not a live account</title></head><body><header>${indicator}</header><main><div id="messages"></div>${content}<button aria-label="Send message">Send</button></main><script>
+    const box = document.querySelector('textarea,[contenteditable]');
+    document.querySelector('[aria-label="Send message"]').onclick = () => {
+      const root = document.querySelector('#messages');
+      const user = document.createElement('div');
+      user.dataset.messageAuthorRole = 'user';
+      user.textContent = box.value ?? box.innerText;
+      setTimeout(deliver, window.fixtureDelay ?? 320);
+      function deliver() {
+        root.append(user);
+        document.querySelector('#fixture-alert')?.remove();
+        if (window.fixtureAccountChanged) {
+          window.fixtureAccountChanged = false;
+          const alert = document.createElement('div');
+          alert.id = 'fixture-alert'; alert.setAttribute('role', 'alert');
+          alert.textContent = 'Your account changed. Send your message again';
+          document.body.append(alert); return;
+        }
+        if ('value' in box) box.value = ''; else box.textContent = '';
+        const answer = document.createElement('div');
+        answer.dataset.messageAuthorRole = 'assistant';
+        answer.innerHTML = '<div class="markdown" style="background:#101010;color:white"><p>Choose a starting screen.</p><table><tr><th>Gesture</th><td>Left edge</td></tr></table><pre><code class="language-js">let enabled = true;</code></pre><a href="https://example.com/gestures">Reference</a></div><iframe title="Gesture settings"></iframe>';
+        root.append(answer);
+        answer.querySelector('iframe').srcdoc = '<svg width=16 height=12><circle cx=6 cy=6 r=4 /></svg><button id="gesture" aria-pressed="true" style="background:color(srgb .93 .93 .93);color:#111" onclick="this.textContent=&quot;Right edge&quot;">Left edge</button>';
+        const stop = document.createElement('button');
+        stop.setAttribute('aria-label', 'Stop generating'); document.body.append(stop);
+        setTimeout(() => { answer.querySelector('p').firstChild.data += ' Select a gesture.'; stop.remove(); }, window.fixtureGenerateMs ?? 900);
+      }
+    };
+    </script></body></html>`;
+}
+
+async function until(
+  check: () => boolean | Promise<boolean>,
+  label: string,
+  timeout = 10000,
+): Promise<void> {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    if (await check()) return;
+    await new Promise(resolve => setTimeout(resolve, 80));
+  }
+  throw new Error(`Timed out: ${label}`);
+}
+
+async function checkAppearance(
+  win: BaseWindow,
+  contents: WebContents,
+  dispatch: TypedDispatch,
+  capture: (name: string) => Promise<void>,
+): Promise<void> {
+  const initialMode: AppearanceMode = nativeTheme.themeSource;
+  const userData = app.getPath('userData');
+  assert.equal(initialMode, await readAppearance(userData));
+  const background = (): Promise<string> =>
+    evalString(contents, 'getComputedStyle(document.body).backgroundColor');
+  const colors = { dark: 'rgb(28, 30, 34)', light: 'rgb(250, 249, 246)' } as const;
+  assert.equal(await background(), colors[nativeTheme.shouldUseDarkColors ? 'dark' : 'light']);
+  await dispatch('screen', { screen: 'privacy' });
+  await until(
+    () => evalBool(contents, 'Boolean(document.querySelector(".appearance-options"))'),
+    'appearance picker',
+  );
+  try {
+    if (win.isVisible()) {
+      win.focus();
+      contents.focus();
+      await until(() => contents.isFocused(), 'desktop window focus');
+    }
+    contents.debugger.attach();
+    try {
+      await contents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+      await evalVoid(
+        contents,
+        'document.querySelector(".appearance-options input[value=system]").focus()',
+      );
+      for (const type of ['keyDown', 'keyUp']) {
+        await contents.debugger.sendCommand('Input.dispatchKeyEvent', {
+          type,
+          key: 'ArrowRight',
+          code: 'ArrowRight',
+          windowsVirtualKeyCode: 39,
+        });
+      }
+    } finally {
+      contents.debugger.detach();
+    }
+    await until(
+      () =>
+        evalBool(
+          contents,
+          `(() => {
+            const input = document.querySelector('.appearance-options input[value=light]');
+            return input.checked && input.matches(':focus-visible') && getComputedStyle(input.parentElement).outlineStyle === 'solid';
+          })()`,
+        ),
+      'keyboard selection and visible focus',
+    );
+    await until(() => nativeTheme.themeSource === 'light', 'keyboard appearance saved');
+    const modes: readonly AppearanceMode[] = ['dark', 'light', 'system'];
+    for (const mode of modes) {
+      await evalVoid(
+        contents,
+        `document.querySelector('input[name="appearance"][value="${mode}"]').click()`,
+      );
+      await until(() => nativeTheme.themeSource === mode, `native ${mode} appearance`);
+      assert.equal(await readAppearance(userData), mode);
+      const scheme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+      if (mode !== 'system') assert.equal(scheme, mode);
+      await until(async () => (await background()) === colors[scheme], `${scheme} shell colors`);
+      await until(
+        () =>
+          evalBool(
+            contents,
+            `(() => {
+              const icons = [...document.querySelectorAll('#settings-providers .provider-icon')];
+              return icons.length === 3 && icons.every(icon => icon.complete && icon.naturalWidth > 0);
+            })()`,
+          ),
+        `provider icons loaded in ${mode} mode`,
+      );
+      if (mode !== 'system') await capture(`providers-${mode}.png`);
+    }
+
+    // Exercise live media changes in System without changing the host's appearance.
+    contents.debugger.attach();
+    try {
+      for (const value of ['dark', 'light'] as const) {
+        await contents.debugger.sendCommand('Emulation.setEmulatedMedia', {
+          features: [{ name: 'prefers-color-scheme', value }],
+        });
+        await until(async () => (await background()) === colors[value], `system follows ${value}`);
+        assert.equal(
+          await evalString(
+            contents,
+            'document.querySelector(".appearance-options :checked").value',
+          ),
+          'system',
+        );
+      }
+    } finally {
+      contents.debugger.detach();
+    }
+  } finally {
+    await dispatch('appearance', { mode: initialMode });
+    await dispatch('screen', { screen: 'home' });
+  }
+}
+
+const motionSchema = z.object({ travel: z.number(), period: z.number() });
+const pointerHitSchema = z.object({ x: z.number(), y: z.number(), hit: z.string().nullable() });
+const pointSchema = z.object({ x: z.number(), y: z.number() });
+const rectSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  width: z.number(),
+  height: z.number(),
+});
+const stringArraySchema = z.array(z.string());
+
+export async function runSmoke({
+  win,
+  hiddenCheck,
+  shellContents,
+  archive,
+  dispatch,
+  state,
+  current,
+  authView,
+  historyView,
+  developmentRoot,
+  refresh,
+}: SmokeContext): Promise<void> {
+  const results: string[] = [];
+  if (hiddenCheck) {
+    assert.ok(!win.isVisible() && !win.isFocused());
+    if (process.platform !== 'linux') assert.equal(win.isFocusable(), false);
+  }
+  shellContents.setBackgroundThrottling(false);
+  const click = (selector: string): Promise<void> =>
+    evalVoid(shellContents, `document.querySelector(${JSON.stringify(selector)}).click()`);
+  const providerOnscreen = (): Promise<boolean> =>
+    evalBool(
+      shellContents,
+      'Boolean(document.querySelector("webview[data-mounted]")?.checkVisibility({ visibilityProperty: true, opacityProperty: true }))',
+    );
+  async function checkBounds(): Promise<void> {
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `(() => {
+            const guest = document.querySelector('webview[data-mounted]');
+            const slot = document.querySelector('.inline-result[data-live], #live-region[data-guest-target]');
+            if (!guest || !slot) return false;
+            if (guest.dataset.mounted === 'inline') return Boolean(slot.querySelector('.widget-content')?.checkVisibility()) && !guest.checkVisibility({ opacityProperty: true });
+            if (!guest.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+            const a = guest.getBoundingClientRect(), b = slot.getBoundingClientRect();
+            return a.width > 0 && a.height > 0 && ['top', 'left', 'width', 'height'].every(k => Math.abs(a[k] - b[k]) < 1);
+          })()`,
+        ),
+      'embedded guest aligned with its message',
+    );
+  }
+  const output = path.join(developmentRoot, 'tooling', 'verification');
+  await mkdir(output, { recursive: true });
+  async function capture(name: string): Promise<void> {
+    try {
+      await writeFile(path.join(output, name), (await shellContents.capturePage()).toPNG());
+    } catch (error: unknown) {
+      // The window can be occluded when the native test views change focus.
+      if (errorMessage(error) !== 'UnknownVizError') throw error;
+    }
+  }
+  const shellErrors: string[] = [];
+  shellContents.on('console-message', details => {
+    if (details.level === 'error') shellErrors.push(details.message);
+  });
+
+  const readProgress = () =>
+    evalSchema(shellContents, COMPOSER_PROGRESS_SCRIPT, composerProgressSchema);
+  const visibleSetup = (action: string): Promise<boolean> =>
+    evalBool(
+      shellContents,
+      `Boolean(document.querySelector('[data-action="${action}"]:not([hidden])')?.getClientRects().length)`,
+    );
+  const setupClick = async (action: string): Promise<void> => {
+    await until(() => visibleSetup(action), action);
+    await click(`[data-action="${action}"]:not([hidden])`);
+  };
+  const connected = (id: ProviderId): boolean => state().setup.confirmed.includes(id);
+
+  const confirmProvider = async (provider: ProviderId): Promise<void> => {
+    const signIn = `[data-action="setup-connect"][data-provider="${provider}"]`;
+    await until(
+      () => evalBool(shellContents, `Boolean(document.querySelector('${signIn}'))`),
+      'provider sign-in button',
+    );
+    await click(signIn);
+    await until(
+      () => Boolean(authView()?.getVisible() && !state().auth?.loading),
+      'sign-in view visible',
+    );
+    const activeAuthView = authView();
+    assert.ok(activeAuthView);
+    const contents = activeAuthView.webContents;
+    assert.equal(await evalString(contents, 'typeof window.justChat'), 'undefined');
+    await evalVoid(contents, 'localStorage.removeItem("fixture.session"); paint()');
+    await assert.rejects(dispatch('setup-confirm'), /signing in/);
+    if (provider === CLAUDE_ID) {
+      const authState = state().auth;
+      assert.ok(authState);
+      await assert.rejects(
+        dispatch('setup-link', { id: authState.id, url: 'https://example.org/' }),
+        /Claude email/,
+      );
+      await dispatch('setup-link', {
+        id: authState.id,
+        url: 'https://claude.ai/magic-link?fixture=1',
+      });
+      await until(
+        () => contents.getURL().includes('magic-link') && !contents.isLoadingMainFrame(),
+        'Claude setup email link',
+      );
+    }
+    await evalVoid(contents, 'document.querySelector("#fixture-account").click()');
+    await setupClick('setup-confirm');
+    await until(() => !state().auth && connected(provider), 'account confirmed');
+  };
+
+  assert.equal(win.isFullScreen(), false, 'setup uses a regular desktop window');
+  const before = state().records.length;
+  if (state().screen === 'setup') {
+    if (state().setup.step === 'welcome') {
+      await until(() => visibleSetup('setup-start'), 'full-window welcome');
+      await capture('welcome.png');
+      assert.equal(
+        await evalNumber(
+          shellContents,
+          'document.querySelector(".shell-bar").getClientRects().length',
+        ),
+        0,
+      );
+      await setupClick('setup-start');
+      await until(() => state().setup.step === 'connect', 'welcome advanced directly to sign-in');
+    }
+    if (!state().setup.confirmed.length) {
+      await assert.rejects(dispatch('setup-finish'), /at least one/);
+      await assert.rejects(dispatch('new', { provider: CLAUDE_ID }), /setup/);
+      await confirmProvider(CLAUDE_ID);
+      assert.deepEqual(state().setup.confirmed, [CLAUDE_ID]);
+    }
+    await setupClick('setup-finish');
+    await until(
+      () => state().screen === 'home' && state().setup.step === 'complete',
+      'finished setup',
+    );
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `document.querySelectorAll('[data-action="new"][data-provider]').length === ${String(state().setup.confirmed.length)}`,
+        ),
+      'connected providers on home',
+    );
+  }
+
+  await dispatch('screen', { screen: 'privacy' });
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        'Boolean(document.querySelector(".privacy-page #settings-providers"))',
+      ),
+    'providers section within Settings',
+  );
+  assert.equal(
+    await evalNumber(
+      shellContents,
+      'document.querySelectorAll("#settings-providers .setup-row").length',
+    ),
+    3,
+  );
+  assert.ok(
+    await evalBool(
+      shellContents,
+      'Boolean(document.querySelector(".privacy-page .appearance-card") && document.querySelector(".privacy-page .privacy-details"))',
+    ),
+  );
+  await capture('providers.png');
+  for (const provider of PROVIDER_IDS) {
+    if (!connected(provider)) await confirmProvider(provider);
+  }
+  await click('[data-action="provider-sign-out"][data-provider="chatgpt"]');
+  await until(() => !connected(CHATGPT_ID), 'signed out in provider settings');
+  assert.equal(state().records.length, before);
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        'document.activeElement.matches(\'[data-action="setup-connect"][data-provider="chatgpt"]\')',
+      ),
+    'sign-out returns focus to the provider row',
+  );
+  await click('#settings-providers [data-action="setup-connect"][data-provider="chatgpt"]');
+  await setupClick('setup-close');
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        'document.activeElement.matches(\'#settings-providers [data-action="setup-connect"][data-provider="chatgpt"]\')',
+      ),
+    'back returns to the provider section',
+  );
+  assert.equal(state().screen, 'privacy');
+  await confirmProvider(CHATGPT_ID);
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        'document.activeElement.matches(\'#settings-providers [data-action="provider-sign-out"][data-provider="chatgpt"]\')',
+      ),
+    'successful sign-in returns to the provider section',
+  );
+  assert.equal(state().screen, 'privacy');
+  assert.equal(state().setup.step, 'complete');
+  assert.equal(state().records.length, before);
+  await dispatch('screen', { screen: 'home' });
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        'document.querySelectorAll("[data-action=new][data-provider]").length === 3',
+      ),
+    'connected providers on Stillpoint home',
+  );
+  assert.equal(win.isFullScreen(), false, 'finishing setup preserves windowed mode');
+  const loaded = new Promise<void>(resolve => {
+    shellContents.once('did-finish-load', () => {
+      resolve();
+    });
+  });
+  shellContents.reload();
+  await loaded;
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        'document.querySelectorAll("[data-action=new][data-provider]").length === 3',
+      ),
+    'home after reload',
+  );
+  results.push(
+    'Setup unlocks chats after one sign-in. Provider settings connect, sign out and reconnect accounts without creating or deleting conversations.',
+  );
+  await evalVoid(
+    shellContents,
+    'Promise.race([new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))), new Promise(resolve => setTimeout(resolve, 400))])',
+  );
+  await capture('home.png');
+  results.push('Desktop home renders with three native-mode provider choices.');
+  await checkAppearance(win, shellContents, dispatch, capture);
+  results.push(
+    'Appearance controls persist all three modes, update native chrome, and follow emulated system scheme changes.',
+  );
+
+  for (const provider of PROVIDER_IDS) {
+    if (provider === CLAUDE_ID) {
+      await dispatch('new', { provider });
+    } else {
+      await dispatch('screen', { screen: 'home' });
+      const choice = `document.querySelector('[data-action="new"][data-provider="${provider}"]')`;
+      await until(
+        () => evalBool(shellContents, `Boolean(${choice})`),
+        `${provider} launcher button`,
+      );
+      await evalVoid(shellContents, `${choice}.click()`);
+    }
+    await until(
+      () => state().current?.provider === provider && Boolean(state().current?.verified),
+      `${provider} private-state bridge`,
+    );
+    const activeSession = current();
+    assert.ok(activeSession);
+    const contents = activeSession.contents;
+    assert.equal(
+      await evalString(contents, 'localStorage.getItem("fixture.session")'),
+      'signed-in',
+    );
+    assert.equal(await evalString(contents, 'typeof window.require'), 'undefined');
+    assert.equal(await evalString(contents, 'typeof window.justChat'), 'undefined');
+    const marker = `Local-only smoke test ${provider}`;
+    assert.equal(await providerOnscreen(), false);
+    await evalVoid(contents, 'window.fixtureDelay = 300; window.fixtureGenerateMs = 1700');
+    const sendText = (text: string): Promise<void> =>
+      evalVoid(
+        shellContents,
+        `(() => {
+          const input = document.querySelector('#chat-draft');
+          input.value = ${JSON.stringify(text)}; input.dispatchEvent(new Event('input'));
+          input.form.requestSubmit();
+        })()`,
+      );
+    await sendText(marker);
+    assert.equal(
+      await evalString(shellContents, 'document.querySelector("#chat-draft").value'),
+      '',
+    );
+    assert.ok(
+      await evalBool(
+        shellContents,
+        `[...document.querySelectorAll('.chat-turn.user')].some(turn => turn.textContent === ${JSON.stringify(marker)})`,
+      ),
+      'submitted prompt remains visible before the provider echo',
+    );
+    await evalVoid(
+      shellContents,
+      "(() => { const i = document.querySelector('#chat-draft'); i.value = 'Next draft'; i.dispatchEvent(new Event('input')); })()",
+    );
+    const elapsedSeconds = (value: string): number => {
+      const match = /^(\d+):(\d{2})$/.exec(value);
+      if (!match?.[1] || !match[2]) return -1;
+      return Number(match[1]) * 60 + Number(match[2]);
+    };
+    let initialSeconds = -1;
+    await until(async () => {
+      if (!state().current?.generating) return false;
+      const { visible, placed, single, animated, elapsed } = await readProgress();
+      const secs = elapsedSeconds(elapsed);
+      if (visible && placed && single && animated && secs >= 0) {
+        initialSeconds = secs;
+        return true;
+      }
+      return false;
+    }, `${provider} shows one animated logo and timer above the composer during generation`);
+    await until(async () => {
+      if (!state().current?.generating) return false;
+      const { visible, elapsed } = await readProgress();
+      const secs = elapsedSeconds(elapsed);
+      return visible && secs >= 0 && secs > initialSeconds;
+    }, `${provider} advances the shared timer during active generation`);
+    await until(
+      () => state().current?.count === 2 && Boolean(state().current?.savedAt),
+      `${provider} archive capture`,
+    );
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          '!document.querySelector(".chat-thread.writing") && document.querySelector(".answer-body")?.textContent.includes("Select a gesture.")',
+        ),
+      'finished rich answer',
+    );
+    assert.equal(
+      (await readProgress()).visible,
+      false,
+      `${provider} hides the shared indicator when the reply finishes`,
+    );
+    await evalVoid(contents, 'delete window.fixtureDelay; delete window.fixtureGenerateMs');
+    assert.equal(
+      await evalString(shellContents, 'document.querySelector("#chat-draft").value'),
+      'Next draft',
+    );
+    assert.equal(
+      await evalString(shellContents, 'document.querySelector("#chat-status").textContent'),
+      '',
+    );
+    assert.equal(
+      await evalString(shellContents, 'document.querySelector(".answer-body a").href'),
+      'https://example.com/gestures',
+    );
+    assert.ok(
+      await evalBool(
+        shellContents,
+        'Boolean(document.querySelector(".answer-body table") && document.querySelector(".chat-code pre code"))',
+      ),
+    );
+    await until(() => current()?.panel === 'inline', 'widget mounted inside its message');
+    await checkBounds();
+    assert.ok(
+      await evalBool(
+        shellContents,
+        '!document.querySelector(".chat-scroll").hidden && !document.querySelector(".send-chat").disabled && !document.querySelector(".answer-by")',
+      ),
+    );
+    const widget = `document.querySelector('[data-just-chat-result] iframe').contentDocument.querySelector('#gesture')`;
+    await until(
+      () =>
+        evalBool(
+          contents,
+          `(() => {
+            const frame = document.querySelector('[data-just-chat-result] iframe');
+            const button = frame?.contentDocument.querySelector('#gesture');
+            if (!button) return false;
+            const box = frame.getBoundingClientRect(), rect = button.getBoundingClientRect();
+            const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+            if (document.elementFromPoint(box.x + frame.clientLeft + x, box.y + frame.clientTop + y) !== frame
+              || frame.contentDocument.elementFromPoint(x, y) !== button) return false;
+            button.click();
+            return button.textContent === 'Right edge';
+          })()`,
+        ),
+      `${provider} hit-test and activate the inline iframe control`,
+    );
+    if (provider === CHATGPT_ID) {
+      try {
+        await writeFile(
+          path.join(output, 'gesture-guest.png'),
+          (await contents.capturePage()).toPNG(),
+        );
+      } catch (error: unknown) {
+        if (errorMessage(error) !== 'UnknownVizError') throw error;
+      }
+      await capture('unified-chat.png');
+    }
+    const currentState = state().current;
+    assert.ok(currentState);
+    const id = currentState.id;
+    await current()?.pending;
+    assert.equal((await archive.get(id)).messages[0]?.content, marker);
+
+    if (provider === CLAUDE_ID) {
+      const size = win.getSize();
+      const originalWidth = size[0] ?? 1320;
+      const originalHeight = size[1] ?? 900;
+      await click('#session-status');
+      await until(async () => !(await providerOnscreen()), 'widget under session options');
+      await click('#session-status');
+      await evalVoid(
+        shellContents,
+        'document.querySelector("#chat-draft").focus(); document.dispatchEvent(new KeyboardEvent("keydown", { key: "F6", bubbles: true }))',
+      );
+      await until(
+        () => evalBool(shellContents, 'document.activeElement.id === "history-toggle"'),
+        'F6 from composer to toolbar',
+      );
+      if (!hiddenCheck) {
+        win.focus();
+        contents.focus();
+      }
+      contents.emit(
+        'before-input-event',
+        {
+          preventDefault() {
+            return undefined;
+          },
+        },
+        {
+          type: 'keyDown',
+          key: 'K',
+          meta: process.platform === 'darwin',
+          control: process.platform !== 'darwin',
+        },
+      );
+      await until(async () => {
+        const hv = historyView();
+        return Boolean(
+          hv?.getVisible() &&
+          (await evalBool(hv.webContents, 'document.activeElement.id === "search"')),
+        );
+      }, 'search shortcut from provider');
+      const activeHistoryView = historyView();
+      assert.ok(activeHistoryView);
+      const hvContents = activeHistoryView.webContents;
+      assert.equal(await providerOnscreen(), false);
+
+      await evalVoid(
+        hvContents,
+        'document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))',
+      );
+      await until(() => !activeHistoryView.getVisible(), 'history flyout dismissed');
+
+      await click('#history-toggle');
+      await until(
+        () => evalBool(hvContents, 'document.querySelector("#history").classList.contains("open")'),
+        'history flyout reopened',
+      );
+      const minSize = win.getMinimumSize();
+      const minWidth = minSize[0] ?? 980;
+      const minHeight = minSize[1] ?? 660;
+      win.setSize(minWidth, minHeight);
+      await until(
+        () => evalBool(shellContents, `window.innerWidth <= ${String(minWidth)}`),
+        'minimum shell width',
+      );
+      assert.equal(await providerOnscreen(), false);
+      assert.ok(
+        await evalBool(shellContents, 'document.documentElement.scrollWidth <= window.innerWidth'),
+      );
+      await evalVoid(
+        hvContents,
+        "const search = document.querySelector('#search'); search.value = 'no fixture matches'; search.dispatchEvent(new Event('input'))",
+      );
+      assert.equal(
+        await evalNumber(hvContents, 'document.querySelectorAll(".history-row").length'),
+        0,
+      );
+      await evalVoid(
+        hvContents,
+        "search.value = 'Local-only smoke'; search.dispatchEvent(new Event('input'))",
+      );
+      await evalVoid(hvContents, 'document.querySelector(".history-row").click()');
+      await until(
+        () =>
+          evalBool(
+            shellContents,
+            'Boolean(document.querySelector(".transcript .transcript-text"))',
+          ),
+        'local transcript',
+      );
+      assert.equal(await providerOnscreen(), false);
+      assert.equal(
+        await evalString(shellContents, 'document.querySelector(".transcript-text").textContent'),
+        marker,
+      );
+      await capture('archive.png');
+      await click('#archive-options');
+      await click('[data-action="rename"]');
+      await evalVoid(
+        shellContents,
+        "document.querySelector('#rename-input').value = 'Renamed fixture'; document.querySelector('#rename-form').requestSubmit()",
+      );
+      await until(
+        () =>
+          evalBool(
+            shellContents,
+            'document.querySelector(".transcript-heading h2").textContent === "Renamed fixture"',
+          ),
+        'renamed transcript heading',
+      );
+      assert.equal((await archive.get(id)).title, 'Renamed fixture');
+      await click('[data-action="return"]');
+      await checkBounds();
+      assert.equal(await evalString(contents, `${widget}.textContent`), 'Right edge');
+      assert.equal(current()?.contents, contents);
+      win.setSize(originalWidth, originalHeight);
+      await until(
+        () => evalBool(shellContents, `window.innerWidth === ${String(originalWidth)}`),
+        'restored shell width',
+      );
+      await checkBounds();
+      results.push(
+        'The inline widget keeps its selection across history, window resizing and return to the conversation.',
+      );
+    }
+
+    await checkFileAndDiagram(provider, contents, shellContents, until, current, capture, dispatch);
+    await evalVoid(contents, 'document.querySelector("#private-label").remove()');
+    await until(() => !state().current?.verified, `${provider} re-lock`);
+    await evalVoid(
+      shellContents,
+      "(() => { const draft = document.querySelector('#chat-draft'); draft.value = 'Keep my draft'; draft.dispatchEvent(new Event('input')); })()",
+    );
+    assert.ok(await evalBool(shellContents, 'document.querySelector(".send-chat").disabled'));
+    await click('#recover-chat');
+    await checkBounds();
+    assert.ok(
+      await evalBool(
+        shellContents,
+        "document.querySelector('#live-region').clientWidth > innerWidth * 0.9 && document.querySelector('.chat-bottom').hidden",
+      ),
+      'provider setup uses the available window',
+    );
+    await click('#close-panel');
+    await until(async () => !(await providerOnscreen()), 'private recovery view closed');
+    assert.equal(
+      await evalString(shellContents, 'document.querySelector("#chat-draft").value'),
+      'Keep my draft',
+    );
+    const prevented = await evalBool(
+      contents,
+      "(() => { const event = new MouseEvent('click', { bubbles: true, cancelable: true }); document.querySelector('[aria-label=\"Send message\"]').dispatchEvent(event); return event.defaultPrevented; })()",
+    );
+    assert.equal(prevented, true);
+
+    if (provider === CLAUDE_ID) {
+      await until(
+        () => evalBool(shellContents, '!document.querySelector("[data-action=paste-link]").hidden'),
+        'Claude sign-in action',
+      );
+      await evalVoid(shellContents, 'document.querySelector("[data-action=paste-link]").click()');
+      const submitLink = (url: string): Promise<void> =>
+        evalVoid(
+          shellContents,
+          `document.querySelector("#claude-link").value = ${JSON.stringify(url)}; document.querySelector("#claude-sign-in").requestSubmit()`,
+        );
+      await until(
+        async () => !(await providerOnscreen()),
+        'provider view is below the email-link dialog',
+      );
+      assert.ok(
+        await evalBool(
+          shellContents,
+          'document.querySelector("#claude-link-dialog").matches(":modal")',
+        ),
+      );
+      await capture('claude-email-link.png');
+      const previousURL = contents.getURL();
+      await submitLink('https://example.org/magic-link#fixture');
+      await until(
+        () =>
+          evalBool(
+            shellContents,
+            'Boolean(document.querySelector("#claude-link-error").textContent)',
+          ),
+        'inline sign-in error',
+      );
+      assert.equal(contents.getURL(), previousURL);
+      const link = 'https://claude.ai/magic-link?client=fixture#token%2Bfixture';
+      await submitLink(link);
+      await until(
+        () => contents.getURL() === link && Boolean(state().current?.verified),
+        'Claude email link in the original view',
+      );
+      await until(
+        () =>
+          evalBool(
+            shellContents,
+            '!document.querySelector("#claude-link-dialog").open && !document.querySelector("#claude-link").value',
+          ),
+        'sign-in field cleared',
+      );
+      assert.equal(state().current?.id, id);
+      results.push(
+        'Claude sign-in field rejects unrelated links and opens a fixture email link in the original session.',
+      );
+    }
+
+    await dispatch('resume', { id });
+    await until(() => Boolean(state().current?.verified), `${provider} fresh private session`);
+    await dispatch('prepare');
+    await until(
+      () => Boolean(state().current?.contextReady),
+      `${provider} replay context preparation`,
+    );
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `document.querySelector('#chat-draft').value.includes(${JSON.stringify(marker)})`,
+        ),
+      'saved context in unified draft',
+    );
+    const resumedSession = current();
+    assert.ok(resumedSession);
+    const pfx = resumedSession.prefix;
+    await evalVoid(
+      resumedSession.contents,
+      `(() => { const root = document.querySelector('#messages'); for (const [role, content] of ${JSON.stringify(
+        [
+          ['user', `${pfx}Continue, please.`],
+          ['assistant', 'Continuing with the saved context.'],
+        ],
+      )}) { const node = document.createElement('div'); node.setAttribute('data-message-author-role', role); node.textContent = content; root.append(node); } })()`,
+    );
+    await until(() => state().current?.count === 4, `${provider} resumed archive merge`);
+    await current()?.pending;
+    assert.equal((await archive.get(id)).messages[2]?.content, 'Continue, please.');
+    // Starting another native conversation must create a different local record,
+    // even when the provider pushes the new route before unmounting the old DOM.
+    if (provider !== MISTRAL_ID) {
+      await evalVoid(
+        resumedSession.contents,
+        "history.pushState({}, '', '/chat/11111111-1111-4111-8111-111111111111')",
+      );
+      await until(
+        () => current()?.nativeKey === '11111111-1111-4111-8111-111111111111',
+        `${provider} promotes native route key`,
+      );
+    } else {
+      assert.equal(current()?.nativeKey, 'temporary');
+    }
+    const secondRoute =
+      provider === MISTRAL_ID ? '/work' : '/chat/44444444-4444-4444-8444-444444444444';
+    const expectedSecondKey =
+      provider === MISTRAL_ID ? 'other:/work' : '44444444-4444-4444-8444-444444444444';
+    await evalVoid(
+      resumedSession.contents,
+      `history.pushState({}, '', ${JSON.stringify(secondRoute)})`,
+    );
+    await until(
+      () => state().current?.id !== id && current()?.nativeKey === expectedSecondKey,
+      `${provider} native new-chat boundary (A -> B)`,
+    );
+    const idAfterFirstRouteSwitch = state().current?.id;
+    assert.ok(idAfterFirstRouteSwitch && idAfterFirstRouteSwitch !== id);
+    await new Promise(resolve => setTimeout(resolve, 200));
+    assert.equal(state().current?.count, 0, `${provider} delayed DOM unmount leaked old messages`);
+    // Even if the provider navigates A -> empty B -> C (including Mistral /work/temporary-chat
+    // -> /work -> /work/temporary-chat) and remounts A's outgoing transcript under C,
+    // main and preload must keep ignoring it.
+    await evalVoid(
+      resumedSession.contents,
+      `(() => {
+        const root = document.querySelector('#messages');
+        window.__staleCopies = [...root.children].map(child => child.cloneNode(true));
+        root.replaceChildren();
+      })()`,
+    );
+    await new Promise(resolve => setTimeout(resolve, 200));
+    const thirdRoute =
+      provider === MISTRAL_ID
+        ? '/work/temporary-chat'
+        : '/chat/55555555-5555-4555-8555-555555555555';
+    const expectedThirdKey =
+      provider === MISTRAL_ID ? 'temporary' : '55555555-5555-4555-8555-555555555555';
+    await evalVoid(
+      resumedSession.contents,
+      `(() => {
+        history.pushState({}, '', ${JSON.stringify(thirdRoute)});
+        const root = document.querySelector('#messages');
+        const firstCopy = (window.__staleCopies || [])[0];
+        if (firstCopy) root.replaceChildren(firstCopy.cloneNode(true));
+      })()`,
+    );
+    await until(
+      () =>
+        state().current?.id !== idAfterFirstRouteSwitch &&
+        current()?.nativeKey === expectedThirdKey,
+      `${provider} consecutive route transition (empty B -> C)`,
+    );
+    await new Promise(resolve => setTimeout(resolve, 200));
+    assert.equal(
+      state().current?.count,
+      0,
+      `${provider} partial remounted outgoing prompt leaked into new chat`,
+    );
+    await evalVoid(
+      resumedSession.contents,
+      `(() => {
+        const root = document.querySelector('#messages');
+        const replyCopy = (window.__staleCopies || [])[1];
+        if (replyCopy) {
+          const extended = replyCopy.cloneNode(true);
+          extended.textContent = (extended.textContent || '') + ' Final sentence.';
+          root.append(extended);
+        }
+      })()`,
+    );
+    await new Promise(resolve => setTimeout(resolve, 200));
+    assert.equal(
+      state().current?.count,
+      0,
+      `${provider} quarantined remount leaked after reply gained text`,
+    );
+    await evalVoid(
+      resumedSession.contents,
+      `(() => {
+        const root = document.querySelector('#messages');
+        root.replaceChildren(...(window.__staleCopies || []));
+        delete window.__staleCopies;
+      })()`,
+    );
+    await new Promise(resolve => setTimeout(resolve, 200));
+    assert.equal(
+      state().current?.count,
+      0,
+      `${provider} remounted outgoing transcript leaked into new chat`,
+    );
+    await evalVoid(
+      resumedSession.contents,
+      `(() => {
+        const root = document.querySelector('#messages');
+        root.replaceChildren();
+        const node = document.createElement('div');
+        node.setAttribute('data-message-author-role', 'user');
+        node.textContent = 'Fresh native conversation';
+        root.append(node);
+      })()`,
+    );
+    await until(
+      () =>
+        state().current?.count === 1 &&
+        state().current?.messages[0]?.content === 'Fresh native conversation',
+      `${provider} captures fresh native chat after delayed DOM replacement`,
+    );
+    assert.equal((await archive.get(id)).messages.length, 4);
+    if (provider !== MISTRAL_ID) {
+      const secondId = state().current?.id;
+      await evalVoid(
+        resumedSession.contents,
+        "history.pushState({}, '', '/chat/22222222-2222-4222-8222-222222222222')",
+      );
+      await until(
+        () => current()?.nativeKey === '22222222-2222-4222-8222-222222222222',
+        `${provider} tracks native conversation key`,
+      );
+      await evalVoid(
+        resumedSession.contents,
+        "location.assign('/chat/33333333-3333-4333-8333-333333333333')",
+      );
+      await until(
+        () => state().current?.id !== secondId && Boolean(state().current?.verified),
+        `${provider} full-page conversation navigation creates a new local record`,
+      );
+      if (provider === CHATGPT_ID) {
+        const thirdId = state().current?.id;
+        assert.ok(thirdId);
+        await evalVoid(
+          resumedSession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<article data-testid="conversation-turn-1"><div data-message-author-role="user">Turn A1</div></article><article data-testid="conversation-turn-2"><div data-message-author-role="assistant"><div class="markdown"><p>Turn A2</p></div></div></article>';
+          })()`,
+        );
+        await until(
+          () => state().current?.count === 2 && state().current?.messages[1]?.content === 'Turn A2',
+          'ChatGPT captures positional turns before route switch',
+        );
+        await evalVoid(
+          resumedSession.contents,
+          `(() => {
+            history.pushState({}, '', '/c/44444444-4444-4444-8444-444444444444');
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<article data-testid="conversation-turn-1"><div data-message-author-role="user">Turn B1</div></article><article data-testid="conversation-turn-2"><div data-message-author-role="assistant"><div class="markdown"><p>Turn B2</p></div></div></article>';
+          })()`,
+        );
+        await until(
+          () =>
+            state().current?.id !== thirdId &&
+            state().current?.count === 2 &&
+            state().current?.messages[0]?.content === 'Turn B1' &&
+            state().current?.messages[1]?.content === 'Turn B2',
+          'ChatGPT captures replaced positional turns on native route switch',
+        );
+        const fourthId = state().current?.id;
+        assert.ok(fourthId);
+        await current()?.pending;
+        // Returning to chat A through /new (A -> /new -> A) must restore A's local record ID
+        // instead of promoting the blank /new conversation into a duplicate History entry, and
+        // preload must retain A's saved proof across saving B so flushing unchanged unverified A
+        // succeeds without unverified-dirty.
+        await evalVoid(
+          resumedSession.contents,
+          `(() => {
+            history.pushState({}, '', '/');
+            document.querySelector('#messages').replaceChildren();
+          })()`,
+        );
+        await until(
+          () => current()?.nativeKey === 'new' && state().current?.id !== fourthId,
+          'ChatGPT navigates to /new before returning to saved route A',
+        );
+        await evalVoid(
+          resumedSession.contents,
+          `(() => {
+            history.pushState({}, '', '/chat/33333333-3333-4333-8333-333333333333');
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<article data-testid="conversation-turn-1"><div data-message-author-role="user">Turn A1</div></article><article data-testid="conversation-turn-2"><div data-message-author-role="assistant"><div class="markdown"><p>Turn A2</p></div></div></article>';
+          })()`,
+        );
+        await until(
+          () => state().current?.id === thirdId && state().current?.count === 2,
+          'returning through /new restores original route A archive ID',
+        );
+        await evalVoid(
+          resumedSession.contents,
+          'document.querySelector("#private-label")?.remove()',
+        );
+        await until(
+          () => !state().current?.verified,
+          'ChatGPT loses private verification on restored A',
+        );
+        await dispatch('check');
+        await new Promise(resolve => setTimeout(resolve, 200));
+        assert.equal(state().current?.verified, false);
+        await dispatch('new', { provider: CHATGPT_ID });
+        await until(
+          () => Boolean(state().current?.verified && state().current?.count === 0),
+          'switch succeeds on unchanged unverified route A after saving B and returning through /new',
+        );
+        // End-to-end Finding 2 check: on route A capture "Please summarize." + outgoing reply,
+        // switch to B, send a multiline draft ending in "Please summarize.", render B's collapsed
+        // echo (clearing main's pending delivery), then render B's distinct reply and verify main
+        // archives both turns cleanly.
+        const collapsedSession = current();
+        assert.ok(collapsedSession);
+        await evalVoid(
+          collapsedSession.contents,
+          `(() => {
+            history.pushState({}, '', '/c/55555555-5555-4555-8555-555555555555');
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="ca1">Please summarize.</div><div data-message-author-role="assistant" data-message-id="ca2">Sure, here is A summary.</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            current()?.nativeKey === '55555555-5555-4555-8555-555555555555' &&
+            state().current?.count === 2,
+          'captures outgoing chat A before collapsed-echo transition',
+        );
+        const collapsedAId = state().current?.id;
+        assert.ok(collapsedAId);
+        await current()?.pending;
+        await evalVoid(
+          collapsedSession.contents,
+          `(() => {
+            history.pushState({}, '', '/c/66666666-6666-4666-8666-666666666666');
+            document.querySelector('#messages').replaceChildren();
+          })()`,
+        );
+        await until(
+          () =>
+            current()?.nativeKey === '66666666-6666-4666-8666-666666666666' &&
+            state().current?.count === 0,
+          'switches to empty chat B for collapsed-echo send',
+        );
+        const collapsedBId = state().current?.id;
+        assert.ok(collapsedBId);
+        await evalVoid(collapsedSession.contents, 'window.fixtureDelay = 60000');
+        await dispatch('send', {
+          id: collapsedBId,
+          text: 'Multiline intro for B.\n\nPlease summarize.',
+        });
+        await evalVoid(
+          collapsedSession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="cb1">Please summarize.</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            state().current?.id === collapsedBId &&
+            state().current?.count === 1 &&
+            !state().current?.sending &&
+            state().current?.messages[0]?.content === 'Multiline intro for B.\n\nPlease summarize.',
+          'main acknowledges collapsed echo on B and restores multiline draft',
+        );
+        await evalVoid(
+          collapsedSession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            const reply = document.createElement('div');
+            reply.setAttribute('data-message-author-role', 'assistant');
+            reply.setAttribute('data-message-id', 'cb2');
+            reply.textContent = 'Distinct reply for chat B.';
+            root.append(reply);
+          })()`,
+        );
+        await until(
+          () =>
+            state().current?.id === collapsedBId &&
+            state().current?.count === 2 &&
+            state().current?.messages[1]?.content === 'Distinct reply for chat B.',
+          'main accepts B reply after acknowledging collapsed prompt echo',
+        );
+        await evalVoid(collapsedSession.contents, 'window.fixtureDelay = 50');
+        // Rename cached inactive route A while simultaneously returning to A and saving new
+        // messages: the archive must retain both the new title and all 4 messages.
+        const renameCachedA = dispatch('rename', {
+          id: collapsedAId,
+          title: 'Renamed cached route A',
+        });
+        await evalVoid(
+          collapsedSession.contents,
+          `(() => {
+            history.pushState({}, '', '/c/55555555-5555-4555-8555-555555555555');
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="ca1">Please summarize.</div><div data-message-author-role="assistant" data-message-id="ca2">Sure, here is A summary.</div><div data-message-author-role="user" data-message-id="ca3">Follow-up on cached A</div><div data-message-author-role="assistant" data-message-id="ca4">New cached route A reply</div>';
+          })()`,
+        );
+        await renameCachedA;
+        await until(
+          () => state().current?.id === collapsedAId && state().current?.count === 4,
+          'cached route A captures new turns alongside concurrent rename',
+        );
+        await current()?.pending;
+        const renamedCachedA = await archive.get(collapsedAId);
+        assert.equal(renamedCachedA.title, 'Renamed cached route A');
+        assert.equal(renamedCachedA.messages.length, 4);
+        assert.equal(renamedCachedA.messages[3]?.content, 'New cached route A reply');
+
+        // Returning to cached route A with a virtualized tail viewport showing ONLY the latest
+        // exchange [ca3, ca4-updated] where ca3's text also appeared on an outgoing route must
+        // recognize ca3/ca4 ownership at their saved positions and persist the updated reply.
+        await evalVoid(
+          collapsedSession.contents,
+          `(() => {
+            history.pushState({}, '', '/c/77777777-7777-4777-8777-777777777777');
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="cc1">Distinct prompt C1</div><div data-message-author-role="assistant" data-message-id="cc2">Distinct reply C1</div><div data-message-author-role="user" data-message-id="cc3">Follow-up on cached A</div><div data-message-author-role="assistant" data-message-id="cc4">Reply on route C</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            current()?.nativeKey === '77777777-7777-4777-8777-777777777777' &&
+            state().current?.count === 4,
+          'captures outgoing route C with shared prompt text',
+        );
+        await evalVoid(
+          collapsedSession.contents,
+          `(() => {
+            history.pushState({}, '', '/c/55555555-5555-4555-8555-555555555555');
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="ca3">Follow-up on cached A</div><div data-message-author-role="assistant" data-message-id="ca4">Updated virtualized reply on A</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            state().current?.id === collapsedAId &&
+            state().current?.count === 4 &&
+            state().current?.messages[3]?.content === 'Updated virtualized reply on A',
+          'restored cached route A updates virtualized tail reply when prompt overlaps outgoing route',
+        );
+        await current()?.pending;
+        assert.equal(
+          (await archive.get(collapsedAId)).messages[3]?.content,
+          'Updated virtualized reply on A',
+        );
+        // Round 21 Finding 1: opening an ordinary (unverified) ChatGPT history route after
+        // saving a private exchange at / must not block local History reads, reload, or switching.
+        await dispatch('new', { provider: CHATGPT_ID });
+        await until(
+          () => Boolean(state().current?.verified && state().current?.count === 0),
+          'opens fresh ChatGPT Temporary Chat at / before ordinary history check',
+        );
+        const tempSession = current();
+        assert.ok(tempSession);
+        const tempId = state().current?.id;
+        assert.ok(tempId);
+        await evalVoid(
+          tempSession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="tmp-u1">Private temporary prompt</div><div data-message-author-role="assistant" data-message-id="tmp-a1">Private temporary reply</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            state().current?.id === tempId &&
+            state().current?.count === 2 &&
+            state().current?.messages[1]?.content === 'Private temporary reply',
+          'saves ChatGPT Temporary Chat exchange at /',
+        );
+        await current()?.pending;
+        await evalVoid(
+          tempSession.contents,
+          `(() => {
+            history.pushState({}, '', '/c/88888888-8888-4888-8888-888888888888');
+            document.querySelector('#private-label')?.remove();
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="ord-u1">Ordinary history prompt</div><div data-message-author-role="assistant" data-message-id="ord-a1">Ordinary history reply</div>';
+          })()`,
+        );
+        await until(
+          () => !state().current?.verified,
+          'ordinary ChatGPT history route is unverified',
+        );
+        const readSaved = await dispatch('read', { id: tempId });
+        assert.equal(readSaved.messages[1]?.content, 'Private temporary reply');
+        await dispatch('reload');
+        await until(() => !current()?.loading, 'reload succeeds on ordinary ChatGPT history route');
+        await dispatch('new', { provider: CHATGPT_ID });
+        await until(
+          () => Boolean(state().current?.verified && state().current?.count === 0),
+          'switching succeeds from ordinary ChatGPT history route',
+        );
+        // Round 21 Finding 2: redirecting from a saved ChatGPT Temporary Chat at / to
+        // auth.openai.com must drain queued saves and allow local reads and switching without timeout.
+        const authRedirectSession = current();
+        assert.ok(authRedirectSession);
+        const authSavedId = state().current?.id;
+        assert.ok(authSavedId);
+        await evalVoid(
+          authRedirectSession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="auth-u1">Before sign-in redirect</div><div data-message-author-role="assistant" data-message-id="auth-a1">Saved before sign-in redirect</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            state().current?.id === authSavedId &&
+            state().current?.count === 2 &&
+            state().current?.messages[1]?.content === 'Saved before sign-in redirect',
+          'saves ChatGPT Temporary Chat before sign-in redirect',
+        );
+        await current()?.pending;
+        await evalVoid(
+          authRedirectSession.contents,
+          "location.assign('https://auth.openai.com/u/login')",
+        );
+        await until(
+          () => current()?.contents.getURL().startsWith('https://auth.openai.com/') === true,
+          'navigates to auth.openai.com sign-in page',
+        );
+        const readAfterRedirect = await dispatch('read', { id: authSavedId });
+        assert.equal(readAfterRedirect.messages[1]?.content, 'Saved before sign-in redirect');
+        await dispatch('new', { provider: CHATGPT_ID });
+        await until(
+          () => Boolean(state().current?.verified && state().current?.count === 0),
+          'switching succeeds from auth.openai.com redirect without snapshot timeout',
+        );
+        // Round 22 Finding 2: a sign-in redirect before echo must preserve the submitted prompt
+        // as recoverable missing text through sign-in and back to the provider.
+        const authPendingSession = current();
+        assert.ok(authPendingSession);
+        await evalVoid(authPendingSession.contents, 'window.fixtureDelay = 14000');
+        await dispatch('send', {
+          id: authPendingSession.record.id,
+          text: 'Recoverable prompt across sign-in',
+        });
+        await evalVoid(
+          authPendingSession.contents,
+          "location.assign('https://auth.openai.com/u/login')",
+        );
+        await until(
+          () =>
+            current()?.contents.getURL().startsWith('https://auth.openai.com/') === true &&
+            state().current?.missingMessage === 'Recoverable prompt across sign-in',
+          'sign-in redirect preserves unacknowledged prompt as missingMessage',
+        );
+        await evalVoid(
+          authPendingSession.contents,
+          "location.assign('https://chatgpt.com/?temporary-chat=true')",
+        );
+        await until(
+          () =>
+            Boolean(state().current?.verified) &&
+            state().current?.missingMessage === 'Recoverable prompt across sign-in',
+          'returning from sign-in keeps recoverable prompt available',
+        );
+        // Round 22 Finding 1: promoting /new -> /chat/<id> while a partial reply finishes and
+        // private verification disappears must block premature truncation until re-verified.
+        await dispatch('new', { provider: CLAUDE_ID });
+        await until(
+          () => Boolean(state().current?.verified && state().current?.count === 0),
+          'opens fresh Claude Incognito at /new for promotion truncation check',
+        );
+        const promoSession = current();
+        assert.ok(promoSession);
+        const promoId = state().current?.id;
+        assert.ok(promoId);
+        await evalVoid(
+          promoSession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="p-u1">Explain promotion</div><div data-message-author-role="assistant" data-message-id="p-a1">First half of reply</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            state().current?.id === promoId &&
+            state().current?.count === 2 &&
+            state().current?.messages[1]?.content === 'First half of reply',
+          'saves partial reply on Claude /new',
+        );
+        await current()?.pending;
+        await evalVoid(
+          promoSession.contents,
+          `(() => {
+            history.pushState({}, '', '/chat/99999999-9999-4999-8999-999999999999');
+            document.querySelector('#private-label')?.remove();
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="p-u1">Explain promotion</div><div data-message-author-role="assistant" data-message-id="p-a1">First half of reply and second half</div>';
+          })()`,
+        );
+        await until(
+          () => !state().current?.verified,
+          'Claude loses private indicator when promoted to permanent URL',
+        );
+        await assert.rejects(
+          () => dispatch('read', { id: promoId }),
+          /Private mode could not be verified/,
+          'refuses to flush truncated reply when promoted route drops private verification',
+        );
+        // Round 34 MAJOR 2 & Round 35 MINOR 5: an unrelated saved conversation in History must
+        // remain readable, renamable, and exportable even when the active live conversation is
+        // unverified-dirty or has a held pending write.
+        const unrelatedSaved = state().records.find(r => r.id !== promoId);
+        assert.ok(unrelatedSaved, 'expected an earlier saved conversation for History check');
+        const readUnrelated = await dispatch('read', { id: unrelatedSaved.id });
+        assert.equal(readUnrelated.id, unrelatedSaved.id);
+        const renamedUnrelatedTitle = 'History rename during unverified chat';
+        await dispatch('rename', { id: unrelatedSaved.id, title: renamedUnrelatedTitle });
+        assert.equal(
+          state().records.find(r => r.id === unrelatedSaved.id)?.title,
+          renamedUnrelatedTitle,
+          'renaming an unrelated saved conversation succeeds while active chat is unverified-dirty',
+        );
+        const exportTempPath = path.join(
+          os.tmpdir(),
+          `just-chat-smoke-export-${String(Date.now())}.md`,
+        );
+        const originalShowSaveDialog = dialog.showSaveDialog.bind(dialog);
+        dialog.showSaveDialog = (): Promise<SaveDialogReturnValue> =>
+          Promise.resolve({ canceled: false, filePath: exportTempPath });
+        try {
+          await dispatch('export', { id: unrelatedSaved.id });
+          const exportedMarkdown = await readFile(exportTempPath, 'utf8');
+          assert.ok(
+            exportedMarkdown.includes(`# ${renamedUnrelatedTitle}`),
+            'exported Markdown includes the selected saved record title',
+          );
+          const firstUnrelatedMessage = readUnrelated.messages[0]?.content ?? '';
+          assert.ok(
+            firstUnrelatedMessage.length > 0 && exportedMarkdown.includes(firstUnrelatedMessage),
+            'exported Markdown contains the selected saved record content',
+          );
+        } finally {
+          dialog.showSaveDialog = originalShowSaveDialog;
+          await rm(exportTempPath, { force: true });
+        }
+        // Round 35 MAJOR 3 & Round 36 MAJOR 3 / MINOR 1: held pending writes on an unrelated
+        // record must never block History read/rename/retry, and each check is deadline-bounded so
+        // cleanup always runs in finally.
+        const withDeadline = async <T>(
+          promise: Promise<T>,
+          ms: number,
+          label: string,
+        ): Promise<T> => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            return await Promise.race([
+              promise,
+              new Promise<never>((_resolve, reject) => {
+                timer = setTimeout(() => {
+                  reject(new Error(`Timed out after ${String(ms)}ms: ${label}`));
+                }, ms);
+              }),
+            ]);
+          } finally {
+            clearTimeout(timer);
+          }
+        };
+        let releaseLiveWriteGate: (() => void) | undefined;
+        const liveWriteGate = new Promise<void>(resolve => {
+          releaseLiveWriteGate = resolve;
+        });
+        promoSession.pendingByRecord.set(promoId, liveWriteGate);
+        promoSession.pending = promoSession.pending.then(() => liveWriteGate);
+        try {
+          const readWhileLiveWriteHeld = await withDeadline(
+            dispatch('read', { id: unrelatedSaved.id }),
+            2000,
+            'read unrelated saved chat while active write held',
+          );
+          assert.equal(readWhileLiveWriteHeld.id, unrelatedSaved.id);
+          await withDeadline(
+            dispatch('rename', {
+              id: unrelatedSaved.id,
+              title: 'History rename while unrelated write held',
+            }),
+            2000,
+            'rename unrelated saved chat while active write held',
+          );
+          assert.equal(
+            state().records.find(r => r.id === unrelatedSaved.id)?.title,
+            'History rename while unrelated write held',
+            'unrelated History read and rename complete without waiting for held live write',
+          );
+          // Round 36 MAJOR 3 path B: retrying a failed save on an inactive record must only drain
+          // that record, not the held active record.
+          const unrelatedRecordForRetry = await archive.get(unrelatedSaved.id);
+          promoSession.failedRecords.set(unrelatedSaved.id, {
+            revision: promoSession.saveRevision + 1,
+            record: unrelatedRecordForRetry,
+          });
+          const readAfterScopedRetry = await withDeadline(
+            dispatch('read', { id: unrelatedSaved.id }),
+            2000,
+            'scoped failed-save retry on inactive record while active write held',
+          );
+          assert.equal(readAfterScopedRetry.id, unrelatedSaved.id);
+          assert.equal(promoSession.failedRecords.has(unrelatedSaved.id), false);
+        } finally {
+          promoSession.failedRecords.delete(unrelatedSaved.id);
+          promoSession.pendingByRecord.delete(promoId);
+          releaseLiveWriteGate?.();
+        }
+        await evalVoid(
+          promoSession.contents,
+          `(() => {
+            const badge = document.createElement('span');
+            badge.id = 'private-label';
+            badge.textContent = 'Incognito chat';
+            document.querySelector('header')?.append(badge);
+          })()`,
+        );
+        await until(
+          () =>
+            Boolean(state().current?.verified) &&
+            state().current?.messages[1]?.content === 'First half of reply and second half',
+          'captures full promoted reply once private indicator returns',
+        );
+        const readFullPromo = await dispatch('read', { id: promoId });
+        assert.equal(readFullPromo.messages[1]?.content, 'First half of reply and second half');
+        // Round 36 MAJOR 3 path A: holding a write on inactive chat A in the same guest must not
+        // block active-record History read or rename on chat B.
+        await evalVoid(
+          promoSession.contents,
+          `(() => {
+            history.pushState({}, '', '/chat/99999999-9999-4999-8999-888888888888');
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="sb-u1">Chat B prompt</div><div data-message-author-role="assistant" data-message-id="sb-a1">Chat B reply</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            current()?.nativeKey === '99999999-9999-4999-8999-888888888888' &&
+            state().current?.messages[1]?.content === 'Chat B reply',
+          'saves Chat B in same guest before scoped active read-flush check',
+        );
+        await current()?.pending;
+        const chatBId = state().current?.id;
+        assert.ok(chatBId && chatBId !== promoId);
+        let releaseInactiveWriteGate: (() => void) | undefined;
+        const inactiveWriteGate = new Promise<void>(resolve => {
+          releaseInactiveWriteGate = resolve;
+        });
+        promoSession.pendingByRecord.set(promoId, inactiveWriteGate);
+        promoSession.pending = promoSession.pending.then(() => inactiveWriteGate);
+        try {
+          const readChatB = await withDeadline(
+            dispatch('read', { id: chatBId }),
+            2000,
+            'active-record read flush on Chat B while inactive Chat A write held',
+          );
+          assert.equal(readChatB.messages[1]?.content, 'Chat B reply');
+          await withDeadline(
+            dispatch('rename', { id: chatBId, title: 'Chat B renamed while Chat A write held' }),
+            2000,
+            'active-record rename on Chat B while inactive Chat A write held',
+          );
+          assert.equal(
+            state().records.find(r => r.id === chatBId)?.title,
+            'Chat B renamed while Chat A write held',
+          );
+        } finally {
+          promoSession.pendingByRecord.delete(promoId);
+          releaseInactiveWriteGate?.();
+        }
+        // Round 23 Finding 1: same-host sign-in redirects (/login on Claude & Mistral) must also
+        // preserve unacknowledged prompts across sign-in and back to the provider.
+        for (const [sameHostProvider, loginUrl, returnUrl] of [
+          [CLAUDE_ID, 'https://claude.ai/login', 'https://claude.ai/new?incognito'],
+          [
+            MISTRAL_ID,
+            'https://chat.mistral.ai/login',
+            'https://chat.mistral.ai/work/temporary-chat',
+          ],
+        ] as const) {
+          await dispatch('new', { provider: sameHostProvider });
+          await until(
+            () => Boolean(state().current?.verified && state().current?.count === 0),
+            `opens ${sameHostProvider} before same-host sign-in prompt preservation check`,
+          );
+          const sameHostSession = current();
+          assert.ok(sameHostSession);
+          await evalVoid(sameHostSession.contents, 'window.fixtureDelay = 14000');
+          const promptText = `Recoverable ${sameHostProvider} prompt across /login`;
+          await dispatch('send', { id: sameHostSession.record.id, text: promptText });
+          await evalVoid(sameHostSession.contents, `location.assign(${JSON.stringify(loginUrl)})`);
+          await until(
+            () =>
+              current()?.contents.getURL().startsWith(loginUrl) === true &&
+              state().current?.missingMessage === promptText,
+            `${sameHostProvider} /login preserves unacknowledged prompt as missingMessage`,
+          );
+          await evalVoid(sameHostSession.contents, `location.assign(${JSON.stringify(returnUrl)})`);
+          await until(
+            () =>
+              Boolean(state().current?.verified) && state().current?.missingMessage === promptText,
+            `returning from ${sameHostProvider} /login keeps recoverable prompt available`,
+          );
+        }
+        // Round 23 Finding 2: repeating an earlier prompt in an existing conversation and
+        // redirecting to sign-in before the repeat echoes must keep Edit message visible on return.
+        await dispatch('new', { provider: CLAUDE_ID });
+        await until(
+          () => Boolean(state().current?.verified && state().current?.count === 0),
+          'opens Claude before repeat-prompt sign-in recovery check',
+        );
+        const repeatSession = current();
+        assert.ok(repeatSession);
+        await evalVoid(
+          repeatSession.contents,
+          `(() => {
+            history.pushState({}, '', '/chat/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="rep-u1">Repeat prompt</div><div data-message-author-role="assistant" data-message-id="rep-a1">First repeat reply</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            current()?.nativeKey === 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' &&
+            state().current?.count === 2,
+          'saves initial repeat prompt on persistent Claude route',
+        );
+        await current()?.pending;
+        await evalVoid(repeatSession.contents, 'window.fixtureDelay = 14000');
+        await dispatch('send', { id: repeatSession.record.id, text: 'Repeat prompt' });
+        await evalVoid(repeatSession.contents, "location.assign('https://claude.ai/login')");
+        await until(
+          () =>
+            current()?.contents.getURL().startsWith('https://claude.ai/login') === true &&
+            state().current?.missingMessage === 'Repeat prompt',
+          'preserves repeat prompt on /login',
+        );
+        await evalVoid(
+          repeatSession.contents,
+          "location.assign('https://claude.ai/chat/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')",
+        );
+        await until(
+          () =>
+            Boolean(state().current?.verified) &&
+            current()?.nativeKey === 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          'returns to existing Claude route after sign-in',
+        );
+        await evalVoid(
+          repeatSession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="rep-u1">Repeat prompt</div><div data-message-author-role="assistant" data-message-id="rep-a1">First repeat reply</div>';
+          })()`,
+        );
+        await new Promise(resolve => setTimeout(resolve, 350));
+        assert.equal(
+          state().current?.missingMessage,
+          'Repeat prompt',
+          'earlier identical turn must not clear unsent repeat recovery after sign-in',
+        );
+        // Round 23 Finding 3: Continue in new chat -> prepare -> send -> sign-in redirect -> return
+        // must keep the resumed archive ID, prepared context, and full follow-up prompt.
+        const resumedArchiveId = tempId;
+        await dispatch('resume', { id: resumedArchiveId });
+        await until(
+          () => Boolean(state().current?.verified && state().current?.id === resumedArchiveId),
+          'opens resumed archive before sign-in redirect check',
+        );
+        await dispatch('prepare');
+        await until(
+          () => Boolean(state().current?.contextReady && state().current?.preparedPrefix),
+          'prepares saved messages prefix before sign-in redirect check',
+        );
+        const resumedPrefix = state().current?.preparedPrefix ?? '';
+        assert.ok(resumedPrefix.includes('Private temporary reply'));
+        const resumedBeforeAuth = current();
+        assert.ok(resumedBeforeAuth);
+        await evalVoid(resumedBeforeAuth.contents, 'window.fixtureDelay = 14000');
+        const resumedPayload = `${resumedPrefix}Resumed follow-up across sign-in`;
+        await dispatch('send', { id: resumedArchiveId, text: resumedPayload });
+        await evalVoid(
+          resumedBeforeAuth.contents,
+          "location.assign('https://auth.openai.com/u/login')",
+        );
+        await until(
+          () =>
+            current()?.contents.getURL().startsWith('https://auth.openai.com/') === true &&
+            state().current?.id === resumedArchiveId &&
+            state().current?.missingMessage === resumedPayload,
+          'sign-in redirect preserves resumed archive ID and full prepared follow-up',
+        );
+        await evalVoid(
+          resumedBeforeAuth.contents,
+          "location.assign('https://chatgpt.com/?temporary-chat=true')",
+        );
+        await until(
+          () =>
+            Boolean(state().current?.verified) &&
+            state().current?.id === resumedArchiveId &&
+            state().current?.contextReady === true &&
+            state().current?.preparedPrefix === '' &&
+            state().current?.missingMessage === resumedPayload,
+          'returning from sign-in keeps resumed archive ID, contextReady, and Edit message payload',
+        );
+        await dispatch('send', { id: resumedArchiveId, text: resumedPayload });
+        await until(
+          () =>
+            Boolean(
+              state().current?.id === resumedArchiveId &&
+              state().current?.messages.some(m => m.content === 'Resumed follow-up across sign-in'),
+            ),
+          'resending recovered resumed follow-up appends to original archive ID',
+        );
+        await current()?.pending;
+        assert.ok(
+          (await archive.get(resumedArchiveId)).messages.some(
+            m => m.content === 'Resumed follow-up across sign-in',
+          ),
+        );
+        // Round 22, 23 & 28 MINOR: navigating to an auth origin while the provider renderer is
+        // blocked during an active flush must release the flush early via did-start-navigation (< 950ms).
+        await dispatch('new', { provider: CHATGPT_ID });
+        await until(
+          () => Boolean(state().current?.verified && state().current?.count === 0),
+          'opens ChatGPT before active-flush auth redirect check',
+        );
+        const midFlushSession = current();
+        assert.ok(midFlushSession);
+        const midFlushId = state().current?.id;
+        assert.ok(midFlushId);
+        await evalVoid(
+          midFlushSession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="mf-u1">Mid-flush prompt</div><div data-message-author-role="assistant" data-message-id="mf-a1">Mid-flush reply</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            state().current?.id === midFlushId &&
+            state().current?.messages[1]?.content === 'Mid-flush reply',
+          'saves exchange before mid-flush auth redirect',
+        );
+        await current()?.pending;
+        void midFlushSession.contents
+          .executeJavaScript(
+            '(() => { const end = Date.now() + 2500; while (Date.now() < end) {} })()',
+          )
+          .catch(() => undefined);
+        await new Promise(resolve => setTimeout(resolve, 60));
+        const flushStartedAt = Date.now();
+        const flushReadPromise = dispatch('read', { id: midFlushId });
+        await new Promise(resolve => setTimeout(resolve, 80));
+        void midFlushSession.contents
+          .loadURL('https://auth.openai.com/u/login?delay=1500')
+          .catch(() => undefined);
+        const midFlushRead = await flushReadPromise;
+        const flushElapsedMs = Date.now() - flushStartedAt;
+        assert.equal(midFlushRead.messages[1]?.content, 'Mid-flush reply');
+        assert.ok(
+          flushElapsedMs < 950,
+          `expected mid-flush auth navigation to release flush at navigation start before commit/timeout (took ${String(flushElapsedMs)}ms)`,
+        );
+        await until(
+          () => current()?.contents.getURL().startsWith('https://auth.openai.com/') === true,
+          'auth redirect finishes after mid-flush read release',
+        );
+        // Round 24 Finding 1: Mistral resumed Temporary Chat completing one follow-up then hitting
+        // /login before the next prompt echoes must keep the same archive ID when resent.
+        await dispatch('new', { provider: MISTRAL_ID });
+        await until(
+          () => Boolean(state().current?.verified && state().current?.count === 0),
+          'opens Mistral Temporary Chat before resumed split check',
+        );
+        const mistralSeedSession = current();
+        assert.ok(mistralSeedSession);
+        const mistralResumedId = state().current?.id;
+        assert.ok(mistralResumedId);
+        await evalVoid(
+          mistralSeedSession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="ms-u1">Initial Mistral prompt</div><div data-message-author-role="assistant" data-message-id="ms-a1">Initial Mistral reply</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            state().current?.id === mistralResumedId &&
+            state().current?.messages[1]?.content === 'Initial Mistral reply',
+          'saves initial Mistral archive before resume',
+        );
+        await current()?.pending;
+        await dispatch('resume', { id: mistralResumedId });
+        await until(
+          () => Boolean(state().current?.verified && state().current?.id === mistralResumedId),
+          'resumes Mistral archive',
+        );
+        await dispatch('prepare');
+        await until(
+          () => Boolean(state().current?.contextReady && state().current?.preparedPrefix),
+          'prepares Mistral resume prefix',
+        );
+        const mistralPrefix = state().current?.preparedPrefix ?? '';
+        await dispatch('send', {
+          id: mistralResumedId,
+          text: `${mistralPrefix}First resumed Mistral follow-up`,
+        });
+        await until(
+          () =>
+            state().current?.id === mistralResumedId &&
+            state().current?.count === 4 &&
+            !state().current?.generating,
+          'completes first follow-up on resumed Mistral archive',
+        );
+        await current()?.pending;
+        const mistralBeforeLogin = current();
+        assert.ok(mistralBeforeLogin);
+        await evalVoid(mistralBeforeLogin.contents, 'window.fixtureDelay = 14000');
+        await dispatch('send', {
+          id: mistralResumedId,
+          text: 'Second resumed Mistral follow-up',
+        });
+        await evalVoid(
+          mistralBeforeLogin.contents,
+          "location.assign('https://chat.mistral.ai/login')",
+        );
+        await until(
+          () =>
+            Boolean(
+              current()?.contents.getURL().startsWith('https://chat.mistral.ai/login') === true &&
+              state().current?.id === mistralResumedId &&
+              state().current?.missingMessage.includes('First resumed Mistral follow-up') &&
+              state().current?.missingMessage.endsWith('Second resumed Mistral follow-up'),
+            ),
+          'Mistral /login preserves resumed archive ID and context-prefixed second follow-up prompt',
+        );
+        // Round 25 Finding 3: returning via intermediate /work before /work/temporary-chat must
+        // keep the resumed archive ID and context-prefixed recoverable follow-up.
+        await evalVoid(
+          mistralBeforeLogin.contents,
+          "location.assign('https://chat.mistral.ai/work')",
+        );
+        await until(
+          () =>
+            Boolean(
+              current()?.contents.getURL().endsWith('/work') === true &&
+              state().current?.id === mistralResumedId &&
+              state().current?.missingMessage.endsWith('Second resumed Mistral follow-up'),
+            ),
+          'intermediate /work keeps resumed archive ID and recoverable follow-up',
+        );
+        await evalVoid(
+          mistralBeforeLogin.contents,
+          "location.assign('https://chat.mistral.ai/work/temporary-chat')",
+        );
+        await until(
+          () =>
+            Boolean(
+              state().current?.verified &&
+              state().current?.id === mistralResumedId &&
+              state().current?.missingMessage.includes('First resumed Mistral follow-up') &&
+              state().current?.missingMessage.endsWith('Second resumed Mistral follow-up'),
+            ),
+          'returning from Mistral /login -> /work -> Temporary Chat keeps resumed archive ID and full context-prefixed follow-up',
+        );
+        // Round 25 Finding 2: sending the recovered missingMessage delivers prior context + follow-up
+        const recoveredMistralDraft = state().current?.missingMessage ?? '';
+        assert.ok(recoveredMistralDraft.includes('Initial Mistral reply'));
+        assert.ok(recoveredMistralDraft.includes('First resumed Mistral follow-up'));
+        await dispatch('send', {
+          id: mistralResumedId,
+          text: recoveredMistralDraft,
+        });
+        await until(
+          () =>
+            Boolean(
+              state().current?.id === mistralResumedId &&
+              state().current?.count === 6 &&
+              state().current?.messages.some(m => m.content === 'Second resumed Mistral follow-up'),
+            ),
+          'resending second Mistral follow-up with context stays in the original resumed archive',
+        );
+        await current()?.pending;
+        assert.equal((await archive.get(mistralResumedId)).messages.length, 6);
+        // Round 24 Findings 2, 3, 4 & Round 25 Finding 1: HTTP 302 from /login -> Google OAuth
+        // and /sso -> Google OAuth with prompt=select_account must not be cancelled.
+        await dispatch('new', { provider: CLAUDE_ID });
+        await until(
+          () => Boolean(state().current?.verified && state().current?.count === 0),
+          'opens Claude before magic-link and OAuth recovery checks',
+        );
+        const claudeFlowSession = current();
+        assert.ok(claudeFlowSession);
+        await evalVoid(
+          claudeFlowSession.contents,
+          `(() => {
+            history.pushState({}, '', '/chat/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="cf-u1">Original Claude prompt</div><div data-message-author-role="assistant" data-message-id="cf-a1">Original Claude reply</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            current()?.nativeKey === 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' &&
+            state().current?.count === 2,
+          'saves persistent Claude chat before /login -> OAuth -> /magic-link check',
+        );
+        await current()?.pending;
+        await evalVoid(claudeFlowSession.contents, 'window.fixtureDelay = 14000');
+        await dispatch('send', {
+          id: claudeFlowSession.record.id,
+          text: 'Follow-up across magic link',
+        });
+        // Round 25 Finding 1a: HTTP 302 directly from /login to Google OAuth account chooser
+        await claudeFlowSession.contents.loadURL('https://claude.ai/login?redirect=google');
+        await until(
+          () =>
+            current()
+              ?.contents.getURL()
+              .startsWith('https://accounts.google.com/o/oauth2/v2/auth') === true &&
+            state().current?.missingMessage === 'Follow-up across magic link',
+          'HTTP 302 from /login to Google OAuth account chooser loads without cancellation',
+        );
+        // Round 25 Finding 1b & Round 26 Finding 1: Google OAuth 302 from /o/oauth2/v2/auth to
+        // /v3/signin/identifier with prompt=select_account still present must succeed.
+        await claudeFlowSession.contents.loadURL(
+          'https://accounts.google.com/o/oauth2/v2/auth?client_id=test&prompt=select_account&response_type=code&step=identifier',
+        );
+        await until(
+          () =>
+            current()
+              ?.contents.getURL()
+              .startsWith('https://accounts.google.com/v3/signin/identifier') === true &&
+            state().current?.missingMessage === 'Follow-up across magic link',
+          'Google OAuth 302 to /v3/signin/identifier with prompt=select_account succeeds',
+        );
+        // Round 24 Finding 2: /magic-link stays inside sign-in and keeps recovery until returning to /chat/<id>
+        await claudeFlowSession.contents.loadURL('https://claude.ai/magic-link?token=fixture');
+        await until(
+          () =>
+            current()?.contents.getURL().startsWith('https://claude.ai/magic-link') === true &&
+            state().current?.missingMessage === 'Follow-up across magic link',
+          'Claude /magic-link preserves pending follow-up',
+        );
+        await claudeFlowSession.contents.loadURL(
+          'https://claude.ai/chat/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        );
+        await until(
+          () =>
+            Boolean(state().current?.verified) &&
+            current()?.nativeKey === 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' &&
+            state().current?.missingMessage === 'Follow-up across magic link',
+          'returning to persistent Claude chat after /magic-link preserves pending follow-up',
+        );
+        // Finding 3: once the returning transcript contains the delivered follow-up, Edit message clears
+        await evalVoid(
+          claudeFlowSession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="cf-u1">Original Claude prompt</div><div data-message-author-role="assistant" data-message-id="cf-a1">Original Claude reply</div><div data-message-author-role="user" data-message-id="cf-u2">Follow-up across magic link</div><div data-message-author-role="assistant" data-message-id="cf-a2">Delivered reply after sign-in</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            state().current?.count === 4 &&
+            state().current?.missingMessage === '' &&
+            state().current?.deliveryIssue === '',
+          'delivered follow-up in returning transcript clears auth recovery Edit message',
+        );
+        // Round 26 Finding 2 & MINOR 4: direct /sso 302 from a fresh verified Claude chat reaches
+        // Google OAuth, and a cancelled navigation leaving the original document active restores
+        // verification so switching chats succeeds without manual Check private mode.
+        await dispatch('new', { provider: CLAUDE_ID });
+        await until(
+          () => Boolean(state().current?.verified && state().current?.count === 0),
+          'opens fresh Claude chat before cancelled navigation and direct /sso 302 checks',
+        );
+        const cancelledNavSession = current();
+        assert.ok(cancelledNavSession);
+        const abortedNav = cancelledNavSession.contents
+          .loadURL('https://claude.ai/chat/aborted-nav?delay=500')
+          .catch(() => undefined);
+        await new Promise(resolve => setTimeout(resolve, 40));
+        cancelledNavSession.contents.stop();
+        await abortedNav;
+        await until(
+          () => Boolean(state().current?.verified),
+          'cancelled navigation restores verification on the active Claude document',
+        );
+        await dispatch('new', { provider: CLAUDE_ID });
+        await until(
+          () => Boolean(state().current?.verified && state().current?.count === 0),
+          'switching chats succeeds immediately after a cancelled navigation',
+        );
+        const directSsoSession = current();
+        assert.ok(directSsoSession);
+        // Round 27 Finding 1: opening a saved History chat while Claude's /sso -> Google OAuth
+        // redirect is pending must not clear signInNavigation or block Google's prompt=select_account.
+        const pendingSsoNav = directSsoSession.contents.loadURL(
+          'https://claude.ai/sso?redirect=google&delay=250',
+        );
+        await new Promise(resolve => setTimeout(resolve, 60));
+        const readDuringPendingSso = await dispatch('read', { id: tempId });
+        assert.equal(readDuringPendingSso.messages[1]?.content, 'Private temporary reply');
+        await pendingSsoNav;
+        await until(
+          () =>
+            current()
+              ?.contents.getURL()
+              .startsWith('https://accounts.google.com/o/oauth2/v2/auth') === true,
+          'pending /sso 302 reaches Google OAuth account chooser even when History is read mid-navigation',
+        );
+        // Round 28 Finding 1: a background fetch('/api/auth/session') while unverified must not
+        // set signInNavigation or block re-verification once the private indicator returns.
+        await dispatch('new', { provider: CHATGPT_ID });
+        await until(
+          () => Boolean(state().current?.verified && state().current?.count === 0),
+          'opens ChatGPT before background /api/auth/session fetch check',
+        );
+        const sessionFetchTarget = current();
+        assert.ok(sessionFetchTarget);
+        await evalVoid(
+          sessionFetchTarget.contents,
+          'document.querySelector("#private-label")?.remove()',
+        );
+        await until(
+          () => !state().current?.verified,
+          'ChatGPT drops verification before background /api/auth/session fetch',
+        );
+        await evalVoid(
+          sessionFetchTarget.contents,
+          "fetch('/api/auth/session').then(r => r.text())",
+        );
+        await evalVoid(
+          sessionFetchTarget.contents,
+          `(() => {
+            const badge = document.createElement('span');
+            badge.id = 'private-label';
+            badge.textContent = 'Temporary Chat';
+            document.querySelector('header')?.append(badge);
+          })()`,
+        );
+        await dispatch('check');
+        await until(
+          () => Boolean(state().current?.verified),
+          'background /api/auth/session fetch does not lock composer after private mode returns',
+        );
+        // Round 29 Finding 1: clicking Check private mode while a reload is pending must not
+        // restore verified from the outgoing document or block a subsequent /sso -> Google redirect.
+        await dispatch('new', { provider: CLAUDE_ID });
+        await until(
+          () => Boolean(state().current?.verified && state().current?.count === 0),
+          'opens Claude before reload + check private mode sign-in redirect check',
+        );
+        const reloadSsoSession = current();
+        assert.ok(reloadSsoSession);
+        await evalVoid(
+          reloadSsoSession.contents,
+          "history.replaceState({}, '', '/new?incognito&reload-sso=1&delay=250')",
+        );
+        await dispatch('reload');
+        await dispatch('check');
+        await until(
+          () =>
+            current()
+              ?.contents.getURL()
+              .startsWith('https://accounts.google.com/o/oauth2/v2/auth') === true &&
+            state().current?.loading === false,
+          'Check private mode during pending reload does not block /sso -> Google OAuth or leave loading stuck',
+        );
+        // Round 30 Finding 1 & Round 31 Finding 1 / MINOR 2:
+        // 1) A slow top-level provider navigation must keep History reads responsive WHILE the
+        //    navigation is still pending.
+        // 2) If the outgoing DOM finishes a reply while that slow navigation is pending, switching
+        //    chats must refuse to silently destroy the view and lose the end of the reply.
+        await dispatch('new', { provider: CLAUDE_ID });
+        await until(
+          () => Boolean(state().current?.verified && state().current?.count === 0),
+          'opens Claude before slow-navigation History read and interrupted-reply checks',
+        );
+        const slowNavSession = current();
+        assert.ok(slowNavSession);
+        const slowNavId = state().current?.id;
+        assert.ok(slowNavId);
+        await evalVoid(
+          slowNavSession.contents,
+          `(() => {
+            history.pushState({}, '', '/chat/cccccccc-cccc-4ccc-8ccc-cccccccccccc');
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="sn-u1">Saved before slow nav</div><div data-message-author-role="assistant" data-message-id="sn-a1">Saved reply before slow nav</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            current()?.nativeKey === 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' &&
+            state().current?.messages[1]?.content === 'Saved reply before slow nav',
+          'saves Claude transcript before slow navigation',
+        );
+        await current()?.pending;
+        // Schedule the reply ending inside the outgoing document BEFORE loadURL so executeJavaScript
+        // does not wait for the slow navigation to commit.
+        await evalVoid(
+          slowNavSession.contents,
+          `(() => {
+            window.setTimeout(() => {
+              const reply = document.querySelector('[data-message-id="sn-a1"]');
+              if (reply) reply.textContent = 'Saved reply before slow nav — final ending';
+            }, 200);
+          })()`,
+        );
+        const slowReadStartedAt = Date.now();
+        const slowLoad = slowNavSession.contents
+          .loadURL('https://claude.ai/new?incognito&slow-nav=1&delay=2500')
+          .catch(() => undefined);
+        await until(
+          () => current()?.pendingNavigation === true,
+          'slow same-origin navigation enters pendingNavigation',
+        );
+        const readDuringSlowNav = await dispatch('read', { id: slowNavId });
+        assert.equal(readDuringSlowNav.messages[1]?.content, 'Saved reply before slow nav');
+        assert.equal(
+          current()?.pendingNavigation,
+          true,
+          'History read returned while slow navigation was still pending',
+        );
+        assert.ok(
+          Date.now() - slowReadStartedAt < 1200,
+          'History read did not wait for slow navigation to commit',
+        );
+        await new Promise(resolve => setTimeout(resolve, 260));
+        assert.equal(
+          current()?.pendingNavigation,
+          true,
+          'slow navigation is still pending before switch check',
+        );
+        await assert.rejects(
+          () => dispatch('new', { provider: CHATGPT_ID }),
+          /still updating and could not be saved/,
+          'switching chats refuses to silently discard unsaved reply text during pending navigation',
+        );
+        await slowLoad;
+        // Round 31 MINOR 2: a same-origin navigation starting while a read flush is already active
+        // on a stalled renderer must release the flush early via did-start-navigation (< 950ms).
+        await until(
+          () => Boolean(state().current?.verified),
+          'slow same-origin navigation finishes before active-flush same-origin test',
+        );
+        const sameOriginFlushSession = current();
+        assert.ok(sameOriginFlushSession);
+        await evalVoid(
+          sameOriginFlushSession.contents,
+          `(() => {
+            history.pushState({}, '', '/chat/abababab-abab-4bab-8bab-abababababab');
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="so-u1">Same-origin active flush prompt</div><div data-message-author-role="assistant" data-message-id="so-a1">Same-origin active flush reply</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            current()?.nativeKey === 'abababab-abab-4bab-8bab-abababababab' &&
+            state().current?.messages[1]?.content === 'Same-origin active flush reply',
+          'saves active record before same-origin active-read-flush release test',
+        );
+        await current()?.pending;
+        const sameOriginFlushId = state().current?.id;
+        assert.ok(sameOriginFlushId);
+        void sameOriginFlushSession.contents
+          .executeJavaScript(
+            '(() => { const end = Date.now() + 2500; while (Date.now() < end) {} })()',
+          )
+          .catch(() => undefined);
+        await new Promise(resolve => setTimeout(resolve, 60));
+        const sameOriginStartedAt = Date.now();
+        const sameOriginReadPromise = dispatch('read', { id: sameOriginFlushId });
+        await until(
+          () => current()?.activeFlush !== null,
+          'read flush starts on active record before same-origin navigation',
+        );
+        const sameOriginNav = sameOriginFlushSession.contents
+          .loadURL('https://claude.ai/new?incognito&slow-nav=1&delay=1500')
+          .catch(() => undefined);
+        const sameOriginRead = await sameOriginReadPromise;
+        const sameOriginElapsedMs = Date.now() - sameOriginStartedAt;
+        assert.equal(sameOriginRead.messages[1]?.content, 'Same-origin active flush reply');
+        assert.ok(
+          sameOriginElapsedMs < 950,
+          `expected same-origin navigation to release active read flush before 1200ms timeout (took ${String(sameOriginElapsedMs)}ms)`,
+        );
+        await sameOriginNav;
+        // Round 32: reverse-order race — when a same-origin navigation starts WHILE a close flush
+        // is already waiting for the renderer, switching chats must not succeed and drop an unsaved
+        // reply ending, even if the navigation later commits to a different route during retries.
+        await until(
+          () => Boolean(state().current?.verified),
+          'same-origin nav settles before reverse-order close-flush check',
+        );
+        const reverseRaceSession = current();
+        assert.ok(reverseRaceSession);
+        await evalVoid(
+          reverseRaceSession.contents,
+          `(() => {
+            history.pushState({}, '', '/chat/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee');
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="rr-u1">Reverse race prompt</div><div data-message-author-role="assistant" data-message-id="rr-a1">Reverse race partial</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            current()?.nativeKey === 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' &&
+            state().current?.messages[1]?.content === 'Reverse race partial',
+          'saves partial reply before reverse-order close-flush race',
+        );
+        await current()?.pending;
+        // Block the renderer briefly (~160ms), then append the unsaved ending right before yielding
+        // so the close flush starts with pendingNavigation=false and navigation begins mid-flush.
+        void reverseRaceSession.contents
+          .executeJavaScript(
+            `(() => {
+              const end = Date.now() + 180;
+              while (Date.now() < end) {}
+              const reply = document.querySelector('[data-message-id="rr-a1"]');
+              if (reply) reply.textContent = 'Reverse race partial — final ending';
+            })()`,
+          )
+          .catch(() => undefined);
+        await new Promise(resolve => setTimeout(resolve, 40));
+        const reverseSwitchPromise = dispatch('new', { provider: CHATGPT_ID });
+        await new Promise(resolve => setTimeout(resolve, 40));
+        const reverseNav = reverseRaceSession.contents
+          .loadURL('https://claude.ai/new?incognito&slow-nav=1&delay=250')
+          .catch(() => undefined);
+        await assert.rejects(
+          () => reverseSwitchPromise,
+          /still updating and could not be saved/,
+          'same-origin navigation starting mid-close-flush refuses to drop unsaved reply ending',
+        );
+        assert.equal(
+          state().current?.provider,
+          CLAUDE_ID,
+          'rejected close flush kept the Claude session open instead of switching to ChatGPT',
+        );
+        await reverseNav;
+        await until(
+          () => Boolean(state().current?.verified),
+          'reverse-order nav settles before fast-commit close-flush check',
+        );
+        // Round 33: fast-commit race — when a same-origin navigation commits BEFORE the outgoing
+        // renderer replies to providerFlush, did-navigate replaces target.record and resets
+        // verification flags before onNavigate runs; switching chats must still reject.
+        const fastCommitSession = current();
+        assert.ok(fastCommitSession);
+        await evalVoid(
+          fastCommitSession.contents,
+          `(() => {
+            history.pushState({}, '', '/chat/ffffffff-ffff-4fff-8fff-ffffffffffff');
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="fc-u1">Fast commit prompt</div><div data-message-author-role="assistant" data-message-id="fc-a1">Fast commit partial</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            current()?.nativeKey === 'ffffffff-ffff-4fff-8fff-ffffffffffff' &&
+            state().current?.messages[1]?.content === 'Fast commit partial',
+          'saves partial reply before fast-commit close-flush race',
+        );
+        await current()?.pending;
+        void fastCommitSession.contents
+          .executeJavaScript(
+            `(() => {
+              const reply = document.querySelector('[data-message-id="fc-a1"]');
+              if (reply) reply.textContent = 'Fast commit partial — final ending';
+              const end = Date.now() + 300;
+              while (Date.now() < end) {}
+            })()`,
+          )
+          .catch(() => undefined);
+        await new Promise(resolve => setTimeout(resolve, 40));
+        const fastCommitSwitchPromise = dispatch('new', { provider: CHATGPT_ID });
+        await new Promise(resolve => setTimeout(resolve, 40));
+        const fastCommitNav = fastCommitSession.contents
+          .loadURL('https://claude.ai/new?incognito')
+          .catch(() => undefined);
+        await assert.rejects(
+          () => fastCommitSwitchPromise,
+          /still updating and could not be saved/,
+          'fast same-origin commit mid-close-flush refuses to drop unsaved reply ending',
+        );
+        assert.equal(
+          state().current?.provider,
+          CLAUDE_ID,
+          'rejected fast-commit close flush kept the Claude session open',
+        );
+        await fastCommitNav;
+        await until(
+          () => Boolean(state().current?.verified),
+          'fast-commit nav settles before Round 34 close-flush guard checks',
+        );
+        // Round 34 MAJOR 1: switching routes during the 150ms retry delay while a follow-up prompt
+        // is still pending delivery must reject the close flush AND preserve the prompt for recovery.
+        const retryGapSession = current();
+        assert.ok(retryGapSession);
+        await evalVoid(
+          retryGapSession.contents,
+          `(() => {
+            history.pushState({}, '', '/chat/11111111-2222-4333-8444-555555555555');
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="rg-u1">Retry gap base prompt</div><div data-message-author-role="assistant" data-message-id="rg-a1">Retry gap base reply</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            current()?.nativeKey === '11111111-2222-4333-8444-555555555555' &&
+            state().current?.messages[1]?.content === 'Retry gap base reply',
+          'saves base chat before retry-gap route-switch check',
+        );
+        await current()?.pending;
+        const retryGapId = state().current?.id;
+        assert.ok(retryGapId);
+        await evalVoid(retryGapSession.contents, 'window.fixtureDelay = 14000');
+        await dispatch('send', {
+          id: retryGapId,
+          text: 'Pending follow-up before route switch',
+        });
+        const retryGapSwitchPromise = dispatch('new', { provider: CHATGPT_ID });
+        retryGapSwitchPromise.catch(() => undefined);
+        // Yield past drainPendingSaves and attempt 0 (~2ms) into the 150ms retry sleep.
+        await new Promise(resolve => setTimeout(resolve, 40));
+        assert.ok(
+          current()?.flushPromise !== null && current()?.activeFlush === null,
+          'close flush is inside the 150ms retry delay before route switch',
+        );
+        await evalVoid(
+          retryGapSession.contents,
+          `(() => {
+            history.pushState({}, '', '/chat/22222222-3333-4444-8555-666666666666');
+            const root = document.querySelector('#messages');
+            if (root) root.innerHTML = '';
+          })()`,
+        );
+        await assert.rejects(
+          () => retryGapSwitchPromise,
+          /still updating and could not be saved/,
+          'route switch during close-flush retry delay rejects instead of closing on the new chat',
+        );
+        assert.equal(
+          state().current?.provider,
+          CLAUDE_ID,
+          'rejected retry-gap close flush kept the Claude session open',
+        );
+        assert.equal(
+          state().current?.missingMessage,
+          'Pending follow-up before route switch',
+          'unacknowledged follow-up is preserved for Edit message recovery after route switch',
+        );
+        // Round 35 MAJOR 2: a second non-auth route switch must keep the recovered prompt intact.
+        await evalVoid(
+          retryGapSession.contents,
+          `(() => {
+            history.pushState({}, '', '/chat/22222222-3333-4444-8555-777777777777');
+            const root = document.querySelector('#messages');
+            if (root) root.innerHTML = '';
+          })()`,
+        );
+        await until(
+          () => current()?.nativeKey === '22222222-3333-4444-8555-777777777777',
+          'second non-auth route switch commits',
+        );
+        assert.equal(
+          state().current?.missingMessage,
+          'Pending follow-up before route switch',
+          'recovered prompt stays available across a second non-auth route switch',
+        );
+        // Round 35 MAJOR 1: a sign-in redirect during a close flush retry delay must NOT discard
+        // a known unsaved reply, and must keep the close failure pending across /login until the
+        // original record is saved.
+        await evalVoid(
+          retryGapSession.contents,
+          `(() => {
+            window.fixtureDelay = 0;
+            history.pushState({}, '', '/chat/77777777-8888-4999-8aaa-bbbbbbbbbbbb');
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="sl-u1">Sign-in close prompt</div><div data-message-author-role="assistant" data-message-id="sl-a1">Sign-in close partial</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            current()?.nativeKey === '77777777-8888-4999-8aaa-bbbbbbbbbbbb' &&
+            state().current?.messages[1]?.content === 'Sign-in close partial',
+          'saves partial reply before sign-in close-flush check',
+        );
+        await current()?.pending;
+        const signInCloseId = state().current?.id;
+        assert.ok(signInCloseId);
+        await evalVoid(
+          retryGapSession.contents,
+          `(() => {
+            document.querySelector('#private-label')?.remove();
+            const reply = document.querySelector('[data-message-id="sl-a1"]');
+            if (reply) reply.textContent = 'Sign-in close partial — unsaved ending';
+          })()`,
+        );
+        await until(
+          () => !state().current?.verified,
+          'drops private verification before sign-in close-flush check',
+        );
+        const signInClosePromise = dispatch('new', { provider: CHATGPT_ID });
+        signInClosePromise.catch(() => undefined);
+        // Yield past drainPendingSaves and attempt 0 (~2ms) into the 150ms retry sleep.
+        await new Promise(resolve => setTimeout(resolve, 40));
+        assert.ok(
+          current()?.flushPromise !== null && current()?.activeFlush === null,
+          'close flush enters retry delay on unverified-dirty before /login redirect',
+        );
+        const signInRedirectNav = retryGapSession.contents
+          .loadURL('https://claude.ai/login')
+          .catch(() => undefined);
+        await assert.rejects(
+          () => signInClosePromise,
+          /still updating and could not be saved/,
+          'sign-in redirect during close-flush retry delay refuses to discard known unsaved reply',
+        );
+        assert.equal(state().current?.provider, CLAUDE_ID);
+        await signInRedirectNav;
+        await until(
+          () => current()?.contents.getURL().startsWith('https://claude.ai/login') === true,
+          'reaches Claude /login with pending unsaved close failure',
+        );
+        await assert.rejects(
+          () => dispatch('new', { provider: CHATGPT_ID }),
+          /still updating and could not be saved/,
+          'second close attempt on /login stays blocked until the original record is saved',
+        );
+        await retryGapSession.contents.loadURL(
+          'https://claude.ai/chat/77777777-8888-4999-8aaa-bbbbbbbbbbbb',
+        );
+        await until(
+          () =>
+            Boolean(state().current?.verified) &&
+            current()?.nativeKey === '77777777-8888-4999-8aaa-bbbbbbbbbbbb' &&
+            state().current?.id === signInCloseId,
+          'returns from /login to original chat',
+        );
+        // Round 36 MAJOR 2: returning to the original chat and rendering only the previously
+        // archived partial reply must NOT clear unsavedCloseGuard.
+        await evalVoid(
+          retryGapSession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="sl-u1">Sign-in close prompt</div><div data-message-author-role="assistant" data-message-id="sl-a1">Sign-in close partial</div>';
+          })()`,
+        );
+        await until(
+          () => state().current?.messages[1]?.content === 'Sign-in close partial',
+          're-renders old partial reply after returning from /login',
+        );
+        await current()?.pending;
+        assert.ok(
+          current()?.unsavedCloseGuard !== null,
+          'saving the unchanged partial reply keeps unsavedCloseGuard active',
+        );
+        await assert.rejects(
+          () => dispatch('new', { provider: CHATGPT_ID }),
+          /still updating and could not be saved/,
+          'close stays blocked when returning chat only shows the earlier partial reply',
+        );
+        await evalVoid(
+          retryGapSession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="sl-u1">Sign-in close prompt</div><div data-message-author-role="assistant" data-message-id="sl-a1">Sign-in close partial — unsaved ending</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            state().current?.messages[1]?.content === 'Sign-in close partial — unsaved ending' &&
+            current()?.unsavedCloseGuard === null,
+          'saving the updated reply clears the pending close guard',
+        );
+        await current()?.pending;
+        // Round 36 MAJOR 1: a committed same-host /sso redirect during the retry delay must also
+        // engage unsavedCloseGuard and block a second close attempt on /sso.
+        await evalVoid(
+          retryGapSession.contents,
+          `(() => {
+            document.querySelector('#private-label')?.remove();
+            const reply = document.querySelector('[data-message-id="sl-a1"]');
+            if (reply) reply.textContent = 'Sign-in close partial — unsaved ending + sso tail';
+          })()`,
+        );
+        await until(
+          () => !state().current?.verified,
+          'drops private verification before committed /sso close-flush check',
+        );
+        const ssoClosePromise = dispatch('new', { provider: CHATGPT_ID });
+        ssoClosePromise.catch(() => undefined);
+        await new Promise(resolve => setTimeout(resolve, 40));
+        assert.ok(
+          current()?.flushPromise !== null && current()?.activeFlush === null,
+          'close flush enters retry delay on unverified-dirty before /sso redirect',
+        );
+        const ssoCommitNav = retryGapSession.contents
+          .loadURL('https://claude.ai/sso')
+          .catch(() => undefined);
+        await assert.rejects(
+          () => ssoClosePromise,
+          /still updating and could not be saved/,
+          'committed /sso redirect during retry delay rejects close flush',
+        );
+        await ssoCommitNav;
+        await until(
+          () => current()?.contents.getURL().startsWith('https://claude.ai/sso') === true,
+          'commits Claude /sso with unsavedCloseGuard still active',
+        );
+        assert.ok(
+          current()?.unsavedCloseGuard !== null,
+          'committed /sso redirect sets unsavedCloseGuard',
+        );
+        await assert.rejects(
+          () => dispatch('new', { provider: CHATGPT_ID }),
+          /still updating and could not be saved/,
+          'second close attempt on committed /sso stays blocked until original record saves',
+        );
+        await retryGapSession.contents.loadURL(
+          'https://claude.ai/chat/77777777-8888-4999-8aaa-bbbbbbbbbbbb',
+        );
+        await until(
+          () =>
+            Boolean(state().current?.verified) &&
+            current()?.nativeKey === '77777777-8888-4999-8aaa-bbbbbbbbbbbb' &&
+            state().current?.id === signInCloseId,
+          'returns from /sso to original chat',
+        );
+        await evalVoid(
+          retryGapSession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="sl-u1">Sign-in close prompt</div><div data-message-author-role="assistant" data-message-id="sl-a1">Sign-in close partial — unsaved ending + sso tail</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            state().current?.messages[1]?.content ===
+              'Sign-in close partial — unsaved ending + sso tail' &&
+            current()?.unsavedCloseGuard === null,
+          'saving the updated reply after /sso clears unsavedCloseGuard',
+        );
+        await current()?.pending;
+        // Round 37 MAJOR 1 & MAJOR 4: /sso committing DURING the initial save drain must engage
+        // unsavedCloseGuard, and returning with a SHORTER final replacement must clear it.
+        const drainSsoSession = current();
+        assert.ok(drainSsoSession);
+        let releaseDrainSsoGate: (() => void) | undefined;
+        const drainSsoGate = new Promise<void>(resolve => {
+          releaseDrainSsoGate = resolve;
+        });
+        drainSsoSession.pendingByRecord.set(signInCloseId, drainSsoGate);
+        drainSsoSession.pending = drainSsoSession.pending.then(() => drainSsoGate);
+        await evalVoid(
+          drainSsoSession.contents,
+          `(() => {
+            document.querySelector('#private-label')?.remove();
+            const reply = document.querySelector('[data-message-id="sl-a1"]');
+            if (reply) reply.textContent = 'Sign-in close partial — unsaved ending + drain sso';
+          })()`,
+        );
+        await until(
+          () => !state().current?.verified,
+          'drops private verification before /sso-during-drain check',
+        );
+        const drainSsoClosePromise = dispatch('new', { provider: CHATGPT_ID });
+        drainSsoClosePromise.catch(() => undefined);
+        const drainSsoNav = drainSsoSession.contents
+          .loadURL('https://claude.ai/sso')
+          .catch(() => undefined);
+        await until(
+          () => current()?.contents.getURL().startsWith('https://claude.ai/sso') === true,
+          'commits /sso while initial save drain is still held open',
+        );
+        drainSsoSession.pendingByRecord.delete(signInCloseId);
+        releaseDrainSsoGate?.();
+        await assert.rejects(
+          () => drainSsoClosePromise,
+          /still updating and could not be saved/,
+          '/sso committing during initial save drain engages unsavedCloseGuard and rejects close',
+        );
+        await drainSsoNav;
+        assert.ok(
+          current()?.unsavedCloseGuard !== null,
+          '/sso during initial save drain leaves unsavedCloseGuard active',
+        );
+        await drainSsoSession.contents.loadURL(
+          'https://claude.ai/chat/77777777-8888-4999-8aaa-bbbbbbbbbbbb',
+        );
+        await until(
+          () =>
+            Boolean(state().current?.verified) &&
+            current()?.nativeKey === '77777777-8888-4999-8aaa-bbbbbbbbbbbb' &&
+            state().current?.id === signInCloseId,
+          'returns from drain /sso to original chat before shorter-final check',
+        );
+        await evalVoid(
+          drainSsoSession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="sl-u1">Sign-in close prompt</div><div data-message-author-role="assistant" data-message-id="sl-a1">Short final.</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            state().current?.messages[1]?.content === 'Short final.' &&
+            current()?.unsavedCloseGuard === null,
+          'shorter final reply saves durably and clears unsavedCloseGuard',
+        );
+        await current()?.pending;
+        // Round 38 MAJOR 2 & MINOR 6: a dirty chat with a delayed /sso navigation ALREADY pending
+        // when New Chat starts must still protect the committed provider document, and a
+        // formatting-only save (same words + new formatting) must clear unsavedCloseGuard.
+        await evalVoid(
+          drainSsoSession.contents,
+          `(() => {
+            document.querySelector('#private-label')?.remove();
+            const reply = document.querySelector('[data-message-id="sl-a1"]');
+            if (reply) reply.textContent = 'Short final. — unsaved pending-sso ending';
+          })()`,
+        );
+        await until(
+          () => !state().current?.verified,
+          'drops verification with unsaved ending before pending-sso close check',
+        );
+        let releasePendingSsoGate: (() => void) | undefined;
+        const pendingSsoGate = new Promise<void>(resolve => {
+          releasePendingSsoGate = resolve;
+        });
+        drainSsoSession.pendingByRecord.set(signInCloseId, pendingSsoGate);
+        drainSsoSession.pending = drainSsoSession.pending.then(() => pendingSsoGate);
+        const delayedPendingSsoNav = drainSsoSession.contents
+          .loadURL('https://claude.ai/sso?delay=200')
+          .catch(() => undefined);
+        await until(
+          () => current()?.signInNavigation === true,
+          'delayed /sso enters signInNavigation while committed URL is still the private chat',
+        );
+        const pendingSsoClosePromise = dispatch('new', { provider: CHATGPT_ID });
+        pendingSsoClosePromise.catch(() => undefined);
+        await until(
+          () => current()?.contents.getURL().startsWith('https://claude.ai/sso') === true,
+          'delayed /sso commits during initial save drain',
+        );
+        drainSsoSession.pendingByRecord.delete(signInCloseId);
+        releasePendingSsoGate?.();
+        await assert.rejects(
+          () => pendingSsoClosePromise,
+          /still updating and could not be saved/,
+          'dirty close started while /sso was already pending engages unsavedCloseGuard',
+        );
+        await delayedPendingSsoNav;
+        assert.ok(current()?.unsavedCloseGuard !== null);
+        await drainSsoSession.contents.loadURL(
+          'https://claude.ai/chat/77777777-8888-4999-8aaa-bbbbbbbbbbbb',
+        );
+        await until(
+          () =>
+            Boolean(state().current?.verified) &&
+            current()?.nativeKey === '77777777-8888-4999-8aaa-bbbbbbbbbbbb' &&
+            state().current?.id === signInCloseId,
+          'returns from delayed /sso before formatting-only recovery check',
+        );
+        await evalVoid(
+          drainSsoSession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="sl-u1">Sign-in close prompt</div><div data-message-author-role="assistant" data-message-id="sl-a1"><p><code>Short final.</code></p></div>';
+          })()`,
+        );
+        await until(
+          () =>
+            state().current?.messages[1]?.content === 'Short final.' &&
+            current()?.unsavedCloseGuard === null,
+          'formatting-only durable save clears unsavedCloseGuard',
+        );
+        await current()?.pending;
+        // Round 39 MAJOR 2: delaying the first flush response on a dirty Claude document and
+        // starting /sso while the check is outstanding must keep the unsaved reply protected.
+        await evalVoid(
+          drainSsoSession.contents,
+          `(() => {
+            document.querySelector('#private-label')?.remove();
+            const reply = document.querySelector('[data-message-id="sl-a1"]');
+            if (reply) reply.textContent = 'Short final. — unsaved interrupted-check ending';
+          })()`,
+        );
+        await until(
+          () => !state().current?.verified,
+          'drops verification with unsaved ending before interrupted-check /sso test',
+        );
+        void drainSsoSession.contents
+          .executeJavaScript(
+            '(() => { const end = Date.now() + 220; while (Date.now() < end) {} })()',
+          )
+          .catch(() => undefined);
+        await new Promise(resolve => setTimeout(resolve, 30));
+        const interruptedClosePromise = dispatch('new', { provider: CHATGPT_ID });
+        interruptedClosePromise.catch(() => undefined);
+        await new Promise(resolve => setTimeout(resolve, 40));
+        const interruptedSsoNav = drainSsoSession.contents
+          .loadURL('https://claude.ai/sso?delay=60')
+          .catch(() => undefined);
+        await assert.rejects(
+          () => interruptedClosePromise,
+          /still updating and could not be saved/,
+          'sign-in redirect interrupting first close check on dirty document rejects close',
+        );
+        await interruptedSsoNav;
+        assert.ok(current()?.unsavedCloseGuard !== null);
+        await drainSsoSession.contents.loadURL(
+          'https://claude.ai/chat/77777777-8888-4999-8aaa-bbbbbbbbbbbb',
+        );
+        await until(
+          () =>
+            Boolean(state().current?.verified) &&
+            current()?.nativeKey === '77777777-8888-4999-8aaa-bbbbbbbbbbbb' &&
+            state().current?.id === signInCloseId,
+          'returns to clean Claude chat after interrupted-check /sso test',
+        );
+        await evalVoid(
+          drainSsoSession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="sl-u1">Sign-in close prompt</div><div data-message-author-role="assistant" data-message-id="sl-a1">Short final saved cleanly.</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            state().current?.messages[1]?.content === 'Short final saved cleanly.' &&
+            current()?.unsavedCloseGuard === null,
+          'saves clean reply before Round 39 MAJOR 3 clean-drain /sso test',
+        );
+        await current()?.pending;
+        // Round 39 MAJOR 3: a confirmed-clean chat whose drain is held open while /sso commits
+        // must close cleanly without installing a false unsavedCloseGuard.
+        let releaseCleanSsoGate: (() => void) | undefined;
+        const cleanSsoGate = new Promise<void>(resolve => {
+          releaseCleanSsoGate = resolve;
+        });
+        drainSsoSession.pendingByRecord.set(signInCloseId, cleanSsoGate);
+        drainSsoSession.pending = drainSsoSession.pending.then(() => cleanSsoGate);
+        const cleanPendingSsoNav = drainSsoSession.contents
+          .loadURL('https://claude.ai/sso?delay=200')
+          .catch(() => undefined);
+        await until(
+          () => current()?.signInNavigation === true,
+          'clean chat starts delayed /sso while drain is held open',
+        );
+        const cleanSsoClosePromise = dispatch('new', { provider: CLAUDE_ID });
+        await until(
+          () => current()?.contents.getURL().startsWith('https://claude.ai/sso') === true,
+          'delayed /sso commits during clean chat drain',
+        );
+        drainSsoSession.pendingByRecord.delete(signInCloseId);
+        releaseCleanSsoGate?.();
+        await cleanSsoClosePromise;
+        await cleanPendingSsoNav;
+        await until(
+          () => Boolean(state().current?.verified && state().current?.provider === CLAUDE_ID),
+          'clean chat leaves normally when /sso commits during initial save drain',
+        );
+        // Round 39 MAJOR 5 & MINOR: full desktop IPC test for repeated-reply acceptance,
+        // reused/positional key rejection, and prompt virtualization retention.
+        const repeatReplySession = current();
+        assert.ok(repeatReplySession);
+        await evalVoid(
+          repeatReplySession.contents,
+          `(() => {
+            history.pushState({}, '', '/chat/12121212-3434-4565-8787-909090909090');
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="re-u1">Repeat origin E</div><div data-message-author-role="assistant" data-message-id="re-a1">Exact shared answer from E</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            current()?.nativeKey === '12121212-3434-4565-8787-909090909090' &&
+            state().current?.messages[1]?.content === 'Exact shared answer from E',
+          'saves outgoing chat E before IPC repeated-reply check',
+        );
+        await current()?.pending;
+        await evalVoid(
+          repeatReplySession.contents,
+          `(() => {
+            history.pushState({}, '', '/chat/23232323-4545-4676-8898-010101010101');
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="rf-u1">Distinct prompt F</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            current()?.nativeKey === '23232323-4545-4676-8898-010101010101' &&
+            state().current?.messages.length === 1 &&
+            state().current?.messages[0]?.content === 'Distinct prompt F',
+          'acknowledges distinct prompt on chat F',
+        );
+        const repeatFId = state().current?.id;
+        assert.ok(repeatFId);
+        await current()?.pending;
+        // Reused outgoing native ID and ID-less assistant nodes must stay rejected over IPC.
+        await evalVoid(
+          repeatReplySession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="rf-u1">Distinct prompt F</div><div data-message-author-role="assistant" data-message-id="re-a1">Exact shared answer from E</div>';
+          })()`,
+        );
+        await new Promise(resolve => setTimeout(resolve, 200));
+        assert.equal(
+          (await archive.get(repeatFId)).messages.length,
+          1,
+          'reused outgoing native ID stays rejected over IPC',
+        );
+        await evalVoid(
+          repeatReplySession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="rf-u1">Distinct prompt F</div><div data-message-author-role="assistant">Exact shared answer from E</div>';
+          })()`,
+        );
+        await new Promise(resolve => setTimeout(resolve, 200));
+        assert.equal(
+          (await archive.get(repeatFId)).messages.length,
+          1,
+          'ID-less repeated assistant node stays rejected over IPC',
+        );
+        // Fresh provider native ID repeating E's sentence after F's distinct prompt IS accepted.
+        await evalVoid(
+          repeatReplySession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="rf-u1">Distinct prompt F</div><div data-message-author-role="assistant" data-message-id="rf-a1">Exact shared answer from E</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            state().current?.id === repeatFId &&
+            state().current?.messages.length === 2 &&
+            state().current?.messages[1]?.content === 'Exact shared answer from E',
+          'fresh native ID repeated reply saves to chat F archive over IPC',
+        );
+        await current()?.pending;
+        // Virtualizing F's prompt out of view and then returning with final text must keep saving.
+        await evalVoid(
+          repeatReplySession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            const prompt = root.querySelector('[data-message-id="rf-u1"]');
+            prompt?.remove();
+          })()`,
+        );
+        await new Promise(resolve => setTimeout(resolve, 200));
+        await evalVoid(
+          repeatReplySession.contents,
+          `(() => {
+            const root = document.querySelector('#messages');
+            const reply = root.querySelector('[data-message-id="rf-a1"]');
+            const prompt = document.createElement('div');
+            prompt.setAttribute('data-message-author-role', 'user');
+            prompt.setAttribute('data-message-id', 'rf-u1');
+            prompt.textContent = 'Distinct prompt F';
+            if (reply) {
+              reply.textContent = 'Exact shared answer from E — finalized after scroll';
+              root.prepend(prompt);
+            }
+          })()`,
+        );
+        await until(
+          () =>
+            state().current?.id === repeatFId &&
+            state().current?.messages[1]?.content ===
+              'Exact shared answer from E — finalized after scroll',
+          'repeated reply retains established identity across prompt virtualization and saves final text',
+        );
+        await current()?.pending;
+        assert.equal(
+          (await archive.get(repeatFId)).messages[1]?.content,
+          'Exact shared answer from E — finalized after scroll',
+        );
+        // Re-open the previous chat ID for the Round 37 MAJOR 3 read-switch check.
+        const readSwitchId = repeatFId;
+        // Round 37 MAJOR 3: History read for chat A whose write is pending must not fail if the
+        // provider switches to chat B and B becomes unverified-dirty while A's write drains.
+        const readSwitchSession = current();
+        assert.ok(readSwitchSession);
+        let releaseReadAGate: (() => void) | undefined;
+        const readAGate = new Promise<void>(resolve => {
+          releaseReadAGate = resolve;
+        });
+        readSwitchSession.pendingByRecord.set(readSwitchId, readAGate);
+        readSwitchSession.pending = readSwitchSession.pending.then(() => readAGate);
+        const readAPromise = dispatch('read', { id: readSwitchId });
+        try {
+          await evalVoid(
+            readSwitchSession.contents,
+            `(() => {
+              history.pushState({}, '', '/chat/88888888-9999-4aaa-8bbb-cccccccccccc');
+              const root = document.querySelector('#messages');
+              root.innerHTML = '<div data-message-author-role="user" data-message-id="rb-u1">Chat B prompt</div><div data-message-author-role="assistant" data-message-id="rb-a1">Chat B partial</div>';
+            })()`,
+          );
+          await until(
+            () =>
+              current()?.nativeKey === '88888888-9999-4aaa-8bbb-cccccccccccc' &&
+              state().current?.messages[1]?.content === 'Chat B partial',
+            'switches to Chat B and saves its partial reply while Chat A read is draining',
+          );
+          await evalVoid(
+            readSwitchSession.contents,
+            `(() => {
+              document.querySelector('#private-label')?.remove();
+              const reply = document.querySelector('[data-message-id="rb-a1"]');
+              if (reply) reply.textContent = 'Chat B partial — unsaved dirty ending';
+            })()`,
+          );
+          await until(
+            () => !state().current?.verified,
+            'Chat B drops verification with unsaved changes while Chat A read is draining',
+          );
+        } finally {
+          readSwitchSession.pendingByRecord.delete(readSwitchId);
+          releaseReadAGate?.();
+        }
+        const readAResult = await readAPromise;
+        assert.equal(readAResult.id, readSwitchId);
+        assert.equal(
+          readAResult.messages[1]?.content,
+          'Exact shared answer from E — finalized after scroll',
+        );
+        // Restore verification on Chat B before continuing.
+        await evalVoid(
+          readSwitchSession.contents,
+          `(() => {
+            const badge = document.createElement('span');
+            badge.id = 'private-label';
+            badge.textContent = 'Incognito chat';
+            document.querySelector('header')?.append(badge);
+          })()`,
+        );
+        await until(
+          () => Boolean(state().current?.verified),
+          'restores verification before Round 37 archive-limit check',
+        );
+        // Round 37 MAJOR 2: growing a reply past the 2 MB archive limit must keep the committed
+        // archive intact, allow History read, and offer explicit discard when starting New Chat.
+        const overflowChatId = state().current?.id;
+        assert.ok(overflowChatId);
+        await evalVoid(
+          readSwitchSession.contents,
+          `(() => {
+            const reply = document.querySelector('[data-message-id="rb-a1"]');
+            if (reply) reply.textContent = 'x'.repeat(2_100_000);
+          })()`,
+        );
+        await until(
+          () => current()?.archiveLimitReached === true,
+          'oversized reply triggers archiveLimitReached without overwriting committed archive',
+        );
+        const committedBeforeOverflow = await dispatch('read', { id: overflowChatId });
+        assert.equal(
+          committedBeforeOverflow.messages[1]?.content,
+          'Chat B partial — unsaved dirty ending',
+          'History read returns intact committed transcript after 2 MB overflow',
+        );
+        const originalMessageBoxDescriptor = Object.getOwnPropertyDescriptor(
+          dialog,
+          'showMessageBox',
+        );
+        let nextDialogResponse = 0;
+        let dialogCallCount = 0;
+        dialog.showMessageBox = (): Promise<MessageBoxReturnValue> => {
+          dialogCallCount++;
+          return Promise.resolve({ response: nextDialogResponse, checkboxChecked: false });
+        };
+        try {
+          // Round 38 MAJOR 3: losing private verification after 2 MB overflow must still allow
+          // History read and offer the overflow discard dialog on New Chat.
+          await evalVoid(
+            readSwitchSession.contents,
+            "document.querySelector('#private-label')?.remove()",
+          );
+          await until(
+            () => !state().current?.verified,
+            'drops private verification after 2 MB overflow',
+          );
+          const unverifiedOverflowRead = await dispatch('read', { id: overflowChatId });
+          assert.equal(
+            unverifiedOverflowRead.messages[1]?.content,
+            'Chat B partial — unsaved dirty ending',
+            'History read still returns committed copy after overflow + lost verification',
+          );
+          nextDialogResponse = 0;
+          dialogCallCount = 0;
+          await assert.rejects(
+            () => dispatch('new', { provider: CHATGPT_ID }),
+            /2 MB local archive limit/,
+            'canceling discard dialog keeps unverified oversized chat open',
+          );
+          assert.equal(dialogCallCount, 1, 'discard dialog was offered even while unverified');
+          assert.equal(state().current?.id, overflowChatId);
+          // Restore verification and test Round 38 MAJOR 4:
+          // - virtualizing the overflowing turn out of view must leave archiveLimitReached true
+          // - replacing the overflowing turn with a shorter final reply must clear it and unlock send
+          await evalVoid(
+            readSwitchSession.contents,
+            `(() => {
+              const badge = document.createElement('span');
+              badge.id = 'private-label';
+              badge.textContent = 'Incognito chat';
+              document.querySelector('header')?.append(badge);
+              const root = document.querySelector('#messages');
+              root.innerHTML = '<div data-message-author-role="user" data-message-id="rb-u1">Chat B prompt</div>';
+            })()`,
+          );
+          await until(
+            () => Boolean(state().current?.verified),
+            'restores verification with overflowing turn virtualized out of view',
+          );
+          await dispatch('read', { id: overflowChatId });
+          assert.equal(
+            current()?.archiveLimitReached,
+            true,
+            'virtualized snapshot omitting overflowing turn keeps archiveLimitReached set',
+          );
+          // Round 39 MAJOR 1: New Chat while overflowing reply is virtualized out of view must
+          // still offer the discard dialog instead of closing silently.
+          nextDialogResponse = 0;
+          dialogCallCount = 0;
+          await assert.rejects(
+            () => dispatch('new', { provider: CHATGPT_ID }),
+            /2 MB local archive limit/,
+            'New Chat still prompts before discarding a virtualized 2 MB overflow',
+          );
+          assert.equal(dialogCallCount, 1, 'discard dialog was offered for virtualized overflow');
+          assert.equal(state().current?.id, overflowChatId);
+          // Round 39 MAJOR 4a: a held short recovery write must NOT clear a newer overflow that
+          // occurred before the older recovery write completed.
+          const originalArchiveSave = archive.save.bind(archive);
+          let holdNextSave = true;
+          let releaseHeldRecoverySave: (() => void) | undefined;
+          const heldRecoverySaveGate = new Promise<void>(resolve => {
+            releaseHeldRecoverySave = resolve;
+          });
+          let failNextSaveOnce = false;
+          archive.save = async (record: ConversationRecord): Promise<ConversationRecord> => {
+            if (holdNextSave && record.id === overflowChatId) {
+              holdNextSave = false;
+              await heldRecoverySaveGate;
+            }
+            if (failNextSaveOnce && record.id === overflowChatId) {
+              failNextSaveOnce = false;
+              throw new Error('ENOSPC: simulated recovery write failure');
+            }
+            return originalArchiveSave(record);
+          };
+          try {
+            await evalVoid(
+              readSwitchSession.contents,
+              `(() => {
+                const root = document.querySelector('#messages');
+                root.innerHTML = '<div data-message-author-role="user" data-message-id="rb-u1">Chat B prompt</div><div data-message-author-role="assistant" data-message-id="rb-a1">Held short recovery</div>';
+              })()`,
+            );
+            await until(
+              () => state().current?.messages[1]?.content === 'Held short recovery',
+              'queues held short recovery write for overflow #1',
+            );
+            const overflowIdBeforeSecond = current()?.archiveLimitOverflow?.id;
+            assert.ok(overflowIdBeforeSecond);
+            await evalVoid(
+              readSwitchSession.contents,
+              `(() => {
+                const reply = document.querySelector('[data-message-id="rb-a1"]');
+                if (reply) reply.textContent = 'w'.repeat(2_100_000);
+              })()`,
+            );
+            await until(
+              () =>
+                current()?.archiveLimitReached === true &&
+                current()?.archiveLimitOverflow?.id !== overflowIdBeforeSecond,
+              'records newer overflow #2 while older recovery write is still held',
+            );
+            releaseHeldRecoverySave?.();
+            await current()?.pending;
+            assert.equal(
+              current()?.archiveLimitReached,
+              true,
+              'completing older recovery write must not clear newer overflow #2',
+            );
+            // Round 39 MAJOR 4b: if a short recovery write fails once and succeeds on retry,
+            // archiveLimitReached must clear and unlock Send.
+            failNextSaveOnce = true;
+            await evalVoid(
+              readSwitchSession.contents,
+              `(() => {
+                const root = document.querySelector('#messages');
+                root.innerHTML = '<div data-message-author-role="user" data-message-id="rb-u1">Chat B prompt</div><div data-message-author-role="assistant" data-message-id="rb-a1">Short recovery answer</div>';
+              })()`,
+            );
+            await until(
+              () =>
+                state().current?.messages[1]?.content === 'Short recovery answer' &&
+                current()?.failedRecords.has(overflowChatId) === true,
+              'first short recovery write fails and is recorded for retry',
+            );
+            assert.equal(current()?.archiveLimitReached, true);
+            await dispatch('read', { id: overflowChatId });
+            await until(
+              () =>
+                current()?.failedRecords.has(overflowChatId) === false &&
+                current()?.archiveLimitReached === false,
+              'successful retry of short recovery write clears archiveLimitReached',
+            );
+          } finally {
+            releaseHeldRecoverySave?.();
+            archive.save = originalArchiveSave;
+          }
+          await current()?.pending;
+          await dispatch('send', { id: overflowChatId, text: 'Small follow-up after recovery' });
+          await until(
+            () =>
+              state().current?.messages.some(
+                m => m.content === 'Small follow-up after recovery',
+              ) === true && !state().current?.generating,
+            'small follow-up succeeds after shorter reply clears archiveLimitReached',
+          );
+          await current()?.pending;
+          // Trigger overflow again to verify confirming discard opens a fresh chat cleanly.
+          await evalVoid(
+            readSwitchSession.contents,
+            `(() => {
+              const reply = document.querySelector('[data-message-id="rb-a1"]');
+              if (reply) reply.textContent = 'x'.repeat(2_100_000);
+            })()`,
+          );
+          await until(
+            () => current()?.archiveLimitReached === true,
+            're-triggers archiveLimitReached before confirming discard dialog',
+          );
+          nextDialogResponse = 1;
+          await dispatch('new', { provider: CHATGPT_ID });
+          await until(
+            () => Boolean(state().current?.verified && state().current?.provider === CHATGPT_ID),
+            'confirming discard of unsaved overflow opens ChatGPT cleanly',
+          );
+          // Round 38 MAJOR 1: rejecting an oversized grouped ChatGPT reply must NOT splice
+          // previously committed streamed fragments out of memory.
+          const gptOverflowSession = current();
+          assert.ok(gptOverflowSession);
+          const gptOverflowId = state().current?.id;
+          assert.ok(gptOverflowId);
+          await evalVoid(
+            gptOverflowSession.contents,
+            `(() => {
+              const root = document.querySelector('#messages');
+              root.innerHTML =
+                '<article data-testid="conversation-turn-1"><div data-message-author-role="user" data-message-id="go-u1">Fragment prompt</div></article>' +
+                '<article data-testid="conversation-turn-2"><div data-message-author-role="assistant" data-message-id="go-f1">First fragment</div></article>' +
+                '<article data-testid="conversation-turn-3"><div data-message-author-role="assistant" data-message-id="go-f2">Second fragment</div></article>';
+            })()`,
+          );
+          await until(
+            () =>
+              state().current?.messages.length === 3 &&
+              state().current?.messages[2]?.content === 'Second fragment',
+            'commits two streamed ChatGPT fragments before grouped overflow check',
+          );
+          await current()?.pending;
+          await evalVoid(
+            gptOverflowSession.contents,
+            `(() => {
+              const root = document.querySelector('#messages');
+              root.innerHTML =
+                '<article data-testid="conversation-turn-1"><div data-message-author-role="user" data-message-id="go-u1">Fragment prompt</div></article>' +
+                '<article data-testid="conversation-turn-2">' +
+                '<div data-message-author-role="assistant" data-message-id="go-f1">' + 'y'.repeat(1_100_000) + '</div>' +
+                '<div data-message-author-role="assistant" data-message-id="go-f2">' + 'z'.repeat(1_100_000) + '</div>' +
+                '</article>';
+            })()`,
+          );
+          await until(
+            () => current()?.archiveLimitReached === true,
+            'rejects oversized grouped ChatGPT reply without mutating staged fragments',
+          );
+          await evalVoid(
+            gptOverflowSession.contents,
+            `(() => {
+              const root = document.querySelector('#messages');
+              root.innerHTML =
+                '<article data-testid="conversation-turn-1"><div data-message-author-role="user" data-message-id="go-u1">Fragment prompt</div></article>';
+            })()`,
+          );
+          await dispatch('read', { id: gptOverflowId });
+          await current()?.pending;
+          const gptCommitted = await archive.get(gptOverflowId);
+          assert.equal(
+            gptCommitted.messages.length,
+            3,
+            'virtualization after rejected grouped ChatGPT overflow keeps both fragments intact',
+          );
+          assert.equal(gptCommitted.messages[1]?.content, 'First fragment');
+          assert.equal(gptCommitted.messages[2]?.content, 'Second fragment');
+          nextDialogResponse = 1;
+          await dispatch('new', { provider: CLAUDE_ID });
+          await until(
+            () => Boolean(state().current?.verified && state().current?.provider === CLAUDE_ID),
+            'returns to fresh Claude session after ChatGPT grouped overflow check',
+          );
+        } finally {
+          if (originalMessageBoxDescriptor) {
+            Object.defineProperty(dialog, 'showMessageBox', originalMessageBoxDescriptor);
+          }
+        }
+        const postOverflowSession = current();
+        assert.ok(postOverflowSession);
+        // Round 34 MINOR 1a: deterministic pending-save drain guard — switching routes while
+        // drainPendingSaves is held open before attempt 0 must reject a close flush.
+        await evalVoid(
+          postOverflowSession.contents,
+          `(() => {
+            window.fixtureDelay = 0;
+            history.pushState({}, '', '/chat/33333333-4444-4555-8666-777777777777');
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="dr-u1">Drain guard prompt</div><div data-message-author-role="assistant" data-message-id="dr-a1">Drain guard reply</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            current()?.nativeKey === '33333333-4444-4555-8666-777777777777' &&
+            state().current?.messages[1]?.content === 'Drain guard reply',
+          'saves chat before pending-save drain guard check',
+        );
+        await current()?.pending;
+        const drainGuardSession = current();
+        assert.ok(drainGuardSession);
+        let releaseDrainGate: (() => void) | undefined;
+        const drainGate = new Promise<void>(resolve => {
+          releaseDrainGate = resolve;
+        });
+        drainGuardSession.pending = drainGuardSession.pending.then(() => drainGate);
+        const drainSwitchPromise = dispatch('new', { provider: CHATGPT_ID });
+        drainSwitchPromise.catch(() => undefined);
+        await evalVoid(
+          drainGuardSession.contents,
+          `(() => {
+            history.pushState({}, '', '/chat/44444444-5555-4666-8777-888888888888');
+            const root = document.querySelector('#messages');
+            if (root) root.innerHTML = '';
+          })()`,
+        );
+        await until(
+          () => current()?.nativeKey === '44444444-5555-4666-8777-888888888888',
+          'route changes while close flush is draining pending saves',
+        );
+        releaseDrainGate?.();
+        await assert.rejects(
+          () => drainSwitchPromise,
+          /still updating and could not be saved/,
+          'route switch during drainPendingSaves rejects close flush',
+        );
+        assert.equal(state().current?.provider, CLAUDE_ID);
+        // Round 34 MINOR 1b: deterministic in-page route change while activeFlush is active.
+        await evalVoid(
+          drainGuardSession.contents,
+          `(() => {
+            history.pushState({}, '', '/chat/55555555-6666-4777-8888-999999999999');
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="ip-u1">In-page flush prompt</div><div data-message-author-role="assistant" data-message-id="ip-a1">In-page flush partial</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            current()?.nativeKey === '55555555-6666-4777-8888-999999999999' &&
+            state().current?.messages[1]?.content === 'In-page flush partial',
+          'saves chat before in-page active-flush guard check',
+        );
+        await current()?.pending;
+        void drainGuardSession.contents
+          .executeJavaScript(
+            `(() => {
+              const end = Date.now() + 200;
+              while (Date.now() < end) {}
+              const reply = document.querySelector('[data-message-id="ip-a1"]');
+              if (reply) reply.textContent = 'In-page flush partial — unsaved ending';
+              history.pushState({}, '', '/chat/66666666-7777-4888-8999-aaaaaaaaaaaa');
+              const root = document.querySelector('#messages');
+              if (root) root.innerHTML = '';
+            })()`,
+          )
+          .catch(() => undefined);
+        await new Promise(resolve => setTimeout(resolve, 40));
+        const inPageSwitchPromise = dispatch('new', { provider: CHATGPT_ID });
+        inPageSwitchPromise.catch(() => undefined);
+        const inPageWaitStart = Date.now();
+        while (current()?.activeFlush === null && Date.now() - inPageWaitStart < 1000) {
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        assert.ok(
+          current()?.activeFlush !== null,
+          'close flush is active before in-page route change commits',
+        );
+        await assert.rejects(
+          () => inPageSwitchPromise,
+          /still updating and could not be saved/,
+          'in-page route switch during active close flush rejects instead of losing unsaved ending',
+        );
+        assert.equal(state().current?.provider, CLAUDE_ID);
+        await until(
+          () => current()?.nativeKey === '66666666-7777-4888-8999-aaaaaaaaaaaa',
+          'in-page route change finishes before reload-through-SSO check',
+        );
+        // Round 30 Finding 2: reloading a verified persistent Claude conversation through SSO and
+        // returning to the same native chat URL must keep the original archive ID instead of splitting.
+        await dispatch('new', { provider: CLAUDE_ID });
+        await until(
+          () => Boolean(state().current?.verified && state().current?.count === 0),
+          'opens Claude before reload-through-SSO archive continuity check',
+        );
+        const reloadKeepIdSession = current();
+        assert.ok(reloadKeepIdSession);
+        const reloadKeepId = state().current?.id;
+        assert.ok(reloadKeepId);
+        await evalVoid(
+          reloadKeepIdSession.contents,
+          `(() => {
+            history.pushState({}, '', '/chat/dddddddd-dddd-4ddd-8ddd-dddddddddddd?reload-sso=1&delay=80');
+            const root = document.querySelector('#messages');
+            root.innerHTML = '<div data-message-author-role="user" data-message-id="rk-u1">Before reload SSO</div><div data-message-author-role="assistant" data-message-id="rk-a1">Reply before reload SSO</div>';
+          })()`,
+        );
+        await until(
+          () =>
+            current()?.nativeKey === 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' &&
+            state().current?.id === reloadKeepId &&
+            state().current?.messages[1]?.content === 'Reply before reload SSO',
+          'saves persistent Claude chat before reload through SSO',
+        );
+        await current()?.pending;
+        await dispatch('reload');
+        await until(
+          () =>
+            current()
+              ?.contents.getURL()
+              .startsWith('https://accounts.google.com/o/oauth2/v2/auth') === true,
+          'reload redirects persistent Claude chat through SSO to Google OAuth',
+        );
+        await reloadKeepIdSession.contents.loadURL(
+          'https://claude.ai/chat/dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+        );
+        await until(
+          () =>
+            Boolean(state().current?.verified) &&
+            current()?.nativeKey === 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' &&
+            state().current?.id === reloadKeepId,
+          'returning to same persistent Claude URL after reload-through-SSO preserves original archive ID',
+        );
+      }
+    }
+    results.push(
+      `${provider}: isolated renderer, verified private label, transcript capture, re-lock, fresh-session resume, and archive merge passed.`,
+    );
+  }
+
+  await dispatch('new', { provider: CHATGPT_ID });
+  await until(
+    () => Boolean(state().current?.verified && state().current?.composerReady),
+    'private editor ready for delayed send',
+  );
+  const delayedSession = current();
+  assert.ok(delayedSession);
+  const delayed = delayedSession.contents;
+  await evalVoid(delayed, 'window.fixtureDelay = 14000');
+  const enterDraft = (text: string): Promise<void> =>
+    evalVoid(
+      shellContents,
+      `(() => {
+        const input = document.querySelector('#chat-draft');
+        input.value = ${JSON.stringify(text)}; input.dispatchEvent(new Event('input'));
+      })()`,
+    );
+  await enterDraft('Delayed message');
+  await click('.send-chat');
+  await enterDraft('My next message');
+  await until(
+    () => evalBool(shellContents, '!document.querySelector(".typing-row").hidden'),
+    'waiting animation before provider echo',
+  );
+  const pendingClock = (await readProgress()).elapsed;
+  await until(
+    async () => (await readProgress()).elapsed !== pendingClock,
+    'shared timer advances before the provider echo',
+  );
+  shellContents.debugger.attach('1.3');
+  try {
+    for (const [preference, animation] of [
+      ['reduce', 'none'],
+      ['no-preference', 'reply-hover'],
+    ] as const) {
+      await shellContents.debugger.sendCommand('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-reduced-motion', value: preference }],
+      });
+      await until(
+        () =>
+          evalBool(
+            shellContents,
+            `getComputedStyle(document.querySelector('.typing-orb')).animationName === ${JSON.stringify(animation)}`,
+          ),
+        'circle follows motion preference',
+      );
+      assert.equal(
+        await evalString(
+          shellContents,
+          'getComputedStyle(document.querySelector(".typing-mark ellipse")).animationName',
+        ),
+        'none',
+      );
+      assert.ok(
+        await evalBool(
+          shellContents,
+          'Number(document.querySelector(".typing-mark circle").getAttribute("cy")) < Number(document.querySelector(".typing-mark ellipse").getAttribute("cy"))',
+        ),
+      );
+      if (preference === 'no-preference') {
+        const motion = await evalSchema(
+          shellContents,
+          `(() => {
+            const effect = document.querySelector('.typing-orb').getAnimations()[0].effect;
+            const positions = effect.getKeyframes().map(frame => new DOMMatrix(frame.transform).m42);
+            return { travel: Math.max(...positions) - Math.min(...positions), period: effect.getTiming().duration };
+          })()`,
+          motionSchema,
+        );
+        assert.ok(
+          motion.travel >= 8 && motion.period <= 1500,
+          'waiting motion is visible at chat scale',
+        );
+      }
+    }
+  } finally {
+    shellContents.debugger.detach();
+  }
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        '!document.querySelector("#edit-missing").hidden && document.querySelector(".typing-row").hidden',
+      ),
+    'missing echo can be edited',
+    16000,
+  );
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        'document.querySelector("#edit-missing").hidden && document.querySelector(".chat-turn.user")?.innerText === "Delayed message"',
+      ),
+    'late echo clears the delivery notice',
+  );
+  assert.equal(
+    await evalString(shellContents, 'document.querySelector("#chat-draft").value'),
+    'My next message',
+  );
+  await evalVoid(delayed, 'window.fixtureDelay = 50');
+  await until(
+    async () =>
+      Boolean(
+        state().current?.messages.at(-1)?.content.includes('Select a gesture.') &&
+        !state().current?.generating &&
+        (await evalBool(
+          shellContents,
+          `(() => {
+              const send = document.querySelector('.send-chat'), draft = document.querySelector('#chat-draft');
+              if (send.disabled || draft.value !== 'My next message' || !document.querySelector('.typing-row').hidden) return false;
+              send.click(); return draft.value === '' && document.querySelector('.reply-timer').textContent === '0:00';
+            })()`,
+        )),
+      ),
+    'send the preserved draft when the delayed reply finishes',
+  );
+  await until(
+    () => state().current?.count === 4 && Boolean(state().current?.liveKeys[3]),
+    'second send with inline widget present',
+  ).catch(async (error: unknown) => {
+    const c = state().current;
+    throw new Error(
+      `${errorMessage(error)} ${JSON.stringify({
+        count: c?.count,
+        keys: c?.liveKeys,
+        sending: c?.sending,
+        generating: c?.generating,
+        roles: c?.messages.map(m => m.role),
+        submitted: current()?.submittedText,
+        status: await evalString(
+          shellContents,
+          "document.querySelector('#chat-status').textContent",
+        ),
+      })}`,
+    );
+  });
+  await evalVoid(
+    shellContents,
+    "document.querySelectorAll('.inline-result')[1].scrollIntoView({ block: 'center' })",
+  );
+  await until(
+    () => current()?.panel === 'inline' && current()?.resultKey === state().current?.liveKeys[3],
+    'second result appears inline on scroll',
+  ).catch(async (error: unknown) => {
+    const slots = await evalUnknown(
+      shellContents,
+      "[...document.querySelectorAll('.inline-result')].map(n => ({ key: n.dataset.key, top: n.getBoundingClientRect().top, height: n.offsetHeight }))",
+    );
+    throw new Error(
+      `${errorMessage(error)} ${JSON.stringify({ slots, keys: state().current?.liveKeys, active: current()?.resultKey })}`,
+    );
+  });
+  await evalVoid(
+    shellContents,
+    "document.querySelector('.inline-result').scrollIntoView({ block: 'start' })",
+  );
+  await evalVoid(shellContents, "document.querySelector('.inline-result > button').click()");
+  await until(
+    () => current()?.panel === 'inline' && current()?.resultKey === state().current?.liveKeys[1],
+    'first result becomes interactive again',
+  ).catch(async (error: unknown) => {
+    const slots = await evalUnknown(
+      shellContents,
+      "[...document.querySelectorAll('.inline-result')].map(n => ({ key: n.dataset.key, top: n.getBoundingClientRect().top, height: n.offsetHeight }))",
+    );
+    throw new Error(
+      `${errorMessage(error)} ${JSON.stringify({ slots, keys: state().current?.liveKeys, active: current()?.resultKey, panel: current()?.panel })}`,
+    );
+  });
+  await evalVoid(
+    delayed,
+    "document.querySelector('[data-just-chat-result] iframe').style.height = '1400px'; document.querySelector('[data-just-chat-result] iframe').contentDocument.body.style.minHeight = '1400px'",
+  );
+  await until(() => (state().current?.resultHeight ?? 0) > 1400, 'natural widget height').catch(
+    async (error: unknown) => {
+      const rects = await evalUnknown(
+        delayed,
+        "[...document.querySelectorAll('[data-message-author-role=assistant]')].map(n => ({ height: n.offsetHeight, frame: n.querySelector('iframe')?.offsetHeight, mode: n.dataset.justChatResult }))",
+      );
+      throw new Error(
+        `${errorMessage(error)} ${JSON.stringify({ rects, height: current()?.resultHeight, active: current()?.resultKey, keys: current()?.liveKeys })}`,
+      );
+    },
+  );
+  await evalVoid(shellContents, "document.querySelector('.chat-scroll').scrollTop = 350");
+  await checkBounds();
+  await until(
+    () =>
+      evalBool(
+        delayed,
+        "document.querySelector('[data-just-chat-result]').getBoundingClientRect().top === 0 && window.scrollY === 0",
+      ),
+    'scrolled widget clips above the transcript',
+  );
+  await checkLiveScroll(delayed, shellContents);
+  const scrollPosition = (): Promise<number> =>
+    evalNumber(shellContents, "document.querySelector('.chat-scroll').scrollTop");
+  const initialTop = await scrollPosition();
+  const guestViewport = await evalUnknown(
+    delayed,
+    "({ height: innerHeight, y: scrollY, top: document.querySelector('[data-just-chat-result]').getBoundingClientRect().top })",
+  );
+  // A scroll in the transcript must translate the whole guest with its message.
+  // Its viewport and the provider's own scroll position stay fixed.
+  await evalVoid(shellContents, "document.querySelector('.chat-scroll').scrollTop += 110");
+  await checkBounds();
+  assert.equal(await scrollPosition(), initialTop + 110);
+  assert.deepEqual(
+    await evalUnknown(
+      delayed,
+      "({ height: innerHeight, y: scrollY, top: document.querySelector('[data-just-chat-result]').getBoundingClientRect().top })",
+    ),
+    guestViewport,
+  );
+  await evalVoid(
+    delayed,
+    "document.querySelectorAll('.markdown')[1].append(' More streamed text.')",
+  );
+  await until(
+    () => Boolean(state().current?.messages.at(-1)?.content.includes('More streamed text.')),
+    'streamed text after scrolling back',
+  );
+  assert.equal(await scrollPosition(), initialTop + 110);
+  const pointer = await evalSchema(
+    shellContents,
+    `(() => {
+      const card = document.querySelector('.inline-result[data-live] .widget-content'), rect = card.getBoundingClientRect();
+      const scroller = document.querySelector('.chat-scroll').getBoundingClientRect();
+      const x = Math.round(rect.x + 10), y = Math.round(Math.max(rect.top, scroller.top) + 20);
+      return { x, y, hit: document.elementFromPoint(x, y)?.tagName ?? null };
+    })()`,
+    pointerHitSchema,
+  );
+  assert.equal(pointer.hit, 'DIV', 'the unified reply receives pointer input');
+  shellContents.debugger.attach();
+  try {
+    await shellContents.debugger.sendCommand('Input.dispatchMouseEvent', {
+      type: 'mouseWheel',
+      x: pointer.x,
+      y: pointer.y,
+      deltaX: 0,
+      deltaY: 84,
+    });
+    await until(
+      async () => (await scrollPosition()) > initialTop + 110,
+      'wheel over the widget scrolls the transcript',
+    );
+  } finally {
+    shellContents.debugger.detach();
+  }
+  assert.equal(await evalNumber(delayed, 'scrollY'), 0);
+  await evalVoid(
+    delayed,
+    `(() => {
+      const frame = document.querySelector('[data-just-chat-result] iframe');
+      const longPage = frame.contentDocument.createElement('div');
+      longPage.style.height = '1650px'; frame.contentDocument.body.append(longPage);
+    })()`,
+  );
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        `(() => {
+          const local = document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot?.querySelector('[data-embedded-widget]');
+          return Boolean(local) && local.clientHeight > 1650 && local.scrollHeight <= local.clientHeight + 1;
+        })()`,
+      ),
+    'the transcript accommodates a long embedded document without a second scrollbar',
+  );
+  const modeBeforeTest: AppearanceMode = nativeTheme.themeSource;
+  try {
+    for (const mode of ['light', 'dark'] as const) {
+      await dispatch('appearance', { mode });
+      const shellPaper = await evalString(
+        shellContents,
+        "getComputedStyle(document.querySelector('.unified-chat')).backgroundColor",
+      );
+      await until(
+        () =>
+          evalBool(
+            delayed,
+            `(() => {
+              const root = document.querySelector('[data-just-chat-result]'), doc = root.querySelector('iframe').contentDocument;
+              return getComputedStyle(root.querySelector('.markdown')).backgroundColor === ${JSON.stringify(shellPaper)}
+                && doc.defaultView.getComputedStyle(doc.body).backgroundColor === ${JSON.stringify(shellPaper)}
+                && doc.querySelector('#gesture').dataset.jcPaper === 'selected'
+                && doc.defaultView.getComputedStyle(doc.querySelector('#gesture')).color !== doc.defaultView.getComputedStyle(doc.querySelector('#gesture')).backgroundColor;
+            })()`,
+          ),
+        `inline text and embedded control match ${mode} chat`,
+      );
+    }
+  } finally {
+    await dispatch('appearance', { mode: modeBeforeTest });
+  }
+  await evalVoid(
+    shellContents,
+    "document.querySelector('.chat-scroll').scrollTop = document.querySelector('.chat-scroll').scrollHeight",
+  );
+  await evalVoid(
+    shellContents,
+    "document.querySelectorAll('.inline-result')[1].querySelector('.widget-content')?.shadowRoot?.querySelector('#gesture')?.click()",
+  );
+  await until(
+    () =>
+      current()?.resultKey === state().current?.liveKeys[3] && (current()?.resultHeight ?? 0) > 0,
+    'latest result ready',
+  ).catch(async (error: unknown) => {
+    const geometry = await evalUnknown(
+      shellContents,
+      "(() => { const s = document.querySelector('.chat-scroll'); return { top: s.scrollTop, max: s.scrollHeight - s.clientHeight, slots: [...s.querySelectorAll('.inline-result')].map(n => [n.dataset.key, n.offsetHeight, n.getBoundingClientRect().top]) }; })()",
+    );
+    throw new Error(
+      `${errorMessage(error)} ${JSON.stringify({ geometry, key: current()?.resultKey, keys: state().current?.liveKeys })}`,
+    );
+  });
+  await checkBounds();
+  await evalVoid(
+    shellContents,
+    "const timeline = document.querySelector('.chat-scroll'); timeline.scrollTop = timeline.scrollHeight - timeline.clientHeight - 12",
+  );
+  const readingPosition = await scrollPosition();
+  await evalVoid(
+    delayed,
+    "document.querySelectorAll('.markdown')[1].append(Object.assign(document.createElement('p'), { textContent: 'A much longer reply. '.repeat(150) }))",
+  );
+  await until(
+    () => Boolean(state().current?.messages.at(-1)?.content.includes('A much longer reply.')),
+    'last paragraph streamed',
+  );
+  await checkBounds();
+  assert.equal(
+    await scrollPosition(),
+    readingPosition,
+    'streaming leaves the reader near the end in place',
+  );
+  await checkInteractiveReply(delayed, shellContents, state);
+  await checkWidgetHandoff(delayed, shellContents, until, path.join(output, 'phone-resolution'));
+  await evalVoid(delayed, 'window.fixtureAccountChanged = true');
+  await enterDraft('Account change test');
+  await until(
+    () => evalBool(shellContents, '!document.querySelector(".send-chat").disabled'),
+    'composer ready',
+  );
+  await click('.send-chat');
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        'document.querySelector("#chat-status").textContent.includes("account changed") && !document.querySelector("#edit-missing").hidden',
+      ),
+    'provider resend notice in the chat',
+  ).catch(async (error: unknown) => {
+    const alert = await evalUnknown(delayed, 'document.querySelector("#fixture-alert")?.innerText');
+    const status = await evalString(
+      shellContents,
+      'document.querySelector("#chat-status").textContent',
+    );
+    throw new Error(
+      `${errorMessage(error)} ${JSON.stringify({
+        alert,
+        status,
+        accountChanged: current()?.accountChanged,
+        submitted: current()?.submittedText,
+        roles: state().current?.messages.map(m => m.role),
+      })}`,
+    );
+  });
+  const countBeforeEdit = state().current?.count;
+  await click('#edit-missing');
+  assert.equal(
+    await evalString(shellContents, 'document.querySelector("#chat-draft").value'),
+    'Account change test',
+  );
+  assert.equal(state().current?.count, countBeforeEdit);
+  results.push(
+    'Delayed delivery preserves the next draft and reconciles the late echo. Only the logo circle moves, and reduced motion stops it. Multiple widgets switch inline and clip to the transcript.',
+  );
+  await dispatch('screen', { screen: 'privacy' });
+  await until(
+    () => evalBool(shellContents, 'Boolean(document.querySelector(".privacy-page"))'),
+    'privacy screen',
+  );
+  await capture('privacy.png');
+  if (hiddenCheck) assert.ok(!win.isVisible() && !win.isFocused());
+  assert.deepEqual(shellErrors, []);
+  results.push(
+    'No renderer console errors. All provider responses in this smoke test were fixtures; no live requests or user accounts were used.',
+  );
+  await writeFile(
+    path.join(output, 'desktop-smoke.json'),
+    JSON.stringify(
+      {
+        electron: process.versions.electron,
+        hiddenWindow: hiddenCheck,
+        results,
+        checkedAt: new Date().toISOString(),
+        liveProviderVerification: false,
+      },
+      null,
+      2,
+    ),
+  );
+  // Test records are isolated from the real archive.
+  await rm(archive.directory, { recursive: true, force: true });
+  await archive.init();
+  await refresh();
+}
+
+async function checkLiveScroll(guest: WebContents, host: WebContents): Promise<void> {
+  const original = await evalNumber(host, "document.querySelector('.chat-scroll').scrollTop");
+  await evalVoid(
+    guest,
+    `(() => {
+      const doc = document.querySelector('[data-just-chat-result] iframe').contentDocument;
+      const ns = 'http://www.w3.org/2000/svg', svg = doc.createElementNS(ns, 'svg'), rect = doc.createElementNS(ns, 'rect');
+      svg.id = 'scroll-marker'; svg.setAttribute('width', '100'); svg.setAttribute('height', '240');
+      svg.style.cssText = 'display:block;margin-top:760px'; rect.setAttribute('width', '100'); rect.setAttribute('height', '240');
+      svg.append(rect); doc.body.append(svg);
+    })()`,
+  );
+  const root = "document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot";
+  const marker = `${root}?.querySelector('#scroll-marker')`;
+  await until(() => evalBool(host, `Boolean(${marker})`), 'local diagram mounted');
+  const markerPosition = () =>
+    evalSchema(
+      host,
+      `(() => {
+        const rect = ${marker}.getBoundingClientRect();
+        return { x: Math.round(rect.left + 40), y: Math.round(rect.top + 100) };
+      })()`,
+      pointSchema,
+    );
+  const sample = async (
+    point: { x: number; y: number },
+    rgb: readonly [number, number, number],
+  ): Promise<void> => {
+    const frame = await host.capturePage();
+    const bitmap = frame.crop({ ...point, width: 3, height: 3 }).toBitmap();
+    const actual: readonly [number, number, number] = [
+      bitmap[2] ?? 0,
+      bitmap[1] ?? 0,
+      bitmap[0] ?? 0,
+    ];
+    assert.ok(
+      actual.every((n, i) => Math.abs(n - (rgb[i] ?? 0)) < 8),
+      `local diagram at its actual coordinates: ${JSON.stringify({ point, expected: rgb, actual })}`,
+    );
+  };
+  host.debugger.attach();
+  try {
+    const samples: readonly (readonly [number, readonly [number, number, number]])[] = [
+      [0, [17, 139, 102]],
+      [90, [196, 78, 31]],
+      [-70, [42, 102, 187]],
+    ];
+    for (const [offset, rgb] of samples) {
+      await evalVoid(
+        guest,
+        `document.querySelector('[data-just-chat-result] iframe').contentDocument.querySelector('#scroll-marker rect').style.fill = 'rgb(${rgb.join(',')})'`,
+      );
+      await until(
+        () =>
+          evalBool(
+            host,
+            `getComputedStyle(${marker}.firstElementChild).fill === 'rgb(${rgb.join(', ')})'`,
+          ),
+        'diagram redraw arrived',
+      );
+      await evalVoid(
+        host,
+        `(() => {
+          const scroll = document.querySelector('.chat-scroll'), rect = ${marker}.getBoundingClientRect();
+          scroll.scrollTop += rect.top + 100 - scroll.getBoundingClientRect().top - 200 + ${String(offset)};
+        })()`,
+      );
+      await evalVoid(
+        host,
+        'new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))',
+      );
+      const point = await markerPosition();
+      await sample(point, rgb);
+      const wheelStart = await evalNumber(host, "document.querySelector('.chat-scroll').scrollTop");
+      await host.debugger.sendCommand('Input.dispatchMouseEvent', {
+        type: 'mouseWheel',
+        ...point,
+        deltaX: 0,
+        deltaY: offset > 0 ? -30 : 30,
+      });
+      await until(
+        async () =>
+          (await evalNumber(host, "document.querySelector('.chat-scroll').scrollTop")) !==
+          wheelStart,
+        'wheel passes from diagram to transcript',
+      );
+      await sample(await markerPosition(), rgb);
+      await new Promise(resolve => setTimeout(resolve, 220));
+      await sample(await markerPosition(), rgb);
+      assert.equal(await evalNumber(guest, 'scrollY'), 0);
+    }
+  } finally {
+    host.debugger.detach();
+    await evalVoid(host, `document.querySelector('.chat-scroll').scrollTop = ${String(original)}`);
+  }
+}
+
+async function checkInteractiveReply(
+  guest: WebContents,
+  shellContents: WebContents,
+  state: () => PublicState,
+): Promise<void> {
+  await evalVoid(
+    guest,
+    `(() => {
+      const section = document.createElement('section');
+      section.innerHTML = '<div id="choices"><button aria-pressed="true" style="background:white">Home</button><button aria-pressed="false" style="background:#111">Lock</button><button disabled>Unavailable</button><button aria-pressed="false" style="background:orange">App</button></div><div id="visual-choices"><button class="primary">Left</button><button class="secondary">Right</button></div><h3>Quick reference</h3><table><tr><th>Gesture</th><th>Result</th></tr><tr><td>Bottom edge</td><td>App grid</td></tr></table><p>End of reference.</p>';
+      section.querySelector('#choices').onclick = e => {
+        for (const b of e.currentTarget.querySelectorAll('[aria-pressed]')) b.setAttribute('aria-pressed', String(b === e.target));
+      };
+      section.querySelector('#visual-choices').onclick = e => {
+        for (const b of e.currentTarget.children) b.className = b === e.target ? 'primary' : 'secondary';
+      };
+      document.querySelector('[data-just-chat-result]').append(section);
+    })()`,
+  );
+  const states = (selector: string) =>
+    evalSchema(
+      guest,
+      `[...document.querySelector(${JSON.stringify(selector)}).children].map(b => b.dataset.jcPaper ?? '')`,
+      stringArraySchema,
+    );
+  await until(
+    async () => (await states('#choices')).join() === 'selected,control,disabled,control',
+    'selected, available and disabled controls',
+  );
+  const colors = () =>
+    evalSchema(
+      guest,
+      "Array.from(document.querySelector('#choices').children, b => getComputedStyle(b).backgroundColor)",
+      stringArraySchema,
+    );
+  const initial = await colors();
+  assert.equal(initial[1], initial[3], 'all available choices share one fill');
+  assert.equal(new Set(initial).size, 3);
+  await evalVoid(guest, "document.querySelector('#choices button:nth-child(2)').click()");
+  await until(
+    async () => (await states('#choices')).join() === 'control,selected,disabled,control',
+    'the highlight follows the selection',
+  );
+  assert.deepEqual(await colors(), [initial[1], initial[0], initial[2], initial[1]]);
+  await evalVoid(guest, "document.querySelector('#visual-choices button:last-child').click()");
+  await until(
+    async () => (await states('#visual-choices')).join() === 'control,selected',
+    'CSS-only selection follows a transferred style',
+  );
+  await evalVoid(guest, "document.querySelector('#visual-choices button').click()");
+  await until(
+    async () => (await states('#visual-choices')).join() === 'selected,control',
+    'CSS-only choice switches back',
+  );
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        "document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot?.querySelector('section table')?.textContent.includes('App grid')",
+      ),
+    'read-only reference table rendered in the transcript',
+  );
+  const version = state().current?.panelVersion;
+  await evalVoid(
+    shellContents,
+    "window.referenceTable = document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot?.querySelector('section table'); window.referenceTable.scrollIntoView({ block: 'center' })",
+  );
+  for (const offset of [-24, 16, -12, 20]) {
+    await evalVoid(
+      shellContents,
+      `document.querySelector('.chat-scroll').scrollBy(0, ${String(offset)})`,
+    );
+    const label = await evalSchemaOrNull(
+      shellContents,
+      `(() => {
+        const cell = window.referenceTable.querySelector('td'), range = document.createRange();
+        range.selectNodeContents(cell);
+        const rect = range.getBoundingClientRect();
+        if (cell.isConnected && cell.contains(cell.getRootNode().elementFromPoint(rect.left + 2, rect.top + 2))) {
+          return { x: Math.floor(rect.x), y: Math.floor(rect.y), width: Math.ceil(rect.width), height: Math.ceil(rect.height) };
+        }
+        return null;
+      })()`,
+      rectSchema,
+    );
+    assert.ok(label, 'the same table stays visible while scrolling in either direction');
+    // Sample a presented frame. Offscreen Chromium can deliver the previous
+    // compositor frame immediately after a JavaScript scroll.
+    await evalVoid(
+      shellContents,
+      'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))',
+    );
+    const shot = await shellContents.capturePage();
+    const pixels = shot.crop(label).toBitmap();
+    let brightest = 0;
+    let darkest = 255;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const green = pixels[i + 1] ?? 0;
+      brightest = Math.max(brightest, green);
+      darkest = Math.min(darkest, green);
+    }
+    if (brightest - darkest <= 60) {
+      await writeFile(path.join(app.getPath('temp'), 'justchat-reference-frame.png'), shot.toPNG());
+      throw new Error(
+        `Missing painted table cell ${JSON.stringify({ label, size: shot.getSize(), brightest, darkest, offset })}`,
+      );
+    }
+  }
+  assert.equal(state().current?.panelVersion, version);
+  await evalVoid(
+    guest,
+    "document.querySelector('[data-just-chat-result] section table td').textContent = 'Top edge'",
+  );
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        "document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot?.querySelector('section table')?.textContent.includes('Top edge')",
+      ),
+    'reference table updates from the provider',
+  );
+  await evalVoid(
+    guest,
+    "document.querySelector('[data-just-chat-result] section table th').append(document.createElement('button'))",
+  );
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        "Boolean(document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot?.querySelector('section table th button'))",
+      ),
+    'a table gaining controls returns to the live document',
+  );
+  await evalVoid(
+    guest,
+    `(() => {
+      const root = document.querySelector('[data-just-chat-result]');
+      root.querySelector('#choices').parentElement.remove();
+      const doc = root.querySelector('iframe').contentDocument;
+      const table = doc.createElement('div'); table.setAttribute('role', 'table');
+      table.innerHTML = '<div role="row"><div role="columnheader">Gesture</div></div><div role="row"><div role="cell">Left edge swipe</div></div>';
+      doc.body.append(table);
+    })()`,
+  );
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        "document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot?.querySelector('[role=cell]')?.textContent === 'Left edge swipe'",
+      ),
+    'an embedded reference table follows the same scrolling path',
+  );
+}
+
+export async function runLiveCheck({
+  dispatch,
+  current,
+  state,
+  developmentRoot,
+}: LiveCheckContext): Promise<void> {
+  const output = path.join(developmentRoot, 'tooling', 'verification');
+  await mkdir(output, { recursive: true });
+  const results: Record<string, unknown>[] = [];
+  for (const provider of PROVIDER_IDS) {
+    await dispatch('new', { provider });
+    const active = current();
+    if (!active) throw new Error('Active provider missing.');
+    const contents = active.contents;
+    // Wait for sign-in controls or the app shell, without entering any prompt.
+    await until(
+      () =>
+        evalBool(
+          contents,
+          'Boolean(document.querySelector("button, input, [role=textbox]"))',
+        ).catch(() => false),
+      `${provider} page controls`,
+      12000,
+    ).catch(() => undefined);
+    await evalVoid(
+      contents,
+      'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))',
+    ).catch(() => undefined);
+    const page = await evalUnknown(
+      contents,
+      '({ title: document.title, url: location.href, hasPassword: Boolean(document.querySelector("input[type=password]")), hasComposer: Boolean(document.querySelector("[contenteditable=true], #prompt-textarea")), visibleText: document.body.innerText.slice(0, 1400) })',
+    ).catch((error: unknown) => ({ error: errorMessage(error) }));
+    const pageObj = typeof page === 'object' && page !== null ? page : { page };
+    const entry: Record<string, unknown> = {
+      provider,
+      ...pageObj,
+      privateIndicatorDetected: state().current?.verified ?? false,
+      error: state().error || null,
+    };
+    results.push(entry);
+    try {
+      await writeFile(
+        path.join(output, `${provider}-signed-out.png`),
+        (await contents.capturePage()).toPNG(),
+      );
+    } catch (error: unknown) {
+      entry['captureError'] = errorMessage(error);
+    }
+  }
+  await writeFile(
+    path.join(output, 'live-signed-out.json'),
+    JSON.stringify(
+      {
+        results,
+        checkedAt: new Date().toISOString(),
+        messagesSent: 0,
+        signedInVerification: false,
+      },
+      null,
+      2,
+    ),
+  );
+}
