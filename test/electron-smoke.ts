@@ -829,6 +829,81 @@ export async function runSmoke({
       );
     }
 
+    assert.ok(
+      await evalBool(
+        shellContents,
+        `!document.querySelector('#view-toggle').hidden &&
+        document.querySelector('[data-action="view-mode"][data-mode="unified"]').getAttribute('aria-pressed') === 'true' &&
+        document.querySelector('[data-action="view-mode"][data-mode="original"]').getAttribute('aria-pressed') === 'false'`,
+      ),
+      `${provider} shows the view toggle in Unified mode`,
+    );
+    await click('[data-action="view-mode"][data-mode="original"]');
+    await until(() => state().current?.panel === 'original', `${provider} opens original view`);
+    await checkBounds();
+    assert.ok(
+      await evalBool(
+        shellContents,
+        `document.querySelector('[data-action="view-mode"][data-mode="unified"]').getAttribute('aria-pressed') === 'false' &&
+        document.querySelector('[data-action="view-mode"][data-mode="original"]').getAttribute('aria-pressed') === 'true' &&
+        document.querySelector('.live-panel > header').hidden &&
+        document.querySelector('.chat-thread').hidden &&
+        document.querySelector('.chat-bottom').hidden &&
+        document.querySelector('#live-region').clientWidth === window.innerWidth &&
+        document.documentElement.scrollWidth <= window.innerWidth`,
+      ),
+      `${provider} Original view renders the full provider webpage without a duplicate panel header`,
+    );
+    assert.equal(
+      current()?.resultStyle,
+      null,
+      `${provider} removes injected inline CSS in Original view`,
+    );
+    assert.ok(
+      await evalBool(
+        contents,
+        '!document.querySelector("[data-just-chat-result]") && Boolean(document.querySelector("header, bard-sidenav, main"))',
+      ),
+      `${provider} shows the unmodified provider webpage in Original view`,
+    );
+    if (provider === CHATGPT_ID) await capture('original-view.png');
+    if (provider === CLAUDE_ID) {
+      // Switching to another screen and returning preserves Original view while parking the guest.
+      await click('[data-action="privacy"]');
+      await until(
+        async () =>
+          state().screen === 'privacy' &&
+          !(await providerOnscreen()) &&
+          (await evalBool(shellContents, 'document.querySelector("#view-toggle").hidden')),
+        'Original view parks guest and hides view toggle on Settings',
+      );
+      await click('[data-action="return"]');
+      await until(
+        () => state().screen === 'provider' && state().current?.panel === 'original',
+        'Return to chat restores Original view',
+      );
+      await checkBounds();
+      // Opening session options parks the guest, closing restores Original view.
+      await click('#session-status');
+      await until(async () => !(await providerOnscreen()), 'Original view parks under options');
+      await click('#session-status');
+      await checkBounds();
+    }
+    await click('[data-action="view-mode"][data-mode="unified"]');
+    await until(() => current()?.panel === 'inline', `${provider} returns to Unified view`);
+    await checkBounds();
+    assert.ok(
+      await evalBool(
+        shellContents,
+        `document.querySelector('[data-action="view-mode"][data-mode="unified"]').getAttribute('aria-pressed') === 'true' &&
+        document.querySelector('[data-action="view-mode"][data-mode="original"]').getAttribute('aria-pressed') === 'false' &&
+        !document.querySelector('.chat-thread').hidden &&
+        !document.querySelector('.chat-bottom').hidden &&
+        document.querySelector('#chat-draft').value === 'Next draft'`,
+      ),
+      `${provider} restores Unified view, composer draft, and inline widget`,
+    );
+
     await checkFileAndDiagram(provider, contents, shellContents, until, current, capture, dispatch);
     if (provider === GEMINI_ID) {
       // Removing Temporary Chat and immediately issuing StreamGenerate in the same tick must be blocked live.
@@ -3821,6 +3896,87 @@ export async function runSmoke({
   assert.equal(state().current?.count, countBeforeEdit);
   results.push(
     'Delayed delivery preserves the next draft and reconciles the late echo. Only the logo circle moves, and reduced motion stops it. Multiple widgets switch inline and clip to the transcript.',
+  );
+  // Dedicated Original <-> Unified toggle verification: scroll restoration, live message
+  // capture while in Original view, toggling during generation, and switching from result panel.
+  await evalVoid(shellContents, "document.querySelector('.chat-scroll').scrollTop = 180");
+  const scrollBeforeOriginal = await scrollPosition();
+  assert.ok(scrollBeforeOriginal > 0, 'long transcript is scrolled before toggling to Original');
+  await click('[data-action="view-mode"][data-mode="original"]');
+  await until(() => state().current?.panel === 'original', 'toggles long chat to Original view');
+  await checkBounds();
+  await click('[data-action="view-mode"][data-mode="unified"]');
+  await until(() => state().current?.panel !== 'original', 'returns from Original to Unified view');
+  assert.equal(
+    await scrollPosition(),
+    scrollBeforeOriginal,
+    'returning from Original view restores the Unified scroll position',
+  );
+  await dispatch('new', { provider: CLAUDE_ID });
+  await until(
+    () => state().current?.provider === CLAUDE_ID && Boolean(state().current?.verified),
+    'fresh Claude chat for Original-view live capture check',
+  );
+  const originalSession = current();
+  assert.ok(originalSession);
+  await click('[data-action="view-mode"][data-mode="original"]');
+  await until(() => state().current?.panel === 'original', 'switches fresh chat to Original view');
+  await checkBounds();
+  await evalVoid(
+    originalSession.contents,
+    `(() => {
+      window.fixtureDelay = 150;
+      window.fixtureGenerateMs = 1500;
+      const box = document.querySelector('[contenteditable]');
+      box.textContent = 'Sent directly in original view';
+      document.querySelector('[aria-label="Send message"]').click();
+    })()`,
+  );
+  await until(
+    () => Boolean(state().current?.generating),
+    'Original view starts generation and keeps generating state updated',
+  );
+  assert.equal(
+    (await readProgress()).visible,
+    false,
+    'Unified typing indicator stays hidden while in Original view',
+  );
+  await click('[data-action="view-mode"][data-mode="unified"]');
+  await until(async () => {
+    const progress = await readProgress();
+    return Boolean(
+      state().current?.generating && progress.visible && progress.placed && progress.single,
+    );
+  }, 'returning to Unified during generation shows the shared logo and timer above the composer');
+  await until(
+    () =>
+      !state().current?.generating &&
+      state().current?.count === 2 &&
+      evalBool(
+        shellContents,
+        '!document.querySelector(".chat-thread.writing") && document.querySelector(".answer-body")?.textContent.includes("Select a gesture.")',
+      ),
+    'reply started in Original view finishes and archives in Unified view',
+  );
+  assert.equal(
+    (await readProgress()).visible,
+    false,
+    'shared indicator hides once the reply finishes',
+  );
+  const liveKey = state().current?.liveKeys[1];
+  assert.ok(liveKey, 'expected liveKey for result panel handoff check');
+  await dispatch('panel', { id: originalSession.record.id, mode: 'result', key: liveKey });
+  await until(() => state().current?.panel === 'result', 'opens isolated original answer panel');
+  await click('[data-action="view-mode"][data-mode="original"]');
+  await until(
+    () => state().current?.panel === 'original' && current()?.resultStyle === null,
+    'Original toggle upgrades from isolated result panel to full provider webpage',
+  );
+  await checkBounds();
+  await click('[data-action="view-mode"][data-mode="unified"]');
+  await until(() => current()?.panel === 'inline', 'Unified toggle returns from Original view');
+  results.push(
+    'The Unified/Original toggle switches cleanly between the unified chat UI and the unmodified provider webpage while preserving drafts, scroll position, privacy guards, and local archiving.',
   );
   await dispatch('screen', { screen: 'privacy' });
   await until(

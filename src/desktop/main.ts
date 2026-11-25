@@ -3141,7 +3141,12 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
 
 ipcMain.on(IPC_CHANNELS.providerResultClosed, (event, rawKey: unknown) => {
   const parsed = providerResultClosedPayloadSchema.safeParse(rawKey);
-  if (parsed.success && isCurrentSender(event) && current?.resultKey === parsed.data) {
+  if (
+    parsed.success &&
+    parsed.data.length > 0 &&
+    isCurrentSender(event) &&
+    current?.resultKey === parsed.data
+  ) {
     closePanel(current);
     publish();
   }
@@ -4054,7 +4059,9 @@ const actionHandlers: ActionHandlers = {
   screen: payload => {
     if (screen !== payload.screen) {
       closeAuth();
-      if (current && current.panel !== 'inline') closePanel(current);
+      if (current && current.panel !== 'inline' && current.panel !== 'original') {
+        closePanel(current);
+      }
     }
     screen = payload.screen;
     setVisible();
@@ -4287,6 +4294,7 @@ const actionHandlers: ActionHandlers = {
       throw new Error('This answer is no longer available live.');
     }
     if (showResult && target.panel === mode && target.resultKey === key) return publicState();
+    if (mode === 'original' && target.panel === 'original') return publicState();
     closePanel(target);
     const expectedPanelVersion = target.panelVersion;
     const expectedSessionId = target.sessionId;
@@ -4347,6 +4355,19 @@ const actionHandlers: ActionHandlers = {
           throw error;
         }
       }
+    } else if (mode === 'original') {
+      if (target.resultStyle) {
+        const styleKey = target.resultStyle;
+        if (!target.contents.isDestroyed()) {
+          await target.contents.removeInsertedCSS(styleKey);
+        }
+        if (target.resultStyle === styleKey) target.resultStyle = null;
+        if (!isSameSessionDocument(target)) return publicState();
+      }
+      if (!isSameSessionDocument(target) || target.contents.isDestroyed()) {
+        return publicState();
+      }
+      target.panel = 'original';
     } else if (mode === 'recovery' && (!isVerified(target) || !isComposerReady(target))) {
       if (target.resultStyle) {
         const styleKey = target.resultStyle;
@@ -4388,6 +4409,7 @@ const actionHandlers: ActionHandlers = {
     }
     if (current.contextReady) throw new Error('Your saved messages are already in the draft.');
     current.contextReady = true;
+    if (current.panel === 'original') closePanel(current);
     publish();
     return publicState();
   },

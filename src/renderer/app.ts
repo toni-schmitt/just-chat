@@ -107,6 +107,15 @@ const shellBar = requireHTMLElement('.shell-bar');
 const setupTitlebar = requireHTMLElement('.setup-titlebar');
 const toolbarTitle = requireHTMLElement('#toolbar-title');
 const toolbarActions = requireHTMLElement('.shell-actions');
+const viewToggle = requireHTMLElement('#view-toggle');
+const unifiedViewBtn = requireHTMLElement(
+  '[data-action="view-mode"][data-mode="unified"]',
+  viewToggle,
+);
+const originalViewBtn = requireHTMLElement(
+  '[data-action="view-mode"][data-mode="original"]',
+  viewToggle,
+);
 const sessionStatus = requireHTMLElement('#session-status');
 const statusLabel = requireHTMLElement('#status-label');
 const statusIcon = requireHTMLElement('#status-icon');
@@ -256,6 +265,7 @@ let lastBounds = '';
 let authRegion: HTMLElement | null = null;
 let measuredSession = '';
 let switching = false;
+let switchingPanel = false;
 let preferredKey = '';
 let focusKey = '';
 let newestKey = '';
@@ -409,7 +419,10 @@ window.justChat.onMountProvider(({ src, partition }) => {
   created.setAttribute('allowpopups', '');
   created.setAttribute('src', src);
   created.addEventListener('did-start-navigation', event => {
-    if (event.isMainFrame) parkGuest();
+    const currentPanel = state?.current?.panel;
+    if (event.isMainFrame && currentPanel !== 'original' && currentPanel !== 'recovery') {
+      parkGuest();
+    }
   });
   guest = created;
   guestHost.append(created);
@@ -474,7 +487,7 @@ function measureProvider(): void {
       observed.delete(slot);
     }
   }
-  const separate = ['recovery', 'result', 'file'].includes(view.panel);
+  const separate = ['recovery', 'result', 'file', 'original'].includes(view.panel);
   let target: HTMLElement | null = separate ? liveRegion : null;
   const clip = chatScroll.getBoundingClientRect();
   let best = '';
@@ -569,6 +582,7 @@ function measureProvider(): void {
     best &&
     view.verified &&
     !switching &&
+    !switchingPanel &&
     best !== view.resultKey &&
     Object.values(view.liveKeys).includes(best)
   ) {
@@ -591,7 +605,7 @@ function measureProvider(): void {
     previewId ||
     covered ||
     view.panelVersion < parkedVersion ||
-    (!view.verified && !['recovery', 'file'].includes(view.panel))
+    (!view.verified && !['recovery', 'file', 'original'].includes(view.panel))
   ) {
     parkGuest();
     return;
@@ -762,6 +776,13 @@ function render(next: PublicState): void {
   if (prepareBtn instanceof HTMLButtonElement) {
     prepareBtn.hidden = !active?.needsContext;
     prepareBtn.disabled = !active?.verified;
+  }
+  viewToggle.hidden = !active;
+  if (active) {
+    const isOriginal = active.panel === 'original';
+    const isUnified = active.panel === '' || active.panel === 'inline';
+    unifiedViewBtn.setAttribute('aria-pressed', String(isUnified));
+    originalViewBtn.setAttribute('aria-pressed', String(isOriginal));
   }
   sessionStatus.hidden = !active;
   archiveOptionsBtn.hidden = !archived;
@@ -940,8 +961,34 @@ document.addEventListener('click', event => {
         case 'reload':
           render(await invoke('reload'));
           break;
+        case 'view-mode': {
+          const activeSession = state?.screen === 'provider' ? state.current : null;
+          if (!activeSession) break;
+          const mode = target.dataset['mode'];
+          if (mode !== 'unified' && mode !== 'original') break;
+          const alreadyUnified = activeSession.panel === '' || activeSession.panel === 'inline';
+          const alreadyOriginal = activeSession.panel === 'original';
+          if ((mode === 'unified' && alreadyUnified) || (mode === 'original' && alreadyOriginal)) {
+            break;
+          }
+          setOptions(false);
+          switchingPanel = true;
+          try {
+            render(
+              await invoke('panel', {
+                id: activeSession.id,
+                mode: mode === 'original' ? 'original' : '',
+              }),
+            );
+          } finally {
+            switchingPanel = false;
+            measureProvider();
+          }
+          break;
+        }
         case 'prepare':
           render(await invoke('prepare'));
+          focusDraft();
           break;
         case 'folder':
           render(await invoke('folder'));

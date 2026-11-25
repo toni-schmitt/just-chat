@@ -6,7 +6,12 @@ import {
   type ComposerControlKind,
   type ComposerControlOption,
   type CurrentSessionState,
+  type PanelMode,
 } from '../shared/models.ts';
+
+function isSeparatePanel(mode: PanelMode): boolean {
+  return mode === 'recovery' || mode === 'result' || mode === 'file' || mode === 'original';
+}
 import { type ProviderConfig } from '../shared/providers.ts';
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
@@ -265,6 +270,8 @@ export function createChat(invoke: JustChatInvoke): ChatController {
   let menuSeq = 0;
   let controlsSig = '';
   let pendingControlFocus: ComposerControlKind | '' = '';
+  let wasSeparate = false;
+  let savedScroll: { readonly top: number; readonly atBottom: boolean } | null = null;
   const optionsCache = new Map<ComposerControlKind, ComposerControlOption[]>();
   const slotRebind = new WeakMap<HTMLElement, SlotRebindState>();
 
@@ -494,7 +501,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     controlBusy = true;
     controlsSig = '';
     if (mounted && chat && provider) {
-      renderControls(mounted, ['recovery', 'result', 'file'].includes(chat.panel));
+      renderControls(mounted, isSeparatePanel(chat.panel));
     }
     try {
       await invoke('control-select', { id, kind, label });
@@ -647,6 +654,8 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       controlBusy = false;
       controlsSig = '';
       pendingControlFocus = '';
+      wasSeparate = false;
+      savedScroll = null;
       stopReplyClock();
       stopActivity(false);
       activities.clear();
@@ -943,17 +952,32 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       rendered.length = displayed.length;
     }
 
-    const separate = ['recovery', 'result', 'file'].includes(chat.panel);
+    const separate = isSeparatePanel(chat.panel);
+    if (!wasSeparate && separate) {
+      savedScroll = {
+        top: scroll.scrollTop,
+        atBottom: scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 4,
+      };
+    }
     const chatBottom = root.querySelector('.chat-bottom');
     if (chatBottom instanceof HTMLElement) chatBottom.hidden = separate;
     thread.hidden = separate;
     scroll.classList.toggle('panel-open', separate);
     const livePanel = root.querySelector('.live-panel');
-    if (livePanel instanceof HTMLElement) livePanel.hidden = !separate;
+    if (livePanel instanceof HTMLElement) {
+      livePanel.hidden = !separate;
+      livePanel.dataset['mode'] = chat.panel;
+      const panelHeader = livePanel.querySelector('header');
+      if (panelHeader instanceof HTMLElement) panelHeader.hidden = chat.panel === 'original';
+    }
     const panelTitle = root.querySelector('#panel-title');
     if (panelTitle) {
       panelTitle.textContent =
-        chat.panel === 'recovery' ? `${provider.name} setup` : chat.fileTitle || 'Original answer';
+        chat.panel === 'recovery'
+          ? `${provider.name} setup`
+          : chat.panel === 'original'
+            ? `${provider.name} webpage`
+            : chat.fileTitle || 'Original answer';
     }
     const checkingSend =
       !chat.verified &&
@@ -1074,13 +1098,20 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     if (input.value !== draft) input.value = draft;
     renderControls(root, separate);
     syncSend();
+    let effectiveAtBottom = atBottom;
+    if (wasSeparate && !separate && savedScroll && !root.closest('[hidden]')) {
+      effectiveAtBottom = savedScroll.atBottom;
+      scroll.scrollTop = savedScroll.atBottom ? scroll.scrollHeight : savedScroll.top;
+      savedScroll = null;
+    }
+    wasSeparate = separate;
     if (newestPrompt && !separate && !root.closest('[hidden]')) {
       const distance =
         (activity ?? newestPrompt).getBoundingClientRect().bottom -
         scroll.getBoundingClientRect().bottom;
       if (distance > 0) scroll.scrollTop += distance + 16;
     } else if (
-      atBottom &&
+      effectiveAtBottom &&
       !separate &&
       !root.closest('[hidden]') &&
       (provider.id !== CLAUDE_ID ||
@@ -1106,7 +1137,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
         !chat.composerReady ||
         chat.needsContext ||
         !draft.trim() ||
-        ['result', 'recovery', 'file'].includes(chat.panel);
+        isSeparatePanel(chat.panel);
     }
   }
 

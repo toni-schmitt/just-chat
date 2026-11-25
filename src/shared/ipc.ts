@@ -92,7 +92,7 @@ const actionPayloadSchemas = {
   }),
   panel: z.object({
     id: conversationIdSchema,
-    mode: z.enum(['', 'inline', 'result', 'recovery']),
+    mode: z.enum(['', 'inline', 'result', 'recovery', 'original']),
     key: z.string().optional(),
   }),
   check: emptyPayloadSchema,
