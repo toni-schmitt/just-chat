@@ -691,6 +691,9 @@ button.chat-link:not(.chat-copy):hover {
   border: 0;
   border-radius: 0;
 }
+.live-panel[data-mode='original'] {
+  border-top: 1px solid var(--border);
+}
 .chat-scroll.panel-open {
   scrollbar-gutter: auto;
 }

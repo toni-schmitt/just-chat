@@ -36,6 +36,28 @@
         <button class="shell-tool" data-action="return" hidden>
           <span data-icon="back"></span>Return to chat
         </button>
+        <div class="view-toggle" id="view-toggle" role="group" aria-label="Chat view" hidden>
+          <button
+            type="button"
+            class="view-toggle-option"
+            data-action="view-mode"
+            data-mode="unified"
+            aria-pressed="true"
+            title="Show unified view"
+          >
+            Unified
+          </button>
+          <button
+            type="button"
+            class="view-toggle-option"
+            data-action="view-mode"
+            data-mode="original"
+            aria-pressed="false"
+            title="Show original webpage"
+          >
+            Original
+          </button>
+        </div>
         <button
           class="shell-tool shell-status"
           id="session-status"

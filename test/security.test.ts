@@ -99,6 +99,17 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
     () => parseActionRequest('panel', { id: '00000000-0000-4000-8000-000000000000', mode: 'file' }),
     /Invalid panel/,
   );
+  assert.throws(
+    () =>
+      parseActionRequest('panel', { id: '00000000-0000-4000-8000-000000000000', mode: 'webpage' }),
+    /Invalid panel/,
+  );
+  const validOriginalPanel = parseActionRequest('panel', {
+    id: '00000000-0000-4000-8000-000000000000',
+    mode: 'original',
+  });
+  assert.equal(validOriginalPanel.action, 'panel');
+  assert.equal(validOriginalPanel.payload.mode, 'original');
 
   // Valid app:action parses cleanly
   const validNew = parseActionRequest('new', { provider: 'claude' });

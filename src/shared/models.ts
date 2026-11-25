@@ -23,7 +23,7 @@ export type SetupState = z.infer<typeof setupStateSchema>;
 
 export type AppScreen = 'setup' | 'home' | 'provider' | 'archive' | 'privacy';
 
-export type PanelMode = '' | 'inline' | 'result' | 'recovery' | 'file';
+export type PanelMode = '' | 'inline' | 'result' | 'recovery' | 'file' | 'original';
 
 export const composerControlKindSchema = z.enum(['model', 'effort']);
 export type ComposerControlKind = z.infer<typeof composerControlKindSchema>;
@@ -279,7 +279,7 @@ const rawCurrentSessionStateSchema = z.object({
   preparedPrefix: z.string(),
   messages: chatMessagesSchema,
   liveKeys: z.record(z.string(), z.string()),
-  panel: z.enum(['', 'inline', 'result', 'recovery', 'file']),
+  panel: z.enum(['', 'inline', 'result', 'recovery', 'file', 'original']),
   fileTitle: z.string(),
   filePreviewId: z.string().optional(),
   openingFile: z.string().optional(),
