@@ -2,6 +2,13 @@
   "name": "just-chat",
   "version": "0.1.0",
   "description": "A desktop home for provider-native private chats and a local conversation archive.",
+  "license": "MIT",
+  "author": "Toni Schmitt",
+  "homepage": "https://github.com/toni-schmitt/just-chat",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/toni-schmitt/just-chat.git"
+  },
   "private": true,
   "type": "module",
   "main": "dist/desktop/main.js",
