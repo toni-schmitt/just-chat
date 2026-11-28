@@ -3323,12 +3323,27 @@ let replyNotification: Notification | null = null;
 function notifyReplyReady(target: LiveSession): void {
   // Automated checks run with a hidden window and must not post to the user's desktop.
   if (hiddenCheck || visualCheck || reviewCheck) return;
-  if (win?.isFocused()) return;
+  // The provider sends the final reply text just after the state that ends generation.
+  // Waiting for it also skips short pauses where generation picks back up.
+  setTimeout(() => {
+    showReplyNotification(target);
+  }, 1000);
+}
+
+function showReplyNotification(target: LiveSession): void {
+  if (current !== target || target.generating) return;
+  if (!win || win.isDestroyed()) return;
+  if (win.isFocused()) return;
   if (!Notification.isSupported()) return;
+  const provider = providerFor(target.record.provider).name;
+  const named = target.record.title !== 'New conversation';
+  const reply = target.record.messages.at(-1);
+  const replyText = reply?.role === 'assistant' ? reply.content.replace(/\s+/g, ' ').trim() : '';
   replyNotification?.close();
   replyNotification = new Notification({
-    title: `${providerFor(target.record.provider).name} replied`,
-    body: 'Open Just Chat to read it.',
+    title: named ? target.record.title : provider,
+    ...(named ? { subtitle: provider } : {}),
+    body: replyText.slice(0, 200) || `${provider} finished replying.`,
   });
   replyNotification.on('click', revealWindow);
   replyNotification.show();
