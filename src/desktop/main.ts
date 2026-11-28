@@ -10,6 +10,7 @@ import {
   ipcMain,
   Menu,
   nativeTheme,
+  Notification,
   session,
   shell,
   webContents,
@@ -218,11 +219,15 @@ if (!smoke && !liveCheck && !app.requestSingleInstanceLock()) {
   }
   app.exit(privateCheck ? 1 : 0);
 }
-app.on('second-instance', (_event, argv) => {
-  if (!win || hiddenCheck || argv.some(arg => checks.includes(arg))) return;
+function revealWindow(): void {
+  if (!win || win.isDestroyed()) return;
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
+}
+app.on('second-instance', (_event, argv) => {
+  if (hiddenCheck || argv.some(arg => checks.includes(arg))) return;
+  revealWindow();
 });
 
 interface AuthSession {
@@ -3312,6 +3317,23 @@ ipcMain.on(IPC_CHANNELS.providerResultHeight, (event, rawKey: unknown, rawHeight
   publish();
 });
 
+// Held at module scope so the click handler survives garbage collection.
+let replyNotification: Notification | null = null;
+
+function notifyReplyReady(target: LiveSession): void {
+  // Automated checks run with a hidden window and must not post to the user's desktop.
+  if (hiddenCheck || visualCheck || reviewCheck) return;
+  if (win?.isFocused()) return;
+  if (!Notification.isSupported()) return;
+  replyNotification?.close();
+  replyNotification = new Notification({
+    title: `${providerFor(target.record.provider).name} replied`,
+    body: 'Open Just Chat to read it.',
+  });
+  replyNotification.on('click', revealWindow);
+  replyNotification.show();
+}
+
 ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
   if (!isCurrentSender(event) || !current) return;
   const parsed = providerStatePayloadSchema.safeParse(rawValue);
@@ -3339,7 +3361,10 @@ ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
   }
   if (typeof value.accountChanged === 'boolean') current.accountChanged = value.accountChanged;
   if (typeof value.composerReady === 'boolean') current.composerReady = value.composerReady;
-  if (typeof value.generating === 'boolean') current.generating = value.generating;
+  if (typeof value.generating === 'boolean') {
+    if (current.generating && !value.generating) notifyReplyReady(current);
+    current.generating = value.generating;
+  }
   current.activity = typeof value.activity === 'string' ? value.activity.slice(0, 180) : '';
   const prevLimit = current.usageLimit;
   current.usageLimit =
