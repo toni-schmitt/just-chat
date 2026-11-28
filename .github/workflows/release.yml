@@ -1,0 +1,271 @@
+name: Release
+
+# A release carries the app for Apple silicon and Intel, each zipped, and their
+# checksums. The Homebrew cask in toni-schmitt/homebrew-tap installs the one
+# matching the Mac into /Applications.
+#
+# Third-party actions are pinned to commit SHAs, not tags: a tag can be moved to
+# point at new code, a commit SHA cannot. The version each SHA corresponds to is
+# in the trailing comment — update both together.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Test
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Nothing in this job needs the token afterwards; not
+          # persisting it keeps it out of .git/config.
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Check the tag against the app's version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          # A pre-release tag (v1.0.0-rc.1) rehearses the release of 1.0.0.
+          release="${version%%-*}"
+          value=$(node -p "require('./package.json').version")
+          if [ "$value" != "$release" ]; then
+            echo "tag $TAG does not match version $value in package.json" >&2
+            exit 1
+          fi
+
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run test:desktop
+
+  release:
+    name: Publish release
+    needs: test
+    runs-on: macos-26
+    permissions:
+      contents: write
+    outputs:
+      sha_arm64: ${{ steps.archive.outputs.sha_arm64 }}
+      sha_x64: ${{ steps.archive.outputs.sha_x64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Nothing in this job needs the token afterwards; not
+          # persisting it keeps it out of .git/config.
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Build the app for Apple silicon and Intel
+        run: |
+          set -euo pipefail
+          for arch in arm64 x64; do
+            JUST_CHAT_ARCH="$arch" npm run package
+          done
+
+      - name: Check each build's architecture and signature
+        run: |
+          set -euo pipefail
+          for pair in arm64:arm64 x64:x86_64; do
+            arch="${pair%%:*}"
+            expected="${pair##*:}"
+            app="release/Just Chat-darwin-$arch/Just Chat.app"
+            archs=$(lipo -archs "$app/Contents/MacOS/Just Chat")
+            echo "$arch: $archs"
+            if [ "$archs" != "$expected" ]; then
+              echo "the $arch build contains $archs, not $expected" >&2
+              exit 1
+            fi
+            codesign --verify --deep --strict "$app"
+          done
+
+      - name: Check the Apple silicon build starts
+        run: |
+          set -euo pipefail
+          "release/Just Chat-darwin-arm64/Just Chat.app/Contents/MacOS/Just Chat" --check-package \
+            | tee "$RUNNER_TEMP/check-package.log"
+          grep -q JUST_CHAT_PACKAGE_OK "$RUNNER_TEMP/check-package.log"
+
+      - name: Archive and checksum
+        id: archive
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          # The version ends up in file names and URLs, so its shape is
+          # constrained rather than trusted.
+          case "$version" in
+            ''|*[!0-9A-Za-z.+-]*)
+              echo "refusing to release from tag '$TAG'" >&2
+              exit 1
+              ;;
+          esac
+          mkdir -p archives
+          for arch in arm64 x64; do
+            # Without extended attributes: ditto would store them as AppleDouble
+            # files, which Homebrew's unzip leaves inside the bundle, where they
+            # break its code signature.
+            ditto -c -k --norsrc --noextattr --keepParent \
+              "release/Just Chat-darwin-$arch/Just Chat.app" \
+              "archives/Just-Chat-${version}-${arch}.zip"
+          done
+          cd archives
+          shasum -a 256 Just-Chat-*.zip > SHA256SUMS
+          cat SHA256SUMS
+          # Prove the files verify where they will be used: from the directory
+          # holding the archives, exactly as a user running `shasum -a 256 -c` does.
+          shasum -a 256 -c SHA256SUMS
+          for arch in arm64 x64; do
+            sha=$(grep " Just-Chat-${version}-${arch}.zip\$" SHA256SUMS | cut -d' ' -f1)
+            echo "sha_${arch}=${sha}" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: Publish
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        with:
+          files: |
+            archives/Just-Chat-*.zip
+            archives/SHA256SUMS
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          # Any tag with a hyphen is a pre-release by semver: v1.0.0-rc.1.
+          prerelease: ${{ contains(github.ref_name, '-') }}
+
+  # Runs once the release is published, since Homebrew downloads its archive the
+  # way users will. A failure here leaves that release without a cask in the
+  # tap, which stays on the previous version.
+  verify-cask:
+    name: Install the cask from the release
+    needs: release
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install, check and audit the cask
+        env:
+          TAG: ${{ github.ref_name }}
+          SHA_ARM64: ${{ needs.release.outputs.sha_arm64 }}
+          SHA_X64: ${{ needs.release.outputs.sha_x64 }}
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          set -euo pipefail
+          # Homebrew installs casks only from a tap, so a throwaway local one
+          # stands in for toni-schmitt/homebrew-tap.
+          brew tap-new --no-git local/release-check
+          tap="$(brew --repository local/release-check)"
+          mkdir -p "$tap/Casks"
+          packaging/render-cask.sh "${TAG#v}" "$SHA_ARM64" "$SHA_X64" > "$tap/Casks/just-chat.rb"
+          # Homebrew downloads the archive from the cask's own URL and checks it
+          # against the checksum, which proves both match the published release
+          # before the tap points users at them.
+          brew install --cask local/release-check/just-chat
+          app="/Applications/Just Chat.app"
+          codesign --verify --deep --strict "$app"
+          # Without a quarantined download, the check after this one would pass
+          # whatever the cask does.
+          download="$(brew --cache --cask local/release-check/just-chat)"
+          if ! xattr -p com.apple.quarantine "$download" >/dev/null 2>&1; then
+            echo "Homebrew did not quarantine $download" >&2
+            exit 1
+          fi
+          # Homebrew quarantines every file of the download; the cask must have
+          # released them all.
+          quarantined=$(find "$app" -xattrname com.apple.quarantine)
+          if [ -n "$quarantined" ]; then
+            echo "still quarantined:" >&2
+            echo "$quarantined" >&2
+            exit 1
+          fi
+          "$app/Contents/MacOS/Just Chat" --check-package | tee "$RUNNER_TEMP/check-package.log"
+          grep -q JUST_CHAT_PACKAGE_OK "$RUNNER_TEMP/check-package.log"
+          brew audit --strict --cask local/release-check/just-chat
+
+  update-tap:
+    name: Update Homebrew tap
+    needs: [release, verify-cask]
+    # Pre-release tags (v1.0.0-rc.1) must never move the cask that real
+    # `brew install` users resolve.
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    # One tap update at a time from this repository, so two of its releases
+    # never push at once.
+    concurrency:
+      group: homebrew-tap
+      cancel-in-progress: false
+    steps:
+      - name: Check out this repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Nothing in this job needs the token afterwards; not
+          # persisting it keeps it out of .git/config.
+          persist-credentials: false
+
+      - name: Check out the tap
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: toni-schmitt/homebrew-tap
+          token: ${{ secrets.TAP_TOKEN }}
+          path: tap
+          # Required here (unlike the checkout above): the push at the end of
+          # this job authenticates with these persisted credentials.
+          persist-credentials: true
+          # Push from a full clone rather than the default depth-1 shallow one.
+          # The tap is tiny, and this removes any question of the server
+          # rejecting a shallow push.
+          fetch-depth: 0
+
+      - name: Render the cask
+        env:
+          TAG: ${{ github.ref_name }}
+          SHA_ARM64: ${{ needs.release.outputs.sha_arm64 }}
+          SHA_X64: ${{ needs.release.outputs.sha_x64 }}
+        run: |
+          set -euo pipefail
+          mkdir -p tap/Casks
+          packaging/render-cask.sh "${TAG#v}" "$SHA_ARM64" "$SHA_X64" > tap/Casks/just-chat.rb
+          cat tap/Casks/just-chat.rb
+
+      - name: Commit and push
+        working-directory: tap
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Stage first, then diff the index. `git diff` alone ignores untracked
+          # files, so on the very first release, when the tap has no Just Chat
+          # cask yet, it would report "no changes" and skip the push.
+          git add Casks/just-chat.rb
+          if git diff --cached --quiet; then
+            echo "Cask already up to date; nothing to push."
+            exit 0
+          fi
+          git commit -m "just-chat ${TAG#v}"
+          # Other repositories' releases push to the tap too.
+          git pull --rebase
+          git push

@@ -1,0 +1,51 @@
+# Generated from packaging/just-chat.rb.tmpl in toni-schmitt/just-chat by the
+# `update-tap` job of that repo's release workflow, which substitutes the
+# version and the app archives' checksums from the release being published.
+#
+# Edit the template, never this file: the next release overwrites it.
+cask "just-chat" do
+  arch arm: "arm64", intel: "x64"
+
+  version "@@VERSION@@"
+  sha256 arm:   "@@SHA_ARM64@@",
+         intel: "@@SHA_X64@@"
+
+  url "https://github.com/toni-schmitt/just-chat/releases/download/v#{version}/Just-Chat-#{version}-#{arch}.zip"
+  name "Just Chat"
+  desc "Private chats with Claude, ChatGPT, Vibe and Gemini in one app"
+  homepage "https://github.com/toni-schmitt/just-chat"
+
+  app "Just Chat.app"
+
+  # Just Chat is ad-hoc signed, not notarized. With the quarantine flag Homebrew
+  # sets on downloads, macOS refuses to open it until it is approved in System
+  # Settings, and again after every upgrade: Homebrew carries an approval over
+  # to an upgrade only when its signing identity is unchanged, and an ad-hoc
+  # signature changes with every build.
+  postflight_steps do
+    run "/usr/bin/xattr", args: [
+      "-dr",
+      "com.apple.quarantine",
+      "{{appdir}}/Just Chat.app",
+    ]
+  end
+
+  # Replacing an Electron app's files while it runs crashes its next helper
+  # process, so an upgrade quits it first. Saved chats are already on disk.
+  uninstall quit: "io.github.toni-schmitt.just-chat"
+
+  # The app keeps its data in XDG directories rather than ~/Library, so the
+  # zap also removes the saved chats in ~/.local/share/just-chat.
+  zap trash: [
+    "~/.config/just-chat",
+    "~/.local/share/just-chat",
+    "~/.local/state/just-chat",
+    "~/Library/Preferences/io.github.toni-schmitt.just-chat.plist",
+    "~/Library/Saved Application State/io.github.toni-schmitt.just-chat.savedState",
+  ]
+
+  caveats <<~EOS
+    Just Chat is not notarized, so this cask removes macOS's quarantine flag
+    from it after installing, and macOS opens it without asking for approval.
+  EOS
+end

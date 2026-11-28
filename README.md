@@ -1,46 +1,174 @@
 # Just Chat
 
-Just Chat is an Electron desktop app for Claude, ChatGPT, Mistral Vibe, and Gemini. Sign in on each provider’s official website, chat through one shared interface backed by its native private mode, and keep a searchable archive on your computer.
+A desktop app for Claude, ChatGPT, Mistral Vibe, and Gemini. Sign in on each provider’s official
+website, chat through one shared interface that only sends in the provider’s own private mode,
+and keep a searchable archive of your conversations on your computer.
 
-## Run from source
+- **One interface for four providers.** Pick a provider on the home screen and chat in the same
+  composer, with the provider’s model and effort settings next to it.
+- **Private by default.** The composer unlocks only once Just Chat sees the provider’s Incognito
+  or Temporary mode, so your chats don’t show up in your account’s chat history there.
+- **Your archive, on your disk.** Every conversation is saved locally, searchable, and exportable
+  to Markdown. You can continue an archived chat in a new private session.
+- **No API keys.** Just Chat uses your existing accounts on the providers’ websites, in separate
+  browser sessions per provider.
 
-Install Node.js 22.18 or newer. From the repository root, run:
+## Requirements
+
+- macOS 13 or later, on Apple silicon or Intel. Windows and Linux builds can be made from source.
+- An account with at least one of Claude, ChatGPT, Mistral Vibe, or Gemini.
+
+## Install with Homebrew
 
 ```sh
-npm ci
-npm start
+brew install --cask toni-schmitt/tap/just-chat
 ```
 
-On first launch, sign in to any providers you want to use from their official sites, then confirm each account. If confirmation asks for it, open the provider’s profile menu so Just Chat can recognize its account or sign-out control. Once one account is connected, you can continue to chats. Setup remembers your progress if you quit partway through.
+This puts Just Chat in `/Applications`; open it like any other app. `brew upgrade` quits a
+running Just Chat before replacing it. Your saved chats stay on disk.
 
-Choose a provider on the Stillpoint home screen. The shared composer unlocks once Just Chat recognizes the provider’s Incognito or Temporary mode. Enter sends your message and Shift+Enter adds a line. The message box clears when you send. The Just Chat logo appears while you wait for a reply. If verification is missing, **Open provider setup** lets you sign in or enable private mode in the same session.
+Just Chat is ad-hoc signed rather than notarized by Apple, so the cask removes macOS’s
+quarantine flag after installing. Otherwise macOS would refuse to open Just Chat until it is
+approved in System Settings, and again after every upgrade.
 
-Replies preserve supported headings, lists, links, code, tables, and math. Just Chat draws supported interactive results inside the reply. For an unsupported preview, the transcript keeps the available text and preview title. **Show controls** opens the original answer. Their controls run in the original private session and keep their state while the provider keeps the result mounted. Archived conversations retain the captured text and formatting. Reopening an archive cannot restart a widget. **View original answer** also opens an ordinary provider answer for comparison.
+To install a release by hand instead, download the zip for your Mac from
+[Releases](https://github.com/toni-schmitt/just-chat/releases), move `Just Chat.app` to
+`/Applications`, and clear the quarantine flag yourself:
 
-Open **History** (⌘K on Mac, Ctrl+K on Windows or Linux) to search and read saved conversations. Use the transcript actions menu to rename, export, or delete a local copy. **Return to chat** takes you back to your open provider session. **Continue in new chat** opens a fresh chat. Once private mode is verified, select **Add saved messages to draft**, add your next message, and send. This sends the saved text back to the provider. Attachments and tool state stay outside the transcript.
+```sh
+xattr -dr com.apple.quarantine "/Applications/Just Chat.app"
+```
 
-Use **Settings → Accounts** to sign in or sign out. Signing out here clears that provider’s local browser session and keeps your archived conversations. Each provider reuses its own browser session for setup and chats. Choose **Light**, **Dark**, or **Use system setting** under **Settings → Appearance**. Inline replies use the chat palette. Artwork and third-party embeds can keep their own colors.
+## Getting started
+
+On first launch, sign in to the providers you want to use on their official sites, then confirm
+each account. If confirmation asks for it, open the provider’s profile menu so Just Chat can
+recognize its account or sign-out control. Once one account is connected, you can continue to
+chats. Setup remembers your progress if you quit partway through.
+
+## Using Just Chat
+
+Choose a provider on the home screen. The composer unlocks once Just Chat recognizes the
+provider’s Incognito or Temporary mode. Enter sends your message and Shift+Enter adds a line.
+The Just Chat logo and a timer show above the composer while you wait for a reply. If private
+mode can’t be verified, **Open provider setup** lets you sign in or turn it on in the same
+session.
+
+Replies keep supported headings, lists, links, code, tables, and math, and supported
+interactive results run inside the reply. **Show controls** opens a result’s original controls
+in the provider’s private session, and **View original answer** shows any answer as the
+provider rendered it. Use **Unified** and **Original** in the toolbar to switch between the
+shared interface and the provider’s own webpage. Your draft and scroll position stay where they
+were.
+
+Open **History** (⌘K on Mac, Ctrl+K on Windows or Linux) to search and read saved
+conversations. The transcript actions menu renames, exports, or deletes the local copy.
+**Return to chat** takes you back to your open session, and **Continue in new chat** starts a
+fresh private chat: select **Add saved messages to draft**, add your next message, and send.
+This sends the saved text to the provider again. Attachments and widget state aren’t part of
+the archive, and an archived widget can’t be restarted.
+
+Use **Settings → Accounts** to sign in or out. Signing out clears that provider’s browser
+session and keeps your archived conversations. Choose **Light**, **Dark**, or **Use system
+setting** under **Settings → Appearance**.
 
 ## Privacy and storage
 
-The desktop smoke tests use fixture pages. The packaged executable also accepts `--test-private-providers`. Quit the running app first. The check opens a hidden window, sends fixed prompts through the composer in fresh private conversations, and puts its transcripts in a separate temporary directory. Provider website changes can affect private-mode detection, submission, answer capture, and live results. Each provider applies its own retention policy.
+Your messages go directly to the provider you choose. Just Chat has no server of its own and
+uses no analytics or cloud sync. Each provider applies its own retention policy to private
+chats.
 
-Use `--test-private-providers --provider=claude --sailfish` on the packaged executable to verify task updates, the animated logo, and the actual Sailfish result. The check exercises whichever result Claude returns, an HTML file or an inline widget, and reports that result type.
+Transcripts are stored as unencrypted JSON files. **History → Open saved chats folder** opens
+the active archive. The installed app keeps its data in these folders:
 
-Just Chat stores transcripts as unencrypted JSON files. Open **History → Open saved chats folder** to find the active archive. Source runs keep transcripts in `.local/local-data/chats/`, provider profiles in `.local/local-data/browser/`, and Markdown exports in `.local/exports/` by default. To reuse an existing development data directory, set `JUST_CHAT_PROJECT_DIR` to the directory containing `local-data/` before starting the app.
+| Data                        | macOS and Linux                     | Windows                             |
+| --------------------------- | ----------------------------------- | ----------------------------------- |
+| Saved chats                 | `~/.local/share/just-chat/chats/`   | `%LOCALAPPDATA%\Just Chat\chats\`   |
+| Provider sign-ins           | `~/.local/state/just-chat/browser/` | `%LOCALAPPDATA%\Just Chat\browser\` |
+| Settings and setup progress | `~/.config/just-chat/app/`          | `%APPDATA%\Just Chat\app\`          |
 
-Packaged builds use per-user storage. On macOS and Linux the archive defaults to `~/.local/share/just-chat/chats/` and respects `XDG_DATA_HOME`. On Windows it defaults to `%LOCALAPPDATA%\Just Chat\chats\`.
+`XDG_DATA_HOME`, `XDG_STATE_HOME`, and `XDG_CONFIG_HOME` move these folders on macOS and
+Linux. `brew uninstall --zap just-chat` removes all of them, including your saved chats.
+
+Provider website changes can break private-mode detection, sending, or answer capture until
+Just Chat is updated.
+
+## Build from source
+
+Install Node.js 22.18 or newer, then run from the repository root:
+
+```sh
+npm ci
+npm start          # build and run from source
+npm run package    # build the app for this platform in release/
+```
+
+On macOS, `npm run package` signs the app ad hoc; builds for other platforms are unsigned. Set
+`JUST_CHAT_ARCH=x64` or `JUST_CHAT_ARCH=arm64` to build for the other Mac architecture. Source
+runs keep their data in `.local/local-data/` and exports in `.local/exports/`. Set
+`JUST_CHAT_PROJECT_DIR` to another directory containing `local-data/` to reuse it.
 
 ## Development
 
-| Command                                                            | Result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm run check`                                                    | Build `dist/`, run full project-reference `tsc -b`, lint with ESLint (`--max-warnings 0`), check Prettier formatting, and run Knip dead-code detection.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `npm test`                                                         | Run archive, storage, privacy, security invariant, and IPC validation tests.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `npm run test:desktop`                                             | Run the desktop fixtures in a hidden window with an isolated profile. Add `-- --show-window` to watch. Screenshots and a report appear under `.local/tooling/verification/` by default.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `npm run build && node scripts/launch.ts --test-private-providers` | Verify two turns against configured live accounts. This sends fixed test prompts in verified private sessions. Test transcripts go in `.local/tooling/private-test-chats/`. Add `--provider=claude`, `--provider=chatgpt`, `--provider=mistral`, or `--provider=gemini` to select one. Add `--provider=chatgpt --widget` to exercise a generated gesture picker. Use `--provider=chatgpt --sailfish` for the recorded Sailfish scroll regression. Adding `--show-window --manual-scroll` opens the test conversation for physical input and disables automated scrolling. The app prints the temporary recording directory. Creating an empty `finish` file there ends the manual recording early. Add `--also-embedded` to exercise an HTML preview if the first answer uses ordinary controls. With `--review-after-check`, the test keeps the checked reply available for six minutes. Create `reveal` in the recording directory to show it for manual scrolling and `finish` to close it. The `--sailfish-matrix` option runs the same prompt three times per provider, compares the provider and unified answers, and records the hidden window during generation and scrolling. Add `--round=1`, `--round=2`, or `--round=3` to run one round. Close the installed Just Chat app first. |
-| `npm run package`                                                  | Build an unsigned app for the current platform and architecture in `release/`. The packager downloads Electron when needed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Command                | Result                                                                                                                                                                |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run check`        | Build `dist/`, type-check all project references, lint with ESLint, check Prettier formatting, and find unused code with Knip.                                        |
+| `npm test`             | Run archive, storage, privacy, security invariant, and IPC validation tests.                                                                                          |
+| `npm run test:desktop` | Run the desktop fixtures in a hidden window with an isolated profile. Add `-- --show-window` to watch. Screenshots and a report go to `.local/tooling/verification/`. |
 
-Shared contracts and Zod schemas live in `src/shared/`. The Electron main process lives in `src/desktop/`. Sandboxed preloads and injected runtimes live in `src/preload/`. The local renderer interface lives in `src/renderer/`. Build and launch scripts live in `scripts/`. Test fixtures and assertions live in `test/`. Compiled output is written to `dist/`.
+Shared contracts and Zod schemas live in `src/shared/`, the Electron main process in
+`src/desktop/`, sandboxed preloads and injected runtimes in `src/preload/`, and the renderer in
+`src/renderer/`. Build, launch, and packaging scripts live in `scripts/`, and tests and
+fixtures in `test/`.
 
-Provider icons come from the official App Store listings for [Claude](https://apps.apple.com/us/app/claude-by-anthropic/id6473753684), [ChatGPT](https://apps.apple.com/us/app/chatgpt/id6448311069), [Vibe](https://apps.apple.com/us/app/vibe-by-mistral-ex-le-chat/id6740410176), and [Gemini](https://apps.apple.com/app/google-gemini/id6477489729).
+### Checking live provider accounts
+
+`npm run build && node scripts/launch.ts --test-private-providers` sends fixed test prompts
+through the composer in fresh private conversations on your configured accounts, in a hidden
+window. Test transcripts go to `.local/tooling/private-test-chats/`. The packaged app accepts
+the same flag. Quit any running Just Chat first. Options:
+
+- `--provider=claude`, `--provider=chatgpt`, `--provider=mistral`, or `--provider=gemini`
+  checks one provider.
+- `--provider=chatgpt --widget` exercises a generated gesture picker, and `--also-embedded`
+  an HTML preview when the first answer uses ordinary controls.
+- `--provider=claude --sailfish` checks task updates, the animated logo, and the Sailfish
+  result, and reports whether Claude returned an HTML file or an inline widget.
+- `--provider=chatgpt --sailfish` runs the recorded Sailfish scroll regression. Add
+  `--show-window --manual-scroll` to scroll by hand; the app prints a recording directory,
+  where an empty `finish` file ends the recording early. `--review-after-check` keeps the
+  checked reply available for six minutes: create `reveal` in the recording directory to show
+  it and `finish` to close it.
+- `--sailfish-matrix` runs the same prompt three times per provider, compares provider and
+  unified answers, and records generation and scrolling. `--round=1`, `--round=2`, or
+  `--round=3` runs one round.
+
+### Releasing
+
+Pushing a `v*` tag that matches the `package.json` version runs
+[`.github/workflows/release.yml`](.github/workflows/release.yml). It tests the app, builds and
+zips it for Apple silicon and Intel, publishes a GitHub release, installs the cask from that
+release, and then pushes the rendered cask to
+[toni-schmitt/homebrew-tap](https://github.com/toni-schmitt/homebrew-tap). The cask is
+rendered from [`packaging/just-chat.rb.tmpl`](packaging/just-chat.rb.tmpl). Pre-release tags
+such as `v0.2.0-rc.1` run every step except the tap update.
+
+The tap update needs a `TAP_TOKEN` secret: a fine-grained token with Contents read and write
+access to the tap. The **Verify tap access** workflow checks it without writing anything.
+
+Provider icons come from the official App Store listings for
+[Claude](https://apps.apple.com/us/app/claude-by-anthropic/id6473753684),
+[ChatGPT](https://apps.apple.com/us/app/chatgpt/id6448311069),
+[Vibe](https://apps.apple.com/us/app/vibe-by-mistral-ex-le-chat/id6740410176), and
+[Gemini](https://apps.apple.com/app/google-gemini/id6477489729). Just Chat is not affiliated
+with Anthropic, OpenAI, Mistral AI, or Google.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+## AI Honesty
+
+This project was completely generated by LLMs.
+
+<a href="https://www.aihonestybadge.com" target="_blank" rel="noopener"><img src="https://www.aihonestybadge.com/badges/ai-generated.svg" alt="AI Generated Badge" style="max-width: 190px; height: auto;" /></a>
