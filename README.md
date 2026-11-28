@@ -36,7 +36,7 @@ To install a release by hand instead, download the zip for your Mac from
 `/Applications`, and clear the quarantine flag yourself:
 
 ```sh
-xattr -dr com.apple.quarantine "/Applications/Just Chat.app"
+xattr -drs com.apple.quarantine "/Applications/Just Chat.app"
 ```
 
 ## Getting started
