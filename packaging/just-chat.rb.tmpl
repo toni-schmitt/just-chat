@@ -22,9 +22,13 @@ cask "just-chat" do
   # Settings, and again after every upgrade: Homebrew carries an approval over
   # to an upgrade only when its signing identity is unchanged, and an ad-hoc
   # signature changes with every build.
+  #
+  # -s clears the symlinks inside Electron's frameworks as well: Homebrew
+  # quarantines the links themselves, and without -s xattr follows each link
+  # and clears only its target.
   postflight_steps do
     run "/usr/bin/xattr", args: [
-      "-dr",
+      "-drs",
       "com.apple.quarantine",
       "{{appdir}}/Just Chat.app",
     ]
