@@ -145,16 +145,17 @@ the same flag. Quit any running Just Chat first. Options:
 
 ### Releasing
 
-Pushing a `v*` tag that matches the `package.json` version runs
+Pushing a signed `v*` tag on `main` that matches the `package.json` version runs
 [`.github/workflows/release.yml`](.github/workflows/release.yml). It tests the app, builds and
-zips it for Apple silicon and Intel, publishes a GitHub release, installs the cask from that
-release, and then pushes the rendered cask to
-[toni-schmitt/homebrew-tap](https://github.com/toni-schmitt/homebrew-tap). The cask is
-rendered from [`packaging/just-chat.rb.tmpl`](packaging/just-chat.rb.tmpl). Pre-release tags
-such as `v0.2.0-rc.1` run every step except the tap update.
+zips it for Apple silicon and Intel, publishes a GitHub release, and asks
+[toni-schmitt/homebrew-tap](https://github.com/toni-schmitt/homebrew-tap) to publish the cask.
+The tap renders it from [`packaging/just-chat.rb.tmpl`](packaging/just-chat.rb.tmpl), installs
+it on a clean Mac, runs [`packaging/just-chat.smoke`](packaging/just-chat.smoke) against the
+installed app, and only then publishes it. Pre-release tags such as `v0.2.0-rc.1` only get a
+dry run there.
 
-The tap update needs a `TAP_TOKEN` secret: a fine-grained token with Contents read and write
-access to the tap. The **Verify tap access** workflow checks it without writing anything.
+Asking the tap needs a `TAP_TOKEN` secret: a fine-grained token with Actions read and write
+access to the tap, which can run its workflows but not change its files.
 
 Provider icons come from the official App Store listings for
 [Claude](https://apps.apple.com/us/app/claude-by-anthropic/id6473753684),
