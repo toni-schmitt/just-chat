@@ -1,0 +1,56 @@
+name: CI
+
+# Third-party actions are pinned to commit SHAs, not tags: a tag can be moved to
+# point at new code, a commit SHA cannot. The version each SHA corresponds to is
+# in the trailing comment — update both together.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run test:desktop
+
+  # The only check the main ruleset requires, so adding or renaming jobs above
+  # never touches the ruleset. It has no name: because the check is matched by
+  # name, and a job's check is named after its key when name: is absent.
+  ci:
+    # GitHub counts a skipped required check as passed. Without always(), this
+    # job would be skipped whenever a job it needs fails, and the PR would merge.
+    if: always()
+    needs: [test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every job above to have passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then
+              echo "a job this one needs ended with: $result" >&2
+              exit 1
+            fi
+          done

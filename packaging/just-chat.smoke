@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Run by the update workflow of toni-schmitt/homebrew-tap after it installs the
+# cask on a clean Mac, with the installed app's path as the only argument. The
+# app opens a hidden window, checks that its first screen loads and that the
+# provider preload script is in the package, and prints JUST_CHAT_PACKAGE_OK.
+set -euo pipefail
+out=$("$1/Contents/MacOS/Just Chat" --check-package)
+printf '%s\n' "$out"
+grep -q JUST_CHAT_PACKAGE_OK <<<"$out"
