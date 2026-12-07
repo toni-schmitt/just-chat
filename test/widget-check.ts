@@ -1,14 +1,9 @@
 import assert from 'node:assert/strict';
 import type { WebContents } from 'electron';
 import { z } from 'zod';
-import { evalBool, evalNumber, evalSchema, evalString, evalVoid } from './eval-helpers.ts';
+import { evalBool, evalSchema, evalString, evalVoid } from './eval-helpers.ts';
 import { captureGuideImages } from './guide-images.ts';
-
-type UntilFn = (
-  check: () => boolean | Promise<boolean>,
-  label: string,
-  timeout?: number,
-) => Promise<void>;
+import { editInlineResult, readInlineResult, type UntilFn } from './inline-result.ts';
 
 const diagramRenderSchema = z.object({ width: z.number(), png: z.string() });
 
@@ -20,8 +15,10 @@ export async function checkWidgetHandoff(
   until: UntilFn,
   imageOutput: string,
 ): Promise<void> {
-  await evalVoid(
+  await editInlineResult(
     guest,
+    until,
+    'gesture controls replace the inline result',
     `(() => {
       const root = document.querySelector('[data-just-chat-result=inline]');
       const card = document.createElement('section');
@@ -43,8 +40,10 @@ export async function checkWidgetHandoff(
     () => evalBool(guest, "document.querySelector('#quick-events').checked"),
     'clicking the label toggles the real control',
   );
-  await evalVoid(
+  await editInlineResult(
     guest,
+    until,
+    'the inline result is replaced with a fresh node',
     `(() => {
       const old = document.querySelector('[data-just-chat-result=inline]');
       const replacement = old.cloneNode(true);
@@ -66,8 +65,10 @@ export async function checkWidgetHandoff(
       `testCard === ${surface} && testCard.checkVisibility() && testCard.shadowRoot.querySelector('input').checked`,
     ),
   );
-  await evalVoid(
+  await editInlineResult(
     guest,
+    until,
+    'shadow preview is added to the inline result',
     `(() => {
       const parent = document.createElement('div'), root = parent.attachShadow({ mode: 'open' });
       root.innerHTML = '<button>Preview</button><p>Diagram</p>';
@@ -90,8 +91,10 @@ export async function checkWidgetHandoff(
   // to the browser's rendering at that size, then resize the existing image.
   const diagram =
     '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="100" viewBox="0 0 80 100"><rect width="80" height="100" fill="white"/><rect x="15.25" y="8" width="48" height="84" rx="6" fill="#abc" stroke="#123" stroke-width="0.45"/><text x="20" y="30" font-size="5.5">Top edge</text></svg>';
-  await evalVoid(
+  await editInlineResult(
     guest,
+    until,
+    'diagram is added to the inline result',
     `(() => {
       const image = new Image(); image.id = 'phone-resolution';
       image.src = ${JSON.stringify('data:image/svg+xml,' + encodeURIComponent(diagram))};
@@ -172,8 +175,10 @@ export async function checkWidgetHandoff(
     });
     handoffWatch.observe(testCard.parentElement, { childList: true, attributes: true, attributeOldValue: true, attributeFilter: ['data-projected'] })`,
   );
-  const bytes = await evalNumber(
+  const bytes = await readInlineResult(
     guest,
+    until,
+    'late photos are added to the inline result',
     `(() => {
       const root = document.querySelector('[data-just-chat-result=inline]');
       const canvas = document.createElement('canvas'); canvas.width = 960; canvas.height = 800;
@@ -191,6 +196,7 @@ export async function checkWidgetHandoff(
       root.append(Object.assign(document.createElement('p'), { textContent: 'End of gesture guide' }));
       return src.length;
     })()`,
+    z.number(),
   );
   assert.ok(bytes > 1600000);
   await until(
@@ -203,8 +209,10 @@ export async function checkWidgetHandoff(
       ),
     'both late photos and final paragraph appear in the unified guide',
   );
-  await evalVoid(
+  await editInlineResult(
     guest,
+    until,
+    'protected photo is added to the inline result',
     `(async () => {
       const img = new Image(); img.alt = 'External reference photo'; img.width = 100; img.height = 100;
       img.src = 'https://pictures.example/fixture-reference.png';
@@ -252,8 +260,10 @@ export async function checkWidgetHandoff(
 
   const modes: readonly (boolean | 'nested')[] = [false, true, 'nested'];
   for (const sandboxed of modes) {
-    await evalVoid(
+    await editInlineResult(
       guest,
+      until,
+      `embedded gesture replaces the inline result (sandbox=${String(sandboxed)})`,
       `(() => {
         const root = document.querySelector('[data-just-chat-result=inline]');
         const f = document.createElement('iframe');
@@ -321,8 +331,10 @@ export async function checkWidgetHandoff(
     );
   }
 
-  await evalVoid(
+  await editInlineResult(
     guest,
+    until,
+    'tall visualizations replace the inline result',
     `(() => {
       const root = document.querySelector('[data-just-chat-result=inline]');
       const text = document.createElement('p'); text.className = 'markdown'; text.textContent = 'Gesture guide';

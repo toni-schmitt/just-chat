@@ -19,30 +19,7 @@ import {
   evalUnknown,
   evalVoid,
 } from './eval-helpers.ts';
-
-type UntilFn = (
-  check: () => boolean | Promise<boolean>,
-  label: string,
-  timeout?: number,
-) => Promise<void>;
-
-// The app removes the inline marker for a moment while it moves the result to another panel.
-// Checking for the marker in the same script as the change leaves no gap for a move to land in.
-async function editInlineResult(
-  guest: WebContents,
-  until: UntilFn,
-  label: string,
-  script: string,
-): Promise<void> {
-  await until(
-    () =>
-      evalBool(
-        guest,
-        `document.querySelector('[data-just-chat-result=inline]') ? (${script}, true) : false`,
-      ),
-    label,
-  );
-}
+import { editInlineResult, type UntilFn } from './inline-result.ts';
 
 const pointSchema = z.object({ x: z.number(), y: z.number() });
 const hostedFrameSchema = z.object({ x: z.number(), y: z.number(), url: z.string() });

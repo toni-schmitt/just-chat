@@ -42,6 +42,7 @@ import {
   evalUnknown,
   evalVoid,
 } from './eval-helpers.ts';
+import { editInlineResult, readInlineResult } from './inline-result.ts';
 import { checkFileAndDiagram } from './provider-ui.ts';
 import { checkWidgetHandoff } from './widget-check.ts';
 
@@ -816,7 +817,16 @@ export async function runSmoke({
       assert.equal((await archive.get(id)).title, 'Renamed fixture');
       await click('[data-action="return"]');
       await checkBounds();
-      assert.equal(await evalString(contents, `${widget}.textContent`), 'Right edge');
+      assert.equal(
+        await readInlineResult(
+          contents,
+          until,
+          'inline widget after returning to the conversation',
+          `${widget}.textContent`,
+          z.string(),
+        ),
+        'Right edge',
+      );
       assert.equal(current()?.contents, contents);
       win.setSize(originalWidth, originalHeight);
       await until(
@@ -3709,9 +3719,11 @@ export async function runSmoke({
       `${errorMessage(error)} ${JSON.stringify({ slots, keys: state().current?.liveKeys, active: current()?.resultKey, panel: current()?.panel })}`,
     );
   });
-  await evalVoid(
+  await editInlineResult(
     delayed,
-    "document.querySelector('[data-just-chat-result] iframe').style.height = '1400px'; document.querySelector('[data-just-chat-result] iframe').contentDocument.body.style.minHeight = '1400px'",
+    until,
+    'the inline widget grows to 1400px',
+    "(document.querySelector('[data-just-chat-result] iframe').style.height = '1400px', document.querySelector('[data-just-chat-result] iframe').contentDocument.body.style.minHeight = '1400px')",
   );
   await until(() => (state().current?.resultHeight ?? 0) > 1400, 'natural widget height').catch(
     async (error: unknown) => {
@@ -3730,7 +3742,7 @@ export async function runSmoke({
     () =>
       evalBool(
         delayed,
-        "document.querySelector('[data-just-chat-result]').getBoundingClientRect().top === 0 && window.scrollY === 0",
+        "document.querySelector('[data-just-chat-result]')?.getBoundingClientRect().top === 0 && window.scrollY === 0",
       ),
     'scrolled widget clips above the transcript',
   );
@@ -3738,9 +3750,12 @@ export async function runSmoke({
   const scrollPosition = (): Promise<number> =>
     evalNumber(shellContents, "document.querySelector('.chat-scroll').scrollTop");
   const initialTop = await scrollPosition();
-  const guestViewport = await evalUnknown(
+  const guestViewport = await readInlineResult(
     delayed,
+    until,
+    'guest viewport before the transcript scrolls',
     "({ height: innerHeight, y: scrollY, top: document.querySelector('[data-just-chat-result]').getBoundingClientRect().top })",
+    z.unknown(),
   );
   // A scroll in the transcript must translate the whole guest with its message.
   // Its viewport and the provider's own scroll position stay fixed.
@@ -3748,9 +3763,12 @@ export async function runSmoke({
   await checkBounds();
   assert.equal(await scrollPosition(), initialTop + 110);
   assert.deepEqual(
-    await evalUnknown(
+    await readInlineResult(
       delayed,
+      until,
+      'guest viewport after the transcript scrolls',
       "({ height: innerHeight, y: scrollY, top: document.querySelector('[data-just-chat-result]').getBoundingClientRect().top })",
+      z.unknown(),
     ),
     guestViewport,
   );
@@ -3791,8 +3809,10 @@ export async function runSmoke({
     shellContents.debugger.detach();
   }
   assert.equal(await evalNumber(delayed, 'scrollY'), 0);
-  await evalVoid(
+  await editInlineResult(
     delayed,
+    until,
+    'a long page is added to the inline widget',
     `(() => {
       const frame = document.querySelector('[data-just-chat-result] iframe');
       const longPage = frame.contentDocument.createElement('div');
@@ -3823,7 +3843,9 @@ export async function runSmoke({
           evalBool(
             delayed,
             `(() => {
-              const root = document.querySelector('[data-just-chat-result]'), doc = root.querySelector('iframe').contentDocument;
+              const root = document.querySelector('[data-just-chat-result]');
+              if (!root) return false;
+              const doc = root.querySelector('iframe').contentDocument;
               return getComputedStyle(root.querySelector('.markdown')).backgroundColor === ${JSON.stringify(shellPaper)}
                 && doc.defaultView.getComputedStyle(doc.body).backgroundColor === ${JSON.stringify(shellPaper)}
                 && doc.querySelector('#gesture').dataset.jcPaper === 'selected'
@@ -4041,8 +4063,10 @@ export async function runSmoke({
 
 async function checkLiveScroll(guest: WebContents, host: WebContents): Promise<void> {
   const original = await evalNumber(host, "document.querySelector('.chat-scroll').scrollTop");
-  await evalVoid(
+  await editInlineResult(
     guest,
+    until,
+    'scroll marker is added to the inline widget',
     `(() => {
       const doc = document.querySelector('[data-just-chat-result] iframe').contentDocument;
       const ns = 'http://www.w3.org/2000/svg', svg = doc.createElementNS(ns, 'svg'), rect = doc.createElementNS(ns, 'rect');
@@ -4087,8 +4111,10 @@ async function checkLiveScroll(guest: WebContents, host: WebContents): Promise<v
       [-70, [42, 102, 187]],
     ];
     for (const [offset, rgb] of samples) {
-      await evalVoid(
+      await editInlineResult(
         guest,
+        until,
+        'scroll marker changes color',
         `document.querySelector('[data-just-chat-result] iframe').contentDocument.querySelector('#scroll-marker rect').style.fill = 'rgb(${rgb.join(',')})'`,
       );
       await until(
@@ -4141,8 +4167,10 @@ async function checkInteractiveReply(
   shellContents: WebContents,
   state: () => PublicState,
 ): Promise<void> {
-  await evalVoid(
+  await editInlineResult(
     guest,
+    until,
+    'choices and reference table are added to the inline result',
     `(() => {
       const section = document.createElement('section');
       section.innerHTML = '<div id="choices"><button aria-pressed="true" style="background:white">Home</button><button aria-pressed="false" style="background:#111">Lock</button><button disabled>Unavailable</button><button aria-pressed="false" style="background:orange">App</button></div><div id="visual-choices"><button class="primary">Left</button><button class="secondary">Right</button></div><h3>Quick reference</h3><table><tr><th>Gesture</th><th>Result</th></tr><tr><td>Bottom edge</td><td>App grid</td></tr></table><p>End of reference.</p>';
@@ -4245,8 +4273,10 @@ async function checkInteractiveReply(
     }
   }
   assert.equal(state().current?.panelVersion, version);
-  await evalVoid(
+  await editInlineResult(
     guest,
+    until,
+    'reference table cell changes',
     "document.querySelector('[data-just-chat-result] section table td').textContent = 'Top edge'",
   );
   await until(
@@ -4257,8 +4287,10 @@ async function checkInteractiveReply(
       ),
     'reference table updates from the provider',
   );
-  await evalVoid(
+  await editInlineResult(
     guest,
+    until,
+    'reference table gains a control',
     "document.querySelector('[data-just-chat-result] section table th').append(document.createElement('button'))",
   );
   await until(
@@ -4269,8 +4301,10 @@ async function checkInteractiveReply(
       ),
     'a table gaining controls returns to the live document',
   );
-  await evalVoid(
+  await editInlineResult(
     guest,
+    until,
+    'embedded reference table replaces the choices',
     `(() => {
       const root = document.querySelector('[data-just-chat-result]');
       root.querySelector('#choices').parentElement.remove();
