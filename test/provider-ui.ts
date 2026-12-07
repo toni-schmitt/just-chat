@@ -26,6 +26,24 @@ type UntilFn = (
   timeout?: number,
 ) => Promise<void>;
 
+// The app removes the inline marker for a moment while it moves the result to another panel.
+// Checking for the marker in the same script as the change leaves no gap for a move to land in.
+async function editInlineResult(
+  guest: WebContents,
+  until: UntilFn,
+  label: string,
+  script: string,
+): Promise<void> {
+  await until(
+    () =>
+      evalBool(
+        guest,
+        `document.querySelector('[data-just-chat-result=inline]') ? (${script}, true) : false`,
+      ),
+    label,
+  );
+}
+
 const pointSchema = z.object({ x: z.number(), y: z.number() });
 const hostedFrameSchema = z.object({ x: z.number(), y: z.number(), url: z.string() });
 const backButtonSchema = z.object({
@@ -93,8 +111,10 @@ export async function checkFileAndDiagram(
 
   if (provider === CLAUDE_ID) {
     await checkClaudeVisualization(guest, shell, until, root, capture);
-    await evalVoid(
+    await editInlineResult(
       guest,
+      until,
+      'Claude file card is added to the inline result',
       `(() => {
         const card = document.createElement('button'); card.id = 'file-card'; card.innerHTML = 'Gesture map<br>Code · HTML';
         card.onclick = () => {
@@ -230,8 +250,10 @@ export async function checkFileAndDiagram(
     );
     assert.ok(await evalBool(guest, "!document.querySelector('aside iframe')"));
   } else if (provider === MISTRAL_ID) {
-    await evalVoid(
+    await editInlineResult(
       guest,
+      until,
+      'Mistral table is added to the inline result',
       `(() => {
         const section = document.createElement('section');
         section.innerHTML = '<div id="test-table" style="position:relative;left:50%;translate:-50%;width:100%;overflow-x:auto"><table style="min-width:1050px"><tr><th>Where</th><td>Last column</td></tr></table></div><section><header>mermaid <button aria-label="Expand preview">⛶</button></header><svg width="300" height="120" viewBox="0 0 300 120"><text y="40">Top Menu</text></svg></section>';
@@ -330,8 +352,10 @@ export async function checkFileAndDiagram(
     );
     assert.equal(await evalString(shell, "document.querySelector('#chat-draft').value"), draft);
   } else if (provider === GEMINI_ID) {
-    await evalVoid(
+    await editInlineResult(
       guest,
+      until,
+      'Gemini thoughts, Canvas chip and widget are added to the inline result',
       `(() => {
         const answer = document.querySelector('[data-just-chat-result=inline]');
         const thoughts = document.createElement('model-thoughts');
@@ -464,8 +488,10 @@ export async function checkFileAndDiagram(
 
     // Recording regression: Gemini generated image renders inline without broken overlay chrome,
     // keeps Temporary Chat verified when sidebar was open, and opens in the zoomable viewer modal.
-    await evalVoid(
+    await editInlineResult(
       guest,
+      until,
+      'Gemini generated image is added to the inline result',
       `(() => {
         const answer = document.querySelector('[data-just-chat-result=inline]');
         const wrap = document.createElement('generated-image');
@@ -544,8 +570,10 @@ export async function checkFileAndDiagram(
       try { localStorage.setItem('test', 'test'); } catch (error) { previewProof.storage = error.name; }
       fetch('/network-test').then(() => previewProof.network = 'allowed', () => previewProof.network = 'blocked');
     </script>`;
-    await evalVoid(
+    await editInlineResult(
       guest,
+      until,
+      `${provider} download card is added to the inline result`,
       `(() => {
         const card = document.createElement(${JSON.stringify(provider === CHATGPT_ID ? 'a' : 'button')});
         card.id = 'download-card';
@@ -625,8 +653,10 @@ async function checkUnifiedElements(
   capture: (name: string) => Promise<void>,
   dispatch: TypedDispatch,
 ): Promise<void> {
-  await evalVoid(
+  await editInlineResult(
     guest,
+    until,
+    `${provider} unified elements are added to the inline result`,
     `(() => {
       const answer = document.querySelector('[data-just-chat-result=inline]');
       document.querySelector('#jc-unified-fixture')?.remove();
@@ -913,8 +943,10 @@ async function checkUnifiedElements(
 
   // Unified activity row + multi-chunk streaming with >2s pause for ChatGPT and Mistral
   if (provider !== CLAUDE_ID) {
-    await evalVoid(
+    await editInlineResult(
       guest,
+      until,
+      `${provider} activity row is added to the inline result`,
       `(() => {
         const answer = document.querySelector('[data-just-chat-result=inline]');
         const thinking = document.createElement('div'); thinking.id = 'u-live-think'; thinking.dataset.testid = 'thinking-status';
@@ -1437,8 +1469,10 @@ async function checkClaudeVisualization(
       (await evalNumber(shell, "document.querySelector('.chat-scroll').clientHeight")),
     'short Claude replies keep the provider viewport tall enough for its composer',
   );
-  await evalVoid(
+  await editInlineResult(
     guest,
+    until,
+    'Claude task row is added to the inline result',
     `(() => {
       const answer = document.querySelector('[data-just-chat-result=inline]');
       const row = document.createElement('div'); row.id = 'native-claude-task';
@@ -1601,8 +1635,10 @@ async function checkClaudeVisualization(
     ),
     'task starts at the chat margin and the timer stays on one line',
   );
-  await evalVoid(
+  await editInlineResult(
     guest,
+    until,
+    'growing widget is added to the inline result',
     `(() => {
       const widget = document.createElement('div');
       widget.id = 'growing-widget'; widget.style.minHeight = '950px';
@@ -1682,8 +1718,10 @@ async function checkClaudeVisualization(
   await capture('claude-completed.png');
   assert.ok(await evalBool(shell, `!${root}?.textContent.includes('Provider-only step list')`));
   for (const query of ['', '?wrapped']) {
-    await evalVoid(
+    await editInlineResult(
       guest,
+      until,
+      `Claude visual${query ? ' (wrapped)' : ''} is added to the inline result`,
       `(() => {
         const answer = document.querySelector('[data-just-chat-result=inline]');
         answer.querySelector('#claude-visual')?.remove();
@@ -1714,8 +1752,10 @@ async function checkClaudeVisualization(
     false,
     'later widget updates leave the shared indicator hidden',
   );
-  await evalVoid(
+  await editInlineResult(
     guest,
+    until,
+    'unavailable preview is added to the inline result',
     `(() => {
       const wrapper = document.createElement('div'); wrapper.id = 'unavailable-preview'; wrapper.style.minHeight = '1300px';
       wrapper.innerHTML = '<iframe src="https://other.example/test" title="Unsupported preview"></iframe>';

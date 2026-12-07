@@ -2130,12 +2130,34 @@ export async function runSmoke({
         );
         const cancelledNavSession = current();
         assert.ok(cancelledNavSession);
-        const abortedNav = cancelledNavSession.contents
-          .loadURL('https://claude.ai/chat/aborted-nav?delay=500')
-          .catch(() => undefined);
-        await new Promise(resolve => setTimeout(resolve, 40));
+        const originalURL = cancelledNavSession.contents.getURL();
+        // The fixture holds the slow-nav response for 3 s, so stopping as soon as the navigation
+        // starts lands well before the new document commits.
+        const abortedURL = 'https://claude.ai/chat/aborted-nav?slow-nav=1&delay=3000';
+        const navigationStarted = new Promise<void>(resolve => {
+          const onStart = (
+            _event: unknown,
+            url: string,
+            inPlace: boolean,
+            isMainFrame: boolean,
+          ): void => {
+            if (!isMainFrame || inPlace || url !== abortedURL) return;
+            cancelledNavSession.contents.off('did-start-navigation', onStart);
+            resolve();
+          };
+          cancelledNavSession.contents.on('did-start-navigation', onStart);
+        });
+        const abortedNav = cancelledNavSession.contents.loadURL(abortedURL).catch(() => undefined);
+        // A load that fails before it starts fails the pending check below instead of hanging here.
+        await Promise.race([navigationStarted, abortedNav]);
+        assert.equal(current()?.pendingNavigation, true, 'navigation to cancel is still pending');
         cancelledNavSession.contents.stop();
         await abortedNav;
+        assert.equal(
+          cancelledNavSession.contents.getURL(),
+          originalURL,
+          'cancelled navigation leaves the original Claude document active',
+        );
         await until(
           () => Boolean(state().current?.verified),
           'cancelled navigation restores verification on the active Claude document',
@@ -3887,6 +3909,14 @@ export async function runSmoke({
       })}`,
     );
   });
+  // The notice can reach the app before the snapshot that adds the prompt to the chat. A prompt
+  // added later scrolls the new turn into view, so wait for it before the count and scroll checks.
+  await until(
+    () =>
+      !state().current?.sending &&
+      state().current?.messages.at(-1)?.content === 'Account change test',
+    'prompt behind the account notice is in the chat',
+  );
   const countBeforeEdit = state().current?.count;
   await click('#edit-missing');
   assert.equal(
