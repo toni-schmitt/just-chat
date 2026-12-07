@@ -2131,14 +2131,26 @@ export async function runSmoke({
         const cancelledNavSession = current();
         assert.ok(cancelledNavSession);
         const originalURL = cancelledNavSession.contents.getURL();
-        // The fixture holds a slow-nav response, so stop() lands before the new document commits.
+        // The fixture holds the slow-nav response for 3 s, so stopping as soon as the navigation
+        // starts lands well before the new document commits.
+        const navigationStarted = new Promise<void>(resolve => {
+          const onStart = (
+            _event: unknown,
+            url: string,
+            _inPlace: boolean,
+            isMainFrame: boolean,
+          ): void => {
+            if (!isMainFrame || !url.includes('/chat/aborted-nav')) return;
+            cancelledNavSession.contents.off('did-start-navigation', onStart);
+            resolve();
+          };
+          cancelledNavSession.contents.on('did-start-navigation', onStart);
+        });
         const abortedNav = cancelledNavSession.contents
           .loadURL('https://claude.ai/chat/aborted-nav?slow-nav=1&delay=3000')
           .catch(() => undefined);
-        await until(
-          () => current()?.pendingNavigation === true,
-          'navigation to cancel is still pending',
-        );
+        await navigationStarted;
+        assert.equal(current()?.pendingNavigation, true, 'navigation to cancel is still pending');
         cancelledNavSession.contents.stop();
         await abortedNav;
         assert.equal(
@@ -3897,13 +3909,13 @@ export async function runSmoke({
       })}`,
     );
   });
-  // The notice can reach the app before the snapshot that saves the prompt. Saving it later
-  // scrolls the new turn into view, so wait for it before the count and scroll checks below.
+  // The notice can reach the app before the snapshot that adds the prompt to the chat. A prompt
+  // added later scrolls the new turn into view, so wait for it before the count and scroll checks.
   await until(
     () =>
       !state().current?.sending &&
       state().current?.messages.at(-1)?.content === 'Account change test',
-    'prompt behind the account notice is saved',
+    'prompt behind the account notice is in the chat',
   );
   const countBeforeEdit = state().current?.count;
   await click('#edit-missing');
