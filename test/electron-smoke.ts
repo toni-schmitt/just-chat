@@ -2130,12 +2130,22 @@ export async function runSmoke({
         );
         const cancelledNavSession = current();
         assert.ok(cancelledNavSession);
+        const originalURL = cancelledNavSession.contents.getURL();
+        // The fixture holds a slow-nav response, so stop() lands before the new document commits.
         const abortedNav = cancelledNavSession.contents
-          .loadURL('https://claude.ai/chat/aborted-nav?delay=500')
+          .loadURL('https://claude.ai/chat/aborted-nav?slow-nav=1&delay=3000')
           .catch(() => undefined);
-        await new Promise(resolve => setTimeout(resolve, 40));
+        await until(
+          () => current()?.pendingNavigation === true,
+          'navigation to cancel is still pending',
+        );
         cancelledNavSession.contents.stop();
         await abortedNav;
+        assert.equal(
+          cancelledNavSession.contents.getURL(),
+          originalURL,
+          'cancelled navigation leaves the original Claude document active',
+        );
         await until(
           () => Boolean(state().current?.verified),
           'cancelled navigation restores verification on the active Claude document',
@@ -3887,6 +3897,14 @@ export async function runSmoke({
       })}`,
     );
   });
+  // The notice can reach the app before the snapshot that saves the prompt. Saving it later
+  // scrolls the new turn into view, so wait for it before the count and scroll checks below.
+  await until(
+    () =>
+      !state().current?.sending &&
+      state().current?.messages.at(-1)?.content === 'Account change test',
+    'prompt behind the account notice is saved',
+  );
   const countBeforeEdit = state().current?.count;
   await click('#edit-missing');
   assert.equal(

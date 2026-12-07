@@ -90,6 +90,12 @@ export async function checkFileAndDiagram(
   const root = "document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot";
   await checkUnifiedElements(provider, guest, shell, until, root, capture, dispatch);
   await checkComposerControlsAndLimits(provider, guest, shell, until, capture, dispatch);
+  // The steps below add elements to the inline result. The app unmounts it while it moves the
+  // result to another reply, so it can be missing for a moment after the limit check.
+  await until(
+    () => evalBool(guest, "Boolean(document.querySelector('[data-just-chat-result=inline]'))"),
+    `${provider} inline result is mounted after the usage limit check`,
+  );
 
   if (provider === CLAUDE_ID) {
     await checkClaudeVisualization(guest, shell, until, root, capture);
