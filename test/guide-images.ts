@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { WebContents } from 'electron';
 import { z } from 'zod';
 import { errorMessage, evalBool, evalSchema, type EvalTarget } from './eval-helpers.ts';
+import { readInlineResult, type UntilFn } from './inline-result.ts';
 
 const SAMPLE_GUIDE_SCRIPT = `(side => {
   const root = side === 'local' ? document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot :
@@ -107,12 +108,26 @@ export interface GuideImagesReport {
   local: SideGuideCapture;
 }
 
+// With `until`, each read of the provider's inline result waits out a panel move, in the same call
+// as the read. Without it, a reply that has no inline result is recorded as it is: the live image
+// check observes whatever the provider returned.
 export async function captureGuideImages(
   guest: WebContents,
   shell: WebContents,
   output: string,
+  until?: UntilFn,
 ): Promise<GuideImagesReport> {
   await mkdir(output, { recursive: true });
+  const read = <T>(
+    target: EvalTarget,
+    region: string,
+    script: string,
+    schema: z.ZodType<T>,
+    label: string,
+  ): Promise<T> =>
+    until && region === 'source'
+      ? readInlineResult(target, until, label, script, schema)
+      : evalSchema(target, script, schema);
   const result: GuideImagesReport = {
     source: { captured: false },
     local: { captured: false },
@@ -127,10 +142,12 @@ export async function captureGuideImages(
   for (const [wc, side] of sides) {
     let info: SideGuideCapture;
     try {
-      const parsed = await evalSchema(
+      const parsed = await read(
         wc,
+        side,
         `${LOCATE_GRAPHIC_SCRIPT}(${JSON.stringify(side)})`,
         graphicInfoSchema,
+        'guide graphic is located in the inline result',
       );
       info = { ...parsed, captured: false };
     } catch (error: unknown) {
@@ -149,10 +166,12 @@ export async function captureGuideImages(
 
   for (const [wc, side] of sides) {
     const sample = (doc: EvalTarget, region: string) =>
-      evalSchema(
+      read(
         doc,
+        region,
         `(() => { try { return { images: ${SAMPLE_GUIDE_SCRIPT}(${JSON.stringify(region)}) }; } catch (e) { return { error: String(e) }; } })()`,
         sampleResultSchema,
+        'guide images are sampled from the inline result',
       );
     try {
       const items = await sample(wc, side);
