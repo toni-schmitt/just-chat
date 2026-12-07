@@ -151,9 +151,11 @@ export async function checkWidgetHandoff(
       );
       assert.equal(original.width, width * density);
       if (density === 2) {
-        const imageCheck = await captureGuideImages(guest, shell, imageOutput);
+        const imageCheck = await captureGuideImages(guest, shell, imageOutput, until);
         assert.ok(
-          imageCheck.source.images?.length && imageCheck.local.images?.length,
+          imageCheck.source.rect &&
+            imageCheck.source.images?.length &&
+            imageCheck.local.images?.length,
           `both image samples saved: ${JSON.stringify(imageCheck)}`,
         );
       }
