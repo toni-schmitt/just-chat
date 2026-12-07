@@ -2133,23 +2133,23 @@ export async function runSmoke({
         const originalURL = cancelledNavSession.contents.getURL();
         // The fixture holds the slow-nav response for 3 s, so stopping as soon as the navigation
         // starts lands well before the new document commits.
+        const abortedURL = 'https://claude.ai/chat/aborted-nav?slow-nav=1&delay=3000';
         const navigationStarted = new Promise<void>(resolve => {
           const onStart = (
             _event: unknown,
             url: string,
-            _inPlace: boolean,
+            inPlace: boolean,
             isMainFrame: boolean,
           ): void => {
-            if (!isMainFrame || !url.includes('/chat/aborted-nav')) return;
+            if (!isMainFrame || inPlace || url !== abortedURL) return;
             cancelledNavSession.contents.off('did-start-navigation', onStart);
             resolve();
           };
           cancelledNavSession.contents.on('did-start-navigation', onStart);
         });
-        const abortedNav = cancelledNavSession.contents
-          .loadURL('https://claude.ai/chat/aborted-nav?slow-nav=1&delay=3000')
-          .catch(() => undefined);
-        await navigationStarted;
+        const abortedNav = cancelledNavSession.contents.loadURL(abortedURL).catch(() => undefined);
+        // A load that fails before it starts fails the pending check below instead of hanging here.
+        await Promise.race([navigationStarted, abortedNav]);
         assert.equal(current()?.pendingNavigation, true, 'navigation to cancel is still pending');
         cancelledNavSession.contents.stop();
         await abortedNav;
