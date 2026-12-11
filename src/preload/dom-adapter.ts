@@ -1900,7 +1900,13 @@ export function createAdapter(
         !submission.existing.has(node) &&
         matchesSubmittedText(message.content, submission.text)
       ) {
-        if (message.turnKey === keys.get(node)) {
+        // A provider can ignore Enter and leave the draft in the composer.
+        const input = composer();
+        if (
+          message.turnKey === keys.get(node) &&
+          input &&
+          !matchesSubmittedText(readInputValue(input), submission.text)
+        ) {
           message.turnKey = `${documentKey}/sent/${String(++sequence)}`;
           keys.set(node, message.turnKey);
         }

@@ -288,9 +288,23 @@ void test('a send on a page without message IDs distinguishes a repeat from a re
   const first = render();
   const remount = render();
   assert.equal(mergeSessionMessages(first, remount).length, 2);
+  const input = document.querySelector('[role="textbox"]');
+  assert.ok(input);
   page.observeSend();
+  const ignored = render();
+  assert.equal(mergeSessionMessages(remount, ignored).length, 2, 'the draft was never sent');
+  input.textContent = '';
+  const afterClear = render();
+  assert.equal(
+    mergeSessionMessages(ignored, afterClear).length,
+    2,
+    'clearing a draft is not a send',
+  );
+  input.textContent = 'Same question';
+  page.observeSend();
+  input.textContent = '';
   const repeated = render();
-  assert.equal(mergeSessionMessages(remount, repeated).length, 4);
+  assert.equal(mergeSessionMessages(afterClear, repeated).length, 4);
   assert.deepEqual(page.messages(true), repeated);
 });
 
