@@ -119,6 +119,53 @@ void test('restoring earlier nodes before a repeated send retains the matching e
   }
 });
 
+void test('identical replies keep known live controls and leave ambiguous controls unattached', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'First question' },
+    { role: 'assistant', content: 'OK' },
+    { role: 'user', content: 'Second question' },
+    { role: 'assistant', content: 'OK' },
+  ];
+  const before = ['doc/sent/1', 'doc/node/2', 'doc/sent/3', 'doc/node/4'];
+  const visible: ChatMessage[] = [
+    { role: 'user', content: 'First question' },
+    { role: 'assistant', content: 'OK' },
+  ];
+  for (const [key, index] of [
+    ['doc/node/4', 3],
+    ['doc/node/2', 1],
+    ['doc/node/5', -1],
+  ] as const) {
+    const keys = ['doc/sent/1', key];
+    const offset = turnOffset(before, keys, saved, visible);
+    const rows = alignSessionMessages(saved, visible, before, keys, offset);
+    assert.deepEqual(mergeSessionMessages(saved, visible, rows), saved);
+    // Only rows taken from the page receive live controls in the desktop app.
+    assert.equal(
+      rows.findIndex(row => 'source' in row && row.source === 1),
+      index,
+    );
+    assert.deepEqual(
+      rows.map(row => ('source' in row ? keys[row.source] : before[row.previous])),
+      before,
+    );
+  }
+});
+
+void test('restoring earlier rows keeps the identities of the following exchange', () => {
+  const full: ChatMessage[] = [
+    { role: 'user', content: 'One' },
+    { role: 'assistant', content: 'First reply' },
+    { role: 'user', content: 'Two' },
+    { role: 'assistant', content: 'Second reply' },
+  ];
+  const saved = full.slice(2);
+  const keys = ['doc/node/5', 'doc/node/6', 'doc/node/1', 'doc/node/2'];
+  const rows = alignSessionMessages(saved, full, keys.slice(2), keys);
+  assert.deepEqual(mergeSessionMessages(saved, full, rows), full);
+  assert.deepEqual(rows, [{ source: 0 }, { source: 1 }, { source: 2 }, { source: 3 }]);
+});
+
 void test('an earlier reply can gain a code label without duplicating later exchanges', () => {
   const saved: ChatMessage[] = [
     { role: 'user', content: 'Q1' },

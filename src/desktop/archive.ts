@@ -591,6 +591,23 @@ export function alignSessionMessages(
   const retainUntil = (end: number): void => {
     while (cursor < end) rows.push({ previous: cursor++ });
   };
+
+  // A text match can preserve the transcript without identifying a live control.
+  // Keep the saved row and its key when several copies could own the new node.
+  let byText: Map<string, number | null> | undefined;
+  const repeated = (saved: SnapshotMessage): boolean => {
+    byText ??= uniquePositions(previous.map(m => m.role + m.content));
+    return byText.get(saved.role + saved.content) === null;
+  };
+  const useMatch = (source: number, at: number): void => {
+    const saved = previous[at];
+    const ambiguous =
+      saved &&
+      keys[source] !== previousKeys[at] &&
+      saved.content === snapshot[source]?.content &&
+      repeated(saved);
+    rows.push(ambiguous ? { previous: at } : { source });
+  };
   if (
     anchoredOffset !== undefined &&
     Number.isInteger(anchoredOffset) &&
@@ -598,16 +615,13 @@ export function alignSessionMessages(
     anchoredOffset <= previous.length
   ) {
     retainUntil(anchoredOffset);
-    snapshot.forEach((_, source) => rows.push({ source }));
-    cursor += snapshot.length;
+    for (const index of snapshot.keys()) useMatch(index, cursor++);
     retainUntil(previous.length);
     return rows;
   }
 
-  // Match by text only between known turns. An identical reply farther down
-  // the conversation must not consume a row with its own matching key.
+  // Known keys delimit the gaps. Match by text only inside the current gap.
   const positions = uniquePositions(previousKeys);
-  const textPositions = uniquePositions(previous.map(m => m.role + m.content));
   let source = 0;
   const mergeUntil = (end: number, limit: number): void => {
     for (; source < end; source++) {
@@ -653,23 +667,18 @@ export function alignSessionMessages(
         }
       }
       retainUntil(match);
-      rows.push({ source });
-      if (match < limit) cursor++;
+      if (match < limit) useMatch(source, cursor++);
+      else rows.push({ source });
     }
     retainUntil(limit);
   };
   for (const [i, key] of keys.entries()) {
     const at = key ? positions.get(key) : undefined;
-    if (typeof at !== 'number' || at < cursor || previous[at]?.role !== snapshot[i]?.role) continue;
-    // A generic DOM key can be reassigned to the wrong copy of a repeated
-    // row after scrolling. Only use it to bridge gaps when the text is unique.
-    const candidate = previous[at];
-    if (
-      key?.includes('/node/') &&
-      candidate &&
-      textPositions.get(candidate.role + candidate.content) === null
-    )
-      continue;
+    if (typeof at !== 'number' || at < cursor) continue;
+    const saved = previous[at];
+    if (!saved || saved.role !== snapshot[i]?.role) continue;
+    // A repeated prompt on a reused node may have been matched by text on an earlier scroll.
+    if (saved.role === 'user' && key?.includes('/node/') && repeated(saved)) continue;
     mergeUntil(i, at);
     rows.push({ source: i });
     source = i + 1;
