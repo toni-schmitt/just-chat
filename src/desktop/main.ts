@@ -915,39 +915,26 @@ function canPromptMessageBox(): boolean {
   return true;
 }
 
-async function confirmOrRejectUnsavedClose(reason: string | null): Promise<void> {
+async function confirmOrRejectUnsavedClose(
+  reason: string | null,
+  archiveFull: boolean,
+): Promise<void> {
+  const limit = 'A chat reached the 2 MB local archive limit.';
   if (win && canPromptMessageBox()) {
     const answer = await dialog.showMessageBox(win, {
       type: 'warning',
       buttons: ['Stay here', 'Discard unsaved text'],
       defaultId: 0,
       cancelId: 0,
-      message: 'Leave without saving the latest reply?',
-      detail:
-        'Earlier saved messages stay in History. Return to that chat to save the rest, or discard the unsaved part now.',
+      message: 'Discard all unsaved text?',
+      detail: archiveFull
+        ? `${limit} Messages already saved will stay in History.`
+        : 'If you leave now, you’ll lose the latest changes. Saved messages will stay in History.',
     });
     if (answer.response === 1) return;
   }
   throw new Error(
-    `Your latest text could not be saved: ${reason ?? 'The conversation was still updating and could not be saved.'}`,
-  );
-}
-
-async function confirmOrRejectArchiveLimitClose(): Promise<void> {
-  if (win && canPromptMessageBox()) {
-    const answer = await dialog.showMessageBox(win, {
-      type: 'warning',
-      buttons: ['Stay here', 'Discard unsaved overflow'],
-      defaultId: 0,
-      cancelId: 0,
-      message: 'Leave without saving the overflow?',
-      detail:
-        'This chat reached the 2 MB local archive limit. Earlier saved messages stay in History, and text past the limit cannot be saved locally.',
-    });
-    if (answer.response === 1) return;
-  }
-  throw new Error(
-    'This chat reached the 2 MB local archive limit. Earlier saved messages were kept; start a new chat to continue.',
+    reason ?? (archiveFull ? limit : 'The conversation was still updating and could not be saved.'),
   );
 }
 
@@ -2223,10 +2210,9 @@ async function runFlush(
     target.lastUnsavedCloseGuard = unsavedOriginGuard;
     if (!isProviderDocument(target, true)) target.unsavedCloseGuard = unsavedOriginGuard;
   }
-  if (flushError || target.unsavedCloseGuard !== null) {
-    await confirmOrRejectUnsavedClose(flushError);
+  if (flushError || target.unsavedCloseGuard !== null || target.overflows.size) {
+    await confirmOrRejectUnsavedClose(flushError, target.overflows.size > 0);
   }
-  if (target.overflows.size) await confirmOrRejectArchiveLimitClose();
   target.unsavedCloseGuard = null;
   target.lastUnsavedCloseGuard = null;
 }

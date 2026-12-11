@@ -412,7 +412,7 @@ async function checkSaveRecovery({
   };
   app.on('before-quit', observeQuit);
   dialog.showMessageBox = (_parent: unknown, options?: MessageBoxOptions) => {
-    assert.equal(options?.message, 'Leave without saving the latest reply?');
+    assert.equal(options?.message, 'Discard all unsaved text?');
     assert.deepEqual(options.buttons, ['Stay here', 'Discard unsaved text']);
     assert.equal(options.defaultId, 0);
     assert.equal(options.cancelId, 0);
@@ -3367,7 +3367,8 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
             assert.match(options.detail ?? '', /unsaved text in this chat/);
             return Promise.resolve({ response: nextDialogResponse, checkboxChecked: false });
           }
-          assert.equal(options?.message, 'Leave without saving the overflow?');
+          assert.equal(options?.message, 'Discard all unsaved text?');
+          assert.match(options.detail ?? '', /2 MB local archive limit/);
           return Promise.resolve({ response: nextDialogResponse, checkboxChecked: false });
         };
         try {
