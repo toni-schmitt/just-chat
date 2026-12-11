@@ -635,8 +635,7 @@ export function alignSessionMessages(
         previous[cursor]?.role === incoming.role &&
         !distinctTurns(previousKeys[cursor], keys[source]) &&
         following &&
-        nextSaved &&
-        following.role === nextSaved.role &&
+        nextSaved?.role === following.role &&
         following.content === nextSaved.content
       ) {
         match = cursor;
