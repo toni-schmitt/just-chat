@@ -3609,6 +3609,10 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
                 '<article data-testid="conversation-turn-1"><div data-message-author-role="user" data-message-id="go-u1">Fragment prompt</div></article>';
             })()`,
           );
+          await until(() => {
+            const turns = gptOverflowSession.lastRawSnapshotTranscript;
+            return turns?.length === 1 && turns[0]?.[1] === 'Fragment prompt';
+          }, 'ChatGPT reports only the prompt after the oversized reply leaves the page');
           await dispatch('read', { id: gptOverflowId });
           await current()?.pending;
           const gptCommitted = await archive.get(gptOverflowId);
