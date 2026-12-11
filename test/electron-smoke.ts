@@ -3559,8 +3559,10 @@ export async function runSmoke({
       longChat.contents,
       `(() => {
       const isGemini = ${JSON.stringify(provider === GEMINI_ID)};
+      const isClaude = ${JSON.stringify(provider === CLAUDE_ID)};
       const root = document.querySelector('#messages');
       const input = document.querySelector('textarea,[contenteditable]');
+      const earlier = [];
       let round = 0;
       document.querySelector('[aria-label="Send message"]').onclick = () => {
         round++;
@@ -3568,16 +3570,35 @@ export async function runSmoke({
         if ('value' in input) input.value = ''; else input.textContent = '';
         const append = (role, value) => {
           const row = document.createElement('div');
-          row.dataset.messageAuthorRole = role;
-          if (!isGemini) row.dataset.messageId = role + round;
-          row.style.whiteSpace = 'pre-wrap';
-          row.textContent = value;
+          // Reduced provider markup. Only the structure and the order in which rows
+          // appeared in the long-chat recordings are significant.
+          let body = row;
+          if (isClaude) {
+            row.setAttribute('role','article');
+            const turn = document.createElement('div');
+            turn.dataset.turnKey = 'exchange-' + round;
+            row.append(turn);
+            body = role === 'user' ? turn.appendChild(document.createElement('div')) : turn;
+            body.dataset.testid = role + '-message';
+          } else if (isGemini) {
+            row.innerHTML = role === 'user'
+              ? '<user-query><div class="query-text"><p class="query-text-line"></p></div></user-query>'
+              : '<model-response><message-content></message-content></model-response>';
+            body = row.querySelector('.query-text-line, message-content');
+          } else {
+            row.dataset.messageAuthorRole = role;
+            row.dataset.messageId = role + round;
+          }
+          body.style.whiteSpace = 'pre-wrap';
+          body.textContent = value;
           root.append(row);
-          return row;
+          return body;
         };
         const firstReply = root.children[1];
         if (isGemini) {
-          if (round === 2) firstReply.hidden = true;
+          if (round === 2) {
+            firstReply.style.cssText = 'content-visibility:auto; contain-intrinsic-size:1000px; position:absolute; top:-20000px';
+          }
           if (round === 4) {
             root.children[3].remove();
             firstReply.remove();
@@ -3589,31 +3610,38 @@ export async function runSmoke({
           root.children[2].remove();
           root.children[1].remove();
         }
-        if (round === 5) root.replaceChildren();
+        if (round === 5) {
+          // Restore earlier exchanges as new nodes, keeping the fourth in place.
+          while (root.children.length > 2) root.firstElementChild.remove();
+          root.prepend(...earlier);
+        }
         append('user', prompt);
         const reply = append('assistant', 'Part ' + round);
         const stop = document.createElement('button');
         stop.setAttribute('aria-label', 'Stop generating');
         document.body.append(stop);
         window.finishReply = answer => {
-          if (isGemini && round === 2) firstReply.hidden = false;
+          if (isGemini && round === 2) firstReply.removeAttribute('style');
           reply.textContent = answer;
+          if (round <= 3) {
+            earlier.push(root.lastElementChild.previousElementSibling.cloneNode(true),root.lastElementChild.cloneNode(true));
+          }
           stop.remove();
         };
       };
     })()`,
     );
     const expected: string[] = [];
-    for (let round = 1; round <= 5; round++) {
-      const prompt = `List ${String(Math.min(round, 4))}`;
-      if (round === 5) {
+    for (let round = 1; round <= 6; round++) {
+      const prompt = `List ${String(round <= 4 ? round : 1)}`;
+      if (round === 6) {
         await click('[data-action="view-mode"][data-mode="original"]');
         await until(() => state().current?.panel === 'original', `${provider} opens Original view`);
         await evalVoid(
           longChat.contents,
           `(() => {
           const input = document.querySelector('textarea,[contenteditable]');
-          if ('value' in input) input.value = 'List 4'; else input.textContent = 'List 4';
+          if ('value' in input) input.value = 'List 1'; else input.textContent = 'List 1';
           document.querySelector('[aria-label="Send message"]').click();
         })()`,
         );
@@ -3642,7 +3670,7 @@ export async function runSmoke({
         () => !state().current?.generating && state().current?.messages.at(-1)?.content === answer,
         `${provider} finishes long reply ${String(round)}`,
       );
-      if (round === 5) await click('[data-action="view-mode"][data-mode="unified"]');
+      if (round === 6) await click('[data-action="view-mode"][data-mode="unified"]');
       await until(
         () =>
           evalBool(
@@ -3661,7 +3689,10 @@ export async function runSmoke({
         ),
         expected,
       );
-      assert.ok(state().current?.liveKeys[expected.length - 1]);
+      const lastKey = state().current?.liveKeys[expected.length - 1];
+      assert.ok(lastKey);
+      if (provider === CLAUDE_ID)
+        assert.ok(lastKey.endsWith('/assistant/turn/exchange-' + String(round)));
       assert.equal(longChat.delivery, null);
       await longChat.pending;
       assert.deepEqual(
@@ -3676,7 +3707,7 @@ export async function runSmoke({
     );
     results.push(
       `${provider}: isolated renderer, verified private label, transcript capture, re-lock, fresh-session resume, and archive merge passed.`,
-      `${provider} kept four long exchanges and an Original view repeat in Unified view and History.`,
+      `${provider} kept four long exchanges and repeats from both views in Unified view and History.`,
     );
   }
 
