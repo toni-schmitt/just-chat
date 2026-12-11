@@ -676,7 +676,11 @@ export function alignSessionMessages(
           !distinctTurns(previousKeys[cursor], keys[source])
         ) {
           match = cursor;
-        } else if (continuation === null) {
+        } else if (
+          continuation === null ||
+          (prompt && 'previous' in prompt && snapshot[source - 1]?.role === 'user')
+        ) {
+          // A repeated prompt alone cannot identify which saved reply changed.
           continue;
         }
       }

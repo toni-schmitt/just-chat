@@ -231,6 +231,29 @@ void test('an updated reply can be located even when a prompt repeats or a promp
   }
 });
 
+void test('a rewritten reply after a remounted repeated prompt cannot duplicate a later exchange', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Generating…' },
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Two' },
+  ];
+  const before = ['doc/sent/1', 'doc/node/2', 'doc/sent/3', 'doc/node/4'];
+  const changed: ChatMessage[] = [
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Ready' },
+  ];
+  for (const visible of [changed, [...changed, ...saved.slice(2)]]) {
+    const keys = visible.map((_, i) => 'doc/node/' + String(i + 5));
+    const offset = turnOffset(before, keys, saved, visible);
+    const rows = alignSessionMessages(saved, visible, before, keys, offset);
+    assert.deepEqual(mergeSessionMessages(saved, visible, rows), saved);
+    assert.ok(!rows.some(row => 'source' in row && row.source === 1));
+  }
+  const known = alignSessionMessages(saved, changed, before, ['doc/sent/1', 'doc/node/5']);
+  assert.deepEqual(mergeSessionMessages(saved, changed, known), [...changed, ...saved.slice(2)]);
+});
+
 void test('a complete restored conversation refreshes keys even for repeated exchanges', () => {
   const saved: ChatMessage[] = [
     { role: 'user', content: 'Same' },
