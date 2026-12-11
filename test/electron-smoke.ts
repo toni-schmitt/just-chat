@@ -449,12 +449,13 @@ async function checkSaveRecovery({
     assert.deepEqual((await dispatch('read', { id })).messages, prompt.messages);
     assert.equal(questions, 5, 'reading the saved transcript discards nothing');
     assert.match(state().notice, /last saved copy/);
-    const saveDialog = dialog.showSaveDialog;
+    const saveDialog = Object.getOwnPropertyDescriptor(dialog, 'showSaveDialog');
+    assert.ok(saveDialog);
     dialog.showSaveDialog = () => Promise.reject(new Error('Unexpected export dialog'));
     try {
       await assert.rejects(dispatch('export', { id }), /still updating/);
     } finally {
-      dialog.showSaveDialog = saveDialog;
+      Object.defineProperty(dialog, 'showSaveDialog', saveDialog);
     }
     await assert.rejects(dispatch('resume', { id: firstId }), /still updating/);
     assert.equal(questions, 6);
