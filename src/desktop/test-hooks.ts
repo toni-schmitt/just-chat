@@ -1,6 +1,6 @@
 import type { BaseWindow, WebContents, WebContentsView } from 'electron';
 import { type ConversationId, type ProviderId } from '../shared/ids.ts';
-import { type JustChatInvoke, type SnapshotBatchBuffer } from '../shared/ipc.ts';
+import { type JustChatInvoke, type SnapshotBatchBuffer, type SnapshotRow } from '../shared/ipc.ts';
 import {
   type ChatMessage,
   type ComposerControl,
@@ -30,6 +30,7 @@ export interface SnapshotAckTarget {
   readonly documentVersion: number;
   readonly offset?: number;
   readonly replaceCount?: number;
+  readonly rows?: readonly SnapshotRow[];
 }
 
 interface TrackedRecordSave {

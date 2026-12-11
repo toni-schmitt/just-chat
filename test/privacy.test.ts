@@ -243,6 +243,57 @@ void test('extracts ordered messages once, without nested duplicate text', () =>
   );
 });
 
+void test('Claude keeps prompt and reply identities when spacers replace earlier rows', () => {
+  const { document, window } = parseHTML('<html><body></body></html>');
+  const page = createAdapter(CLAUDE_ID, document, adapterWindow(window));
+  const capture = (count: number, rows: number[]) => {
+    document.body.innerHTML =
+      '<button>Load earlier messages</button>' +
+      Array.from({ length: count }, (_, i) =>
+        rows.includes(i)
+          ? `<div data-index="${String(i)}" aria-label="Message ${String(i + 1)} of ${String(count)}">
+              <div data-turn-key="exchange-${String(Math.floor(i / 2))}">
+                <div data-testid="${i % 2 ? 'assistant' : 'user'}-message">Row ${String(i)}</div>
+              </div></div>`
+          : '<div style="height:120px"></div>',
+      ).join('');
+    return page.messages(true);
+  };
+  const initial = capture(4, [0, 1, 2, 3]);
+  const third = capture(6, [1, 3, 4, 5]);
+  const fourth = capture(8, [1, 5, 6, 7]);
+  assert.equal(new Set(initial.map(m => m.turnKey)).size, 4);
+  assert.equal(third[0]?.turnKey, initial[1]?.turnKey);
+  assert.equal(third[1]?.turnKey, initial[3]?.turnKey);
+  assert.equal(fourth[1]?.turnKey, third[3]?.turnKey);
+  const saved = mergeSessionMessages(mergeSessionMessages(initial, third), fourth);
+  assert.deepEqual(
+    saved.map(m => m.content),
+    Array.from({ length: 8 }, (_, i) => `Row ${String(i)}`),
+  );
+});
+
+void test('a send on a page without message IDs distinguishes a repeat from a remount', () => {
+  const { document, window } = parseHTML(`<html><body>
+    <div contenteditable="true" role="textbox">Same question</div>
+    <div id="thread"></div></body></html>`);
+  const page = createAdapter(CLAUDE_ID, document, adapterWindow(window));
+  const thread = document.querySelector('#thread');
+  assert.ok(thread);
+  const render = () => {
+    thread.innerHTML =
+      '<div data-testid="user-message">Same question</div><div data-testid="assistant-message">Same answer</div>';
+    return page.messages(true);
+  };
+  const first = render();
+  const remount = render();
+  assert.equal(mergeSessionMessages(first, remount).length, 2);
+  page.observeSend();
+  const repeated = render();
+  assert.equal(mergeSessionMessages(remount, repeated).length, 4);
+  assert.deepEqual(page.messages(true), repeated);
+});
+
 void test('ChatGPT combines streamed blocks and detects their HTML file action', () => {
   const { document, window } = parseHTML(`<article data-turn-id="answer-1">
     <div data-message-author-role="assistant" data-message-id="stream-1"><div class="markdown"><p>Explore the gestures.</p></div></div>

@@ -6,6 +6,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  alignSessionMessages,
   Archive,
   markdown,
   matchesSubmittedText,
@@ -68,6 +69,86 @@ void test('DOM virtualization retains captured history and streaming replaces th
   assert.equal(result[3]?.content, 'Partial response finished.');
   assert.equal(mergeSessionMessages(result, result).length, 4);
   assert.deepEqual(mergeSessionMessages(result, result.slice(0, 2)), result);
+  assert.deepEqual(mergeSessionMessages(previous, visible.slice(1)), result);
+});
+
+void test('fresh DOM nodes can redisplay an exchange without adding a second copy', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'Repeat' },
+    { role: 'assistant', content: 'One' },
+  ];
+  for (const [before, after] of [
+    [
+      ['doc/node/1', 'doc/node/2'],
+      ['doc/node/3', 'doc/node/4'],
+    ],
+    [
+      ['doc/user/1', 'doc/assistant/1'],
+      ['new/user/1', 'new/assistant/1'],
+    ],
+    [
+      ['doc/user/1', 'doc/assistant/1'],
+      ['doc/user/2', 'doc/assistant/1'],
+    ],
+  ] as const) {
+    const offset = turnOffset(before, after, saved, saved);
+    const rows = alignSessionMessages(saved, saved, [...before], [...after], offset);
+    assert.deepEqual(mergeSessionMessages(saved, saved, rows), saved);
+  }
+});
+
+void test('older rows can return between two identical replies without shifting the next turn', () => {
+  const turns = Array.from({ length: 4 }, (_, i): SnapshotMessage[] => [
+    { role: 'user', content: 'Repeat', turnKey: `u${String(i)}` },
+    { role: 'assistant', content: 'Same', turnKey: `a${String(i)}` },
+  ]).flat();
+  const sparse = turns.filter((_, i) => i !== 2 && i !== 3);
+  const previous = turns.slice(0, 4);
+  const offset = turnOffset(
+    previous.map(m => m.turnKey ?? null),
+    sparse.map(m => m.turnKey ?? null),
+    previous,
+    sparse,
+  );
+  assert.deepEqual(mergeSessionMessages(previous, sparse, offset), validateMessages(turns));
+  assert.deepEqual(mergeSessionMessages(sparse, turns), validateMessages(turns));
+});
+
+void test('a missing reply in a long chat stays between its prompt and the next exchange', () => {
+  const turns = Array.from({ length: 12 }, (_, i): ChatMessage[] => [
+    { role: 'user', content: `Question ${String(i + 1)}` },
+    { role: 'assistant', content: `Answer ${String(i + 1)}` },
+  ]).flat();
+  let saved = turns.slice(0, 18);
+  for (const end of [20, 22, 24]) {
+    const visible = turns.slice(0, end).filter((_, i) => i < 17 || i % 2 === 0 || i === end - 1);
+    saved = mergeSessionMessages(saved, visible);
+    assert.deepEqual(saved, turns.slice(0, end));
+    assert.deepEqual(mergeSessionMessages(saved, visible), saved);
+  }
+});
+
+void test('a sparse viewport can skip both prompts and replies while the last reply streams', () => {
+  const turns = Array.from({ length: 4 }, (_, i): ChatMessage[] => [
+    { role: 'user', content: `Question ${String(i + 1)}` },
+    { role: 'assistant', content: `Answer ${String(i + 1)}` },
+  ]).flat();
+  let saved = turns.slice(0, 4);
+  for (const [end, rows] of [
+    [6, [1, 3, 4, 5]],
+    [8, [1, 5, 6, 7]],
+  ] as const) {
+    const visible = turns.filter((_, i) => rows.some(row => row === i));
+    const streaming: ChatMessage[] = [
+      ...visible.slice(0, -1),
+      { role: 'assistant', content: 'Ans' },
+    ];
+    saved = mergeSessionMessages(saved, streaming);
+    assert.deepEqual(saved, [...turns.slice(0, end - 1), streaming.at(-1)]);
+    saved = mergeSessionMessages(saved, visible);
+    assert.deepEqual(saved, turns.slice(0, end));
+    assert.deepEqual(mergeSessionMessages(saved, saved), saved);
+  }
 });
 
 void test('queued saves are atomic and retain the latest streamed snapshot', async t => {
@@ -222,6 +303,19 @@ void test('consecutive intentional repeats retain their separate identities', ()
     mergeSessionMessages([first], [second], offset),
     validateMessages([first, second]),
   );
+});
+
+void test('a repeated prompt sent in Original view keeps both exchanges after the first scrolls out', () => {
+  const first: ChatMessage[] = [
+    { role: 'user', content: 'Pick a colour' },
+    { role: 'assistant', content: 'Blue' },
+  ];
+  const second: ChatMessage[] = [
+    { role: 'user', content: 'Pick a colour' },
+    { role: 'assistant', content: 'Green' },
+  ];
+  const offset = turnOffset(['u1', 'a1'], ['u2', 'a2'], first, second);
+  assert.deepEqual(mergeSessionMessages(first, second, offset), [...first, ...second]);
 });
 
 void test('a collapsed provider echo keeps the submitted prompt across updates', () => {

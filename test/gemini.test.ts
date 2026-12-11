@@ -80,6 +80,22 @@ void test('Gemini provider registration, hosts, and Google auth/consent URLs are
   }
 });
 
+void test('Gemini still reads offscreen turns when the browser skips rendering them', () => {
+  const { adapter, document } = geminiPage(`
+    <section style="content-visibility:auto">
+      <user-query><div class="query-text"><span class="cdk-visually-hidden">Prompt</span><p class="query-text-line">First</p></div></user-query>
+      <model-response><message-content><p>Line one</p><p>Line two</p><span hidden>Hidden</span><button>Copy</button></message-content></model-response>
+    </section>
+    <user-query>Second</user-query><model-response>Done</model-response>`);
+  for (const el of document.querySelectorAll('section *')) {
+    Object.defineProperty(el, 'innerText', { value: '' });
+  }
+  assert.deepEqual(
+    adapter.messages().map(m => m.content),
+    ['First', 'Line one\nLine two', 'Second', 'Done'],
+  );
+});
+
 void test('Gemini Temporary Chat verifies active native controls and labels and resists spoofing', () => {
   const verifiedCases = [
     '<nav><button data-test-id="temp-chat-button" aria-pressed="true" aria-label="Temporary chat">Temporary chat</button></nav>',

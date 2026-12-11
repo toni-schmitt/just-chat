@@ -3545,8 +3545,138 @@ export async function runSmoke({
         );
       }
     }
+    await dispatch('new', { provider });
+    await until(
+      () =>
+        Boolean(
+          state().current?.verified && state().current?.composerReady && !state().current?.count,
+        ),
+      `${provider} opens an empty chat for long replies`,
+    );
+    const longChat = current();
+    assert.ok(longChat);
+    await evalVoid(
+      longChat.contents,
+      `(() => {
+      const isGemini = ${JSON.stringify(provider === GEMINI_ID)};
+      const root = document.querySelector('#messages');
+      const input = document.querySelector('textarea,[contenteditable]');
+      let round = 0;
+      document.querySelector('[aria-label="Send message"]').onclick = () => {
+        round++;
+        const prompt = input.value ?? input.innerText;
+        if ('value' in input) input.value = ''; else input.textContent = '';
+        const append = (role, value) => {
+          const row = document.createElement('div');
+          row.dataset.messageAuthorRole = role;
+          if (!isGemini) row.dataset.messageId = role + round;
+          row.style.whiteSpace = 'pre-wrap';
+          row.textContent = value;
+          root.append(row);
+          return row;
+        };
+        const firstReply = root.children[1];
+        if (isGemini) {
+          if (round === 2) firstReply.hidden = true;
+          if (round === 4) {
+            root.children[3].remove();
+            firstReply.remove();
+          }
+        } else if (round === 3) {
+          root.children[2].remove();
+          root.children[0].remove();
+        } else if (round === 4) {
+          root.children[2].remove();
+          root.children[1].remove();
+        }
+        if (round === 5) root.replaceChildren();
+        append('user', prompt);
+        const reply = append('assistant', 'Part ' + round);
+        const stop = document.createElement('button');
+        stop.setAttribute('aria-label', 'Stop generating');
+        document.body.append(stop);
+        window.finishReply = answer => {
+          if (isGemini && round === 2) firstReply.hidden = false;
+          reply.textContent = answer;
+          stop.remove();
+        };
+      };
+    })()`,
+    );
+    const expected: string[] = [];
+    for (let round = 1; round <= 5; round++) {
+      const prompt = `List ${String(Math.min(round, 4))}`;
+      if (round === 5) {
+        await click('[data-action="view-mode"][data-mode="original"]');
+        await until(() => state().current?.panel === 'original', `${provider} opens Original view`);
+        await evalVoid(
+          longChat.contents,
+          `(() => {
+          const input = document.querySelector('textarea,[contenteditable]');
+          if ('value' in input) input.value = 'List 4'; else input.textContent = 'List 4';
+          document.querySelector('[aria-label="Send message"]').click();
+        })()`,
+        );
+      } else {
+        await sendText(prompt);
+      }
+      await until(
+        () =>
+          Boolean(
+            state().current?.generating &&
+            state().current?.messages.at(-1)?.content === `Part ${String(round)}`,
+          ),
+        `${provider} starts long reply ${String(round)}`,
+      );
+      assert.deepEqual(
+        state().current?.messages.map(m => m.content),
+        [...expected, prompt, `Part ${String(round)}`],
+      );
+      const answer = Array.from(
+        { length: 80 },
+        (_, i) => `Part ${String(round)} line ${String(i + 1)}`,
+      ).join('\n');
+      expected.push(prompt, answer);
+      await evalVoid(longChat.contents, `window.finishReply(${JSON.stringify(answer)})`);
+      await until(
+        () => !state().current?.generating && state().current?.messages.at(-1)?.content === answer,
+        `${provider} finishes long reply ${String(round)}`,
+      );
+      if (round === 5) await click('[data-action="view-mode"][data-mode="unified"]');
+      await until(
+        () =>
+          evalBool(
+            shellContents,
+            `document.querySelector('#reply-state')?.textContent === 'Reply complete' &&
+          document.querySelectorAll('.chat-turn').length === ${String(expected.length)} &&
+          document.querySelector('#chat-status')?.textContent === '' && document.querySelector('#edit-missing')?.hidden`,
+          ),
+        `${provider} shows each turn once without a delivery warning after reply ${String(round)}`,
+      );
+      assert.deepEqual(
+        await evalSchema(
+          shellContents,
+          `[...document.querySelectorAll('.chat-turn .transcript-text')].map(el => el.textContent)`,
+          stringArraySchema,
+        ),
+        expected,
+      );
+      assert.ok(state().current?.liveKeys[expected.length - 1]);
+      assert.equal(longChat.delivery, null);
+      await longChat.pending;
+      assert.deepEqual(
+        (await archive.get(longChat.record.id)).messages.map(m => m.content),
+        expected,
+      );
+    }
+    const reopened = await dispatch('read', { id: longChat.record.id });
+    assert.deepEqual(
+      reopened.messages.map(m => m.content),
+      expected,
+    );
     results.push(
       `${provider}: isolated renderer, verified private label, transcript capture, re-lock, fresh-session resume, and archive merge passed.`,
+      `${provider} kept four long exchanges and an Original view repeat in Unified view and History.`,
     );
   }
 

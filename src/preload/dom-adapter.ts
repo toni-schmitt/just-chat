@@ -94,6 +94,7 @@ export interface ProviderDomAdapter {
   claudeActivity(group?: Element): string;
   currentActivity(group?: Element | null): string;
   readonly claudeStatusSelector: string;
+  observeSend(): void;
   isSendEvent(event: AdapterEventLike): boolean;
   isSaveEvent(event: AdapterEventLike): boolean;
 }
@@ -507,13 +508,20 @@ export function createAdapter(
   }
 
   const keys = new WeakMap<Element, string>();
+  let submission: { text: string; existing: WeakSet<Element> } | undefined;
   let sequence = 0;
   let liveNodes = new Map<string, Element>();
   const documentKey = win.crypto?.randomUUID?.() ?? String(Math.random());
+  function observeSend(): void {
+    const input = composer();
+    const text = input && readInputValue(input);
+    if (text) submission = { text, existing: new WeakSet(messageNodes()) };
+  }
+
   function nodeKey(node: Element): string {
     const existing = keys.get(node);
     if (existing !== undefined) return existing;
-    const created = `${documentKey}-${String(++sequence)}`;
+    const created = `${documentKey}/node/${String(++sequence)}`;
     keys.set(node, created);
     return created;
   }
@@ -532,6 +540,11 @@ export function createAdapter(
   }
 
   function turnKey(node: Element, role: 'user' | 'assistant'): string {
+    // Claude remounts rows as they scroll into view. A prompt and its reply share a turn key.
+    if (provider === CLAUDE_ID) {
+      const key = node.closest('[data-turn-key]')?.getAttribute('data-turn-key')?.trim();
+      if (key) return boundKey(`${documentKey}/${role}/turn/${key}`);
+    }
     const message =
       node.closest('[data-message-id], [data-response-id]') ??
       node.querySelector('[data-message-author-role][data-message-id]');
@@ -1457,6 +1470,7 @@ export function createAdapter(
         }
         promotedFromNewTo = null;
         allowedFirstPromptOnRoute = null;
+        submission = undefined;
         const restored = isPersistentRouteKey(nextRoute)
           ? routeOwnedState.get(nextRoute)
           : undefined;
@@ -1734,8 +1748,12 @@ export function createAdapter(
           formatBudget,
         ),
       );
-      const readableRoot = (root: Element): string =>
-        rootsWithOmit.has(root) ? readableWithoutOmit(root, omit) : readable(root);
+      const readableRoot = (root: Element): string => {
+        if (rootsWithOmit.has(root)) return readableWithoutOmit(root, omit);
+        const rendered = readable(root);
+        // Offscreen Gemini replies can have empty innerText under content-visibility: auto.
+        return rendered || provider !== GEMINI_ID ? rendered : readableWithoutOmit(root, omit);
+      };
       const content =
         roots.map(readableRoot).filter(Boolean).join('\n\n') ||
         (hasLiveResult ? 'Interactive result' : '');
@@ -1873,6 +1891,25 @@ export function createAdapter(
         nativeIds: readNativeIds(node),
         disjointAssistant: disjointNodes.has(node),
       });
+    }
+    if (withKeys && submission) {
+      // Pages without native IDs can replace all their DOM nodes. Only mark a
+      // new prompt as a distinct submission when we saw the send gesture.
+      const index = result.findLastIndex(m => m.role === 'user');
+      const message = result[index];
+      const node = resultNodes[index];
+      if (
+        node &&
+        message &&
+        !submission.existing.has(node) &&
+        matchesSubmittedText(message.content, submission.text)
+      ) {
+        if (message.turnKey === keys.get(node)) {
+          message.turnKey = `${documentKey}/sent/${String(++sequence)}`;
+          keys.set(node, message.turnKey);
+        }
+        submission = undefined;
+      }
     }
     if (withKeys) liveNodes = nextNodes;
     return { routeKey, messages: result, stale: false };
@@ -2766,6 +2803,7 @@ export function createAdapter(
     claudeActivity,
     currentActivity,
     claudeStatusSelector,
+    observeSend,
     isSendEvent,
     isSaveEvent,
   };
