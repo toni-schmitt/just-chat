@@ -127,6 +127,13 @@ export function fixture(provider: ProviderId, signingIn = false): string {
       }).catch(() => {});
     }
     const box = document.querySelector('textarea,[contenteditable]');
+    if (sessionStorage.getItem('busyOnReload')) {
+      sessionStorage.removeItem('busyOnReload');
+      const stop = document.createElement('button');
+      stop.id = 'fixture-stop';
+      stop.setAttribute('aria-label', 'Stop generating');
+      document.body.append(stop);
+    }
     const restored = sessionStorage.getItem('restoreTurns');
     if (restored) {
       document.querySelector('#messages').innerHTML = restored;
@@ -460,7 +467,11 @@ async function checkReload(
   assert.deepEqual(turns(), expected);
   if (provider !== CLAUDE_ID) {
     // Start fresh again, this time with an unrelated question before the repeats.
+    await evalVoid(contents, "sessionStorage.setItem('busyOnReload', '1')");
     await dispatch('reload');
+    await until(() => ready() && session.generating, `${provider} is busy after reload`);
+    assert.equal(session.record.id, nextId);
+    await evalVoid(contents, "document.querySelector('#fixture-stop').remove()");
     await until(
       () => ready() && session.record.id !== nextId,
       `${provider} opens a second empty chat`,

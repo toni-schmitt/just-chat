@@ -2833,7 +2833,7 @@ async function openProvider(
     target.pendingNavigation = false;
     target.signInNavigation = false;
     const currentUrl = target.contents.getURL();
-    if (!target.verified && isProviderURL(provider, currentUrl)) {
+    if ((!target.verified || target.reloadPending) && isProviderURL(provider, currentUrl)) {
       target.contents.send(IPC_CHANNELS.providerCheck);
     }
     publish();
@@ -3393,8 +3393,14 @@ ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
   }
   const value = parsed.data;
   if (current.signInNavigation || current.pendingNavigation) return;
-  if (current.reloadPending && value.verified && value.composerReady && !current.composerReady) {
-    // The first empty snapshot may have arrived before the composer was ready.
+  if (
+    current.reloadPending &&
+    value.verified &&
+    value.composerReady &&
+    !value.generating &&
+    (!current.composerReady || current.generating)
+  ) {
+    // The preload deduplicates empty snapshots even when the composer becomes idle.
     current.contents.send(IPC_CHANNELS.providerCheck);
   }
   current.verified = value.verified;
