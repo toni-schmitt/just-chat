@@ -31,6 +31,7 @@ import {
   CHATGPT_ID,
   CLAUDE_ID,
   GEMINI_ID,
+  MISTRAL_ID,
   type ConversationId,
   type ProviderId,
 } from '../shared/ids.ts';
@@ -3595,17 +3596,29 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         overlapsStaleKey = true;
         break;
       }
-      const firstUserMatchesPending = Boolean(
-        pendingDraft &&
-        firstValidated?.role === 'user' &&
-        matchesSubmittedText(firstValidated.content, pendingDraft),
-      );
       // The reply can arrive in the same snapshot as the echo or after the echo
       // has cleared delivery. Only the matching pair can repeat. A late reply
       // from another question must still pass the ordinary stale-turn checks.
       const prompt = rawMessages.at(-2);
       const reply = rawMessages.at(-1);
       const start = target.lastSubmittedStart;
+      const acceptedKey = target.turnKeys[start];
+      // Mistral replaces its temporary bubble when the formatted question arrives.
+      // A provider message ID, when present, must still match.
+      const replacingEcho =
+        target.record.provider === MISTRAL_ID &&
+        target.sentDocumentVersion === target.documentVersion &&
+        start === target.sessionMessages.length - 1 &&
+        acceptedKey &&
+        !acceptedKey.includes('/user/') &&
+        target.submittedEchoes.get(acceptedKey) === target.submittedText;
+      const firstUserMatchesPending = Boolean(
+        firstValidated?.role === 'user' &&
+        (matchesSubmittedText(firstValidated.content, pendingDraft) ||
+          (replacingEcho &&
+            start === 0 &&
+            isExactSubmittedMatch(firstValidated.content, target.submittedText))),
+      );
       if (
         target.sentDocumentVersion === target.documentVersion &&
         start >= 0 &&
@@ -3620,7 +3633,8 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
             start === target.sessionMessages.length &&
             !ownedTurnKeySet.has(prompt.turnKey)
           : start === target.sessionMessages.length - 1 &&
-            target.turnKeys[start] === prompt.turnKey) &&
+            (acceptedKey === prompt.turnKey ||
+              (replacingEcho && !ownedTurnKeySet.has(prompt.turnKey)))) &&
         repeatsOutgoingExchange(target, prompt.content, reply.content)
       ) {
         ownedIndices.add(rawMessages.length - 2);

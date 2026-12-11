@@ -173,7 +173,11 @@ export function fixture(provider: ProviderId, signingIn = false): string {
           answer.textContent = window.fixtureReply;
           if (window.fixtureSplit) {
             user.dataset.isStreaming = 'true';
-            window.finishReply = () => { delete user.dataset.isStreaming; root.append(answer); };
+            window.finishReply = () => {
+              delete user.dataset.isStreaming;
+              if (${JSON.stringify(provider === MISTRAL_ID)}) user.replaceWith(user.cloneNode(true));
+              root.append(answer);
+            };
           } else root.append(answer);
           return;
         }
