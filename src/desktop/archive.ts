@@ -592,6 +592,18 @@ export function alignSessionMessages(
     while (cursor < end) rows.push({ previous: cursor++ });
   };
 
+  // After a reload the entire saved sequence can return with new keys.
+  // Its order identifies even the rows with identical text.
+  if (
+    anchoredOffset === 0 &&
+    snapshot.length >= previous.length &&
+    previous.every(
+      (saved, i) => saved.role === snapshot[i]?.role && saved.content === snapshot[i].content,
+    )
+  ) {
+    return snapshot.map((_, source) => ({ source }));
+  }
+
   // A text match can preserve the transcript without identifying a live control.
   // Keep the saved row and its key when several copies could own the new node.
   let byText: Map<string, number | null> | undefined;

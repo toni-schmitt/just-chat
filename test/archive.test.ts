@@ -231,6 +231,23 @@ void test('an updated reply can be located even when a prompt repeats or a promp
   }
 });
 
+void test('a complete restored conversation refreshes keys even for repeated exchanges', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'OK' },
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'OK' },
+  ];
+  const before = saved.map((_, i) => 'first/node/' + String(i));
+  const keys = saved.map((_, i) => 'second/node/' + String(i));
+  const offset = turnOffset(before, keys, saved, saved, null, undefined, 0);
+  const rows = alignSessionMessages(saved, saved, before, keys, offset);
+  assert.deepEqual(
+    rows,
+    saved.map((_, source) => ({ source })),
+  );
+});
+
 void test('an earlier reply can gain a code label without duplicating later exchanges', () => {
   const saved: ChatMessage[] = [
     { role: 'user', content: 'Q1' },
