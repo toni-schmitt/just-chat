@@ -622,6 +622,21 @@ export function alignSessionMessages(
           continue;
         break;
       }
+      // A remounted reply can gain text when its formatting finishes rendering.
+      const following = snapshot[source + 1];
+      const nextSaved = previous[cursor + 1];
+      if (
+        match === limit &&
+        cursor < limit &&
+        previous[cursor]?.role === incoming.role &&
+        !distinctTurns(previousKeys[cursor], keys[source]) &&
+        following &&
+        nextSaved &&
+        following.role === nextSaved.role &&
+        following.content === nextSaved.content
+      ) {
+        match = cursor;
+      }
       if (match === limit && cursor < limit && incoming.role === 'assistant') {
         const tail = previous[limit - 1];
         if (tail?.role === 'assistant' && repliesCouldBeSameTurn(tail.content, incoming.content)) {

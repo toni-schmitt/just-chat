@@ -119,6 +119,35 @@ void test('restoring earlier nodes before a repeated send retains the matching e
   }
 });
 
+void test('an earlier reply can gain a code label without duplicating later exchanges', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'Q1' },
+    { role: 'assistant', content: 'Reply 1' },
+    { role: 'user', content: 'Q2' },
+    { role: 'assistant', content: 'Reply 2' },
+  ];
+  const visible: ChatMessage[] = [
+    { role: 'user', content: 'Q1' },
+    { role: 'assistant', content: 'Reply 1 ts' },
+    { role: 'user', content: 'Q2' },
+    { role: 'assistant', content: 'Reply 2' },
+    { role: 'user', content: 'Q3' },
+    { role: 'assistant', content: 'Rep' },
+  ];
+  const before = ['doc/sent/1', 'doc/node/2', 'doc/sent/3', 'doc/node/4'];
+  const keys = [
+    'doc/node/5',
+    'doc/node/6',
+    'doc/node/7',
+    'doc/node/8',
+    'doc/sent/9',
+    'doc/node/10',
+  ];
+  const offset = turnOffset(before, keys, saved, visible, { text: 'Q3', start: 4 });
+  const rows = alignSessionMessages(saved, visible, before, keys, offset);
+  assert.deepEqual(mergeSessionMessages(saved, visible, rows), visible);
+});
+
 void test('older rows can return between two identical replies without shifting the next turn', () => {
   const turns = Array.from({ length: 4 }, (_, i): SnapshotMessage[] => [
     { role: 'user', content: 'Repeat', turnKey: `u${String(i)}` },
