@@ -7,6 +7,8 @@ import {
   dialog,
   nativeTheme,
   type BaseWindow,
+  type Event as ElectronEvent,
+  type MessageBoxOptions,
   type MessageBoxReturnValue,
   type SaveDialogReturnValue,
   type WebContents,
@@ -24,6 +26,7 @@ import {
   GEMINI_ID,
   MISTRAL_ID,
   PROVIDER_IDS,
+  type ConversationId,
   type ProviderId,
 } from '../src/shared/ids.ts';
 import {
@@ -127,6 +130,25 @@ export function fixture(provider: ProviderId, signingIn = false): string {
       }).catch(() => {});
     }
     const box = document.querySelector('textarea,[contenteditable]');
+    if (sessionStorage.getItem('busyOnReload')) {
+      sessionStorage.removeItem('busyOnReload');
+      const stop = document.createElement('button');
+      stop.id = 'fixture-stop';
+      stop.setAttribute('aria-label', 'Stop generating');
+      document.body.append(stop);
+    }
+    function showComposer() {
+      const restored = sessionStorage.getItem('restoreTurns');
+      if (restored) {
+        document.querySelector('#messages').innerHTML = restored;
+        sessionStorage.removeItem('restoreTurns');
+      }
+      box.hidden = false;
+    }
+    if (sessionStorage.getItem('delayComposer')) {
+      sessionStorage.removeItem('delayComposer');
+      box.hidden = true;
+    } else showComposer();
     document.querySelector('[aria-label="Send message"]').onclick = () => {
       const root = document.querySelector('#messages');
       const userText = box.value ?? box.innerText;
@@ -148,6 +170,10 @@ export function fixture(provider: ProviderId, signingIn = false): string {
       }
       setTimeout(deliver, window.fixtureDelay ?? 320);
       function deliver() {
+        if (window.restoreOnSend) {
+          root.innerHTML = window.restoreOnSend;
+          delete window.restoreOnSend;
+        }
         root.append(user);
         document.querySelector('#fixture-alert')?.remove();
         if (window.fixtureAccountChanged) {
@@ -159,6 +185,19 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         }
         if ('value' in box) box.value = ''; else box.textContent = '';
         const answer = document.createElement(isGemini ? 'model-response' : 'div');
+        if (window.fixtureReply) {
+          answer.dataset.messageAuthorRole = 'assistant';
+          answer.textContent = window.fixtureReply;
+          if (window.fixtureSplit) {
+            user.dataset.isStreaming = 'true';
+            window.finishReply = () => {
+              delete user.dataset.isStreaming;
+              if (${JSON.stringify(provider === MISTRAL_ID)}) user.replaceWith(user.cloneNode(true));
+              root.append(answer);
+            };
+          } else root.append(answer);
+          return;
+        }
         if (isGemini) {
           answer.innerHTML = '<span class="cdk-visually-hidden">Gemini said</span><message-content><div class="markdown markdown-main-panel" style="background:#101010;color:white"><p>Choose a starting screen.</p><table><tr><th>Gesture</th><td>Left edge</td></tr></table><pre><code class="language-js">let enabled = true;</code></pre><a href="https://example.com/gestures">Reference</a></div></message-content><iframe title="Gesture settings"></iframe><message-actions><button aria-label="Good response">Good</button><button aria-label="Copy">Copy</button></message-actions>';
         } else {
@@ -304,19 +343,392 @@ const rectSchema = z.object({
 });
 const stringArraySchema = z.array(z.string());
 
-export async function runSmoke({
-  win,
-  hiddenCheck,
-  shellContents,
-  archive,
+async function checkReload(
+  provider: ProviderId,
+  {
+    dispatch,
+    current,
+    state,
+    archive,
+    shellContents,
+  }: Pick<SmokeContext, 'dispatch' | 'current' | 'state' | 'archive' | 'shellContents'>,
+): Promise<void> {
+  const before = (await archive.list()).length;
+  await dispatch('new', { provider });
+  const session = current();
+  assert.ok(session);
+  const { contents } = session;
+  const ready = () => session.verified && session.composerReady && !session.loading;
+  await until(ready, `${provider} opens before reload`);
+  const reload = async (): Promise<void> => {
+    // Let the page finish loading before Mistral shows its composer and any saved turns.
+    if (provider === MISTRAL_ID) {
+      await evalVoid(contents, "sessionStorage.setItem('delayComposer', '1')");
+    }
+    const id = session.record.id;
+    await dispatch('reload');
+    if (provider === MISTRAL_ID) {
+      await until(
+        () => !session.loading && session.verified && !session.composerReady,
+        'Mistral loads before its composer',
+      );
+      assert.equal(session.record.id, id);
+      await evalVoid(contents, 'showComposer()');
+    }
+  };
+  const turns = (): string[] => session.record.messages.map(message => message.content);
+  const savedTurns = async (id: ConversationId): Promise<string[]> =>
+    (await archive.get(id)).messages.map(message => message.content);
+  const expected: string[] = [];
+  const send = async (text: string, reply: string, split = false): Promise<void> => {
+    await evalVoid(
+      contents,
+      `window.fixtureDelay = 0; window.fixtureReply = ${JSON.stringify(reply)}; window.fixtureSplit = ${String(split)}`,
+    );
+    await dispatch('send', { id: session.record.id, text });
+    expected.push(text);
+    if (split) {
+      await until(
+        () => !session.delivery && session.generating && turns().length === expected.length,
+        `${provider} acknowledges the prompt before the reply`,
+      );
+      if (expected.length === 1) {
+        // A late answer to the old number question must not fill this word request.
+        const staleCount = session.staleTurnKeys.size;
+        await evalVoid(
+          contents,
+          `document.querySelector('#messages').insertAdjacentHTML(
+          'beforeend', '<div data-message-author-role="assistant">37</div>')`,
+        );
+        await until(
+          () => session.staleTurnKeys.size > staleCount || turns().length > expected.length,
+          `${provider} processes the delayed number`,
+        );
+        assert.deepEqual(turns(), expected);
+        await evalVoid(contents, "document.querySelector('#messages').lastElementChild.remove()");
+      }
+      await evalVoid(contents, 'window.finishReply()');
+    }
+    expected.push(reply);
+    await until(
+      () => !session.delivery && !session.generating && turns().length === expected.length,
+      `${provider} records ${text} and ${reply} after ${String(expected.length / 2)} sends`,
+    );
+    assert.deepEqual(turns(), expected);
+    assert.equal(state().current?.missingMessage, '');
+    assert.equal(state().current?.deliveryIssue, '');
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `document.querySelectorAll('.chat-turn').length === ${String(expected.length)}
+          && !document.querySelector('.chat-thread.writing')
+          && document.querySelector('.chat-turn:last-of-type')?.textContent.includes(${JSON.stringify(reply)})`,
+        ),
+      `${provider} finishes showing the reply in Unified view`,
+    );
+  };
+  const word = 'Name the first month.';
+  const number = 'Pick a number.';
+  await send(word, 'January');
+  await send(number, '37');
+  const firstId = session.record.id;
+  const previous = [...expected];
+  const previousTurns = await evalString(contents, 'document.querySelector("#messages").innerHTML');
+  if (provider === CHATGPT_ID || provider === CLAUDE_ID) {
+    await evalVoid(
+      contents,
+      "history.pushState({}, '', '/chat/11111111-1111-4111-8111-111111111111')",
+    );
+    await until(() => ready() && session.nativeKey.startsWith('1111'), 'promote the first chat');
+  }
+  await reload();
+  await until(ready, `${provider} reloads the provider`);
+  if (provider === CLAUDE_ID) {
+    // The final answer grew during reload. It returns with the next prompt.
+    const restored = previousTurns.replace('>37<', '>370<');
+    await evalVoid(contents, `window.restoreOnSend = ${JSON.stringify(restored)}`);
+    expected[expected.length - 1] = '370';
+    assert.equal(session.record.id, firstId);
+  } else {
+    if (provider === CHATGPT_ID) {
+      await evalVoid(contents, "history.replaceState({}, '', '/?temporary-chat=true')");
+      await until(() => ready() && session.nativeKey === 'new', 'ChatGPT returns to a new chat');
+    }
+    await until(() => session.record.id !== firstId, `${provider} starts a separate chat`);
+    expected.length = 0;
+    assert.deepEqual(turns(), []);
+    const staleCount = session.staleTurnKeys.size;
+    await evalVoid(
+      contents,
+      `document.querySelector('#messages').innerHTML = ${JSON.stringify(previousTurns)}`,
+    );
+    await until(() => session.staleTurnKeys.size > staleCount, `${provider} ignores delayed turns`);
+    assert.deepEqual(turns(), []);
+    await evalVoid(contents, "document.querySelector('#messages').replaceChildren()");
+  }
+  // Repeat both exchanges exactly. Gemini returns the first pair together.
+  await send(word, 'January', provider !== GEMINI_ID);
+  await send(number, '37');
+  await send('Name the last month.', 'December');
+  const nextId = session.record.id;
+  await session.pending;
+  if (nextId !== firstId) assert.deepEqual(await savedTurns(firstId), previous);
+  assert.deepEqual(await savedTurns(nextId), expected);
+  assert.equal((await archive.list()).length, before + (nextId === firstId ? 1 : 2));
+  await evalVoid(
+    contents,
+    "sessionStorage.setItem('restoreTurns', document.querySelector('#messages').innerHTML)",
+  );
+  const firstKey = session.turnKeys[0];
+  await reload();
+  await until(
+    () => ready() && session.turnKeys[0] !== firstKey && turns().length === expected.length,
+    `${provider} restores a populated chat`,
+  );
+  assert.equal(session.record.id, nextId);
+  assert.deepEqual(turns(), expected);
+  const beforeLastReload = [...expected];
+  if (provider !== CLAUDE_ID) {
+    // Start fresh again, this time with an unrelated question before the repeats.
+    await evalVoid(contents, "sessionStorage.setItem('busyOnReload', '1')");
+    await dispatch('reload');
+    await until(() => ready() && session.generating, `${provider} is busy after reload`);
+    assert.equal(session.record.id, nextId);
+    await evalVoid(contents, "document.querySelector('#fixture-stop').remove()");
+    await until(
+      () => ready() && session.record.id !== nextId,
+      `${provider} opens a second empty chat`,
+    );
+    expected.length = 0;
+  }
+  const finalId = session.record.id;
+  await send('Name the third month.', 'March');
+  await send(word, 'January');
+  await send(number, '89', true);
+  await session.pending;
+  assert.deepEqual(await savedTurns(finalId), expected);
+  assert.equal((await archive.list()).length, before + (provider === CLAUDE_ID ? 1 : 3));
+  if (provider !== CLAUDE_ID) {
+    assert.deepEqual(await savedTurns(firstId), previous);
+    assert.deepEqual(await savedTurns(nextId), beforeLastReload);
+  }
+}
+
+async function appendTurns(
+  page: WebContents,
+  turns: readonly (readonly ['user' | 'assistant', string])[],
+): Promise<void> {
+  await evalVoid(
+    page,
+    `(() => {
+    const root = document.querySelector('#messages');
+    for (const [role, text] of ${JSON.stringify(turns)}) {
+      const turn = document.createElement('div');
+      turn.dataset.messageAuthorRole = role;
+      turn.textContent = text;
+      root.append(turn);
+    }
+  })()`,
+  );
+}
+
+async function checkSaveRecovery({
   dispatch,
   state,
   current,
-  authView,
-  historyView,
-  developmentRoot,
-  refresh,
+  win,
+  shellContents,
+  archive,
 }: SmokeContext): Promise<void> {
+  await dispatch('new', { provider: CHATGPT_ID });
+  await until(() => Boolean(state().current?.verified), 'private chat before reload');
+  const session = current();
+  assert.ok(session);
+  const firstId = session.record.id;
+  const page = session.contents;
+  await evalVoid(page, "history.pushState({}, '', '/c/11111111-2222-4333-8444-111111111111')");
+  await appendTurns(page, [
+    ['user', 'Name a color'],
+    ['assistant', 'Blue'],
+  ]);
+  await until(() => state().current?.count === 2, 'first reply before reload');
+  await appendTurns(page, [
+    ['user', 'Choose a number'],
+    ['assistant', '27'],
+  ]);
+  await until(() => state().current?.count === 4, 'both exchanges before reload');
+  await dispatch('reload');
+  await until(() => !session.loading && session.verified, 'verified after reload');
+  const before = await archive.get(firstId);
+  await evalVoid(
+    page,
+    `(() => {
+    history.pushState({}, '', '/c/22222222-2222-4333-8444-222222222222');
+    document.querySelector('[aria-label="Send message"]').onclick = () => {
+      const turn = document.createElement('div');
+      turn.dataset.messageAuthorRole = 'user';
+      turn.textContent = document.querySelector('textarea').value;
+      document.querySelector('#messages').append(turn);
+    };
+  })()`,
+  );
+  await until(
+    () => session.verified && session.record.id !== firstId && !state().current?.count,
+    'empty private chat',
+  );
+  const id = session.record.id;
+  await dispatch('send', { id, text: 'Name a color' });
+  await until(
+    () =>
+      state().current?.count === 1 &&
+      !session.sending &&
+      evalBool(
+        shellContents,
+        "document.querySelector('#reply-state')?.textContent === 'Writing a reply'",
+      ),
+    'repeat prompt waits for a reply',
+  );
+  await session.pending;
+  const prompt = await archive.get(id);
+  // The number belongs to the old chat. A fresh “Blue” would answer the repeated question.
+  await appendTurns(page, [['assistant', '27']]);
+  await evalVoid(
+    shellContents,
+    'window.realNow = Date.now; Date.now = () => window.realNow() + 91000; void 0',
+  );
+  try {
+    await dispatch('check');
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          "document.querySelector('#chat-status')?.textContent === 'No reply yet.'",
+        ),
+      'the delayed number leaves the color question unanswered',
+    );
+  } finally {
+    await evalVoid(shellContents, 'Date.now = window.realNow; delete window.realNow');
+  }
+  const original = Object.getOwnPropertyDescriptor(dialog, 'showMessageBox');
+  assert.ok(original);
+  let answer = 0;
+  let questions = 0;
+  let allowedQuit = false;
+  // Observe the application's decision without ending the smoke test before its assertions.
+  const observeQuit = (event: ElectronEvent): void => {
+    if (!event.defaultPrevented) allowedQuit = true;
+    event.preventDefault();
+  };
+  app.on('before-quit', observeQuit);
+  dialog.showMessageBox = (_parent: unknown, options?: MessageBoxOptions) => {
+    assert.equal(options?.message, 'Discard all unsaved text?');
+    assert.deepEqual(options.buttons, ['Stay here', 'Discard unsaved text']);
+    assert.equal(options.defaultId, 0);
+    assert.equal(options.cancelId, 0);
+    questions++;
+    return Promise.resolve({ response: answer, checkboxChecked: false });
+  };
+  try {
+    for (const stop of ['quit', 'close', 'quit']) {
+      const asked = questions;
+      if (stop === 'quit') app.quit();
+      else win.close();
+      await until(
+        () => !session.flushPromise && state().error.includes('still updating'),
+        'canceled shutdown',
+      );
+      assert.equal(questions, asked + 1, 'every quit and window close offers a choice');
+      assert.equal(allowedQuit, false);
+      assert.equal(current(), session);
+      assert.equal(win.isDestroyed(), false);
+      await until(
+        () => evalBool(shellContents, "!document.querySelector('#shell-notice').hidden"),
+        'canceled quit shows the save notice again',
+      );
+      await evalVoid(shellContents, "document.querySelector('#dismiss-notice').click()");
+    }
+    await dispatch('screen', { screen: 'home' });
+    await assert.rejects(dispatch('new', { provider: CLAUDE_ID }), /still updating/);
+    assert.equal(questions, 4);
+    assert.equal(current(), session);
+    await dispatch('screen', { screen: 'provider' });
+    await assert.rejects(dispatch('reload'), /still updating/);
+    assert.equal(questions, 5);
+    assert.equal(session.loading, false);
+    assert.deepEqual((await dispatch('read', { id })).messages, prompt.messages);
+    assert.equal(questions, 5, 'reading the saved transcript discards nothing');
+    assert.match(state().notice, /last saved copy/);
+    const saveDialog = Object.getOwnPropertyDescriptor(dialog, 'showSaveDialog');
+    assert.ok(saveDialog);
+    dialog.showSaveDialog = () => Promise.reject(new Error('Unexpected export dialog'));
+    try {
+      await assert.rejects(dispatch('export', { id }), /still updating/);
+    } finally {
+      Object.defineProperty(dialog, 'showSaveDialog', saveDialog);
+    }
+    await assert.rejects(dispatch('resume', { id: firstId }), /still updating/);
+    assert.equal(questions, 6);
+    answer = 1;
+    await dispatch('new', { provider: CLAUDE_ID });
+    assert.equal(questions, 7);
+    assert.equal(state().current?.provider, CLAUDE_ID);
+    assert.deepEqual((await archive.get(id)).messages, prompt.messages);
+    assert.deepEqual((await archive.get(firstId)).messages, before.messages);
+
+    // Force a second save failure without a reload or a repeated message.
+    const other = current();
+    assert.ok(other);
+    await until(() => other.verified, 'new private chat');
+    await appendTurns(other.contents, [
+      ['user', 'Count to two'],
+      ['assistant', 'One'],
+    ]);
+    await until(() => other.record.messages.length === 2, 'partial reply');
+    await other.pending;
+    await evalVoid(
+      other.contents,
+      `
+      document.querySelector('#private-label').remove();
+      document.querySelector('#messages').lastChild.textContent = 'One, two';
+    `,
+    );
+    await until(() => !other.verified, 'private mode unverified with an unsaved ending');
+    answer = 0;
+    await assert.rejects(
+      dispatch('new', { provider: CHATGPT_ID }),
+      /Private mode could not be verified/,
+    );
+    assert.equal(questions, 8);
+    assert.equal(current(), other);
+    answer = 1;
+    win.close();
+    await until(
+      () => allowedQuit,
+      'explicit discard allows the window to close and the app to quit',
+    );
+    assert.equal(questions, 9);
+    assert.equal((await archive.get(other.record.id)).messages[1]?.content, 'One');
+  } finally {
+    app.off('before-quit', observeQuit);
+    Object.defineProperty(dialog, 'showMessageBox', original);
+  }
+}
+
+export async function runSmoke(context: SmokeContext): Promise<void> {
+  const {
+    win,
+    hiddenCheck,
+    shellContents,
+    archive,
+    dispatch,
+    state,
+    current,
+    authView,
+    historyView,
+    developmentRoot,
+    refresh,
+  } = context;
   const results: string[] = [];
   if (hiddenCheck) {
     assert.ok(!win.isVisible() && !win.isFocused());
@@ -549,6 +961,11 @@ export async function runSmoke({
   results.push(
     'Appearance controls persist all three modes, update native chrome, and follow emulated system scheme changes.',
   );
+
+  for (const provider of [CHATGPT_ID, MISTRAL_ID, GEMINI_ID, CLAUDE_ID]) {
+    await checkReload(provider, { dispatch, current, state, archive, shellContents });
+    results.push(`${provider} shows and saves repeated questions and replies once after reload.`);
+  }
 
   for (const provider of PROVIDER_IDS) {
     if (provider === CLAUDE_ID) {
@@ -3157,11 +3574,28 @@ export async function runSmoke({
         );
         let nextDialogResponse = 0;
         let dialogCallCount = 0;
-        dialog.showMessageBox = (): Promise<MessageBoxReturnValue> => {
+        dialog.showMessageBox = (
+          _parent: unknown,
+          options?: MessageBoxOptions,
+        ): Promise<MessageBoxReturnValue> => {
           dialogCallCount++;
+          if (options?.message === 'Delete this saved chat?') {
+            assert.match(options.detail ?? '', /unsaved text in this chat/);
+            return Promise.resolve({ response: nextDialogResponse, checkboxChecked: false });
+          }
+          assert.equal(options?.message, 'Discard all unsaved text?');
+          assert.match(options.detail ?? '', /2 MB local archive limit/);
           return Promise.resolve({ response: nextDialogResponse, checkboxChecked: false });
         };
         try {
+          await dispatch('delete', { id: overflowChatId });
+          assert.equal(dialogCallCount, 1, 'declining deletion keeps the open chat');
+          assert.equal(state().current?.id, overflowChatId);
+          assert.ok(state().records.some(record => record.id === overflowChatId));
+          assert.deepEqual(
+            (await archive.get(overflowChatId)).messages,
+            committedBeforeOverflow.messages,
+          );
           // Round 38 MAJOR 3: losing private verification after 2 MB overflow must still allow
           // History read and offer the overflow discard dialog on New Chat.
           await evalVoid(
@@ -3326,8 +3760,39 @@ export async function runSmoke({
             () => current()?.archiveLimitReached === true,
             're-triggers archiveLimitReached before confirming discard dialog',
           );
+          await evalVoid(
+            readSwitchSession.contents,
+            `(() => {
+            document.querySelector('#messages').replaceChildren();
+            history.pushState({}, '', '/chat/99999999-2222-4333-8444-222222222222');
+          })()`,
+          );
+          await until(
+            () => Boolean(state().current?.verified && state().current?.id !== overflowChatId),
+            'leaves the oversized chat on the provider page',
+          );
+          assert.equal(readSwitchSession.archiveLimitReached, false);
+          dialogCallCount = 0;
+          await assert.rejects(
+            dispatch('new', { provider: CHATGPT_ID }),
+            /2 MB local archive limit/,
+          );
+          assert.equal(dialogCallCount, 1, 'a previous chat still has unsaved overflow');
+          const savedBeforeReload = await archive.get(overflowChatId);
           nextDialogResponse = 1;
+          await dispatch('reload');
+          await until(
+            () => !readSwitchSession.loading && readSwitchSession.verified,
+            'reload after discarding unsaved text',
+          );
+          assert.equal(dialogCallCount, 2);
+          assert.equal(readSwitchSession.overflows.size, 0);
+          assert.deepEqual(
+            (await archive.get(overflowChatId)).messages,
+            savedBeforeReload.messages,
+          );
           await dispatch('new', { provider: CHATGPT_ID });
+          assert.equal(dialogCallCount, 2, 'the discarded text does not prompt again');
           await until(
             () => Boolean(state().current?.verified && state().current?.provider === CHATGPT_ID),
             'confirming discard of unsaved overflow opens ChatGPT cleanly',
@@ -3379,6 +3844,10 @@ export async function runSmoke({
                 '<article data-testid="conversation-turn-1"><div data-message-author-role="user" data-message-id="go-u1">Fragment prompt</div></article>';
             })()`,
           );
+          await until(() => {
+            const turns = gptOverflowSession.lastRawSnapshotTranscript;
+            return turns?.length === 1 && turns[0]?.[1] === 'Fragment prompt';
+          }, 'ChatGPT reports only the prompt after the oversized reply leaves the page');
           await dispatch('read', { id: gptOverflowId });
           await current()?.pending;
           const gptCommitted = await archive.get(gptOverflowId);
@@ -3390,6 +3859,11 @@ export async function runSmoke({
           assert.equal(gptCommitted.messages[1]?.content, 'First fragment');
           assert.equal(gptCommitted.messages[2]?.content, 'Second fragment');
           nextDialogResponse = 1;
+          dialogCallCount = 0;
+          await dispatch('delete', { id: gptOverflowId });
+          assert.equal(dialogCallCount, 1, 'deleting an oversized chat asks once');
+          assert.ok(!state().records.some(record => record.id === gptOverflowId));
+          await assert.rejects(archive.get(gptOverflowId), { code: 'ENOENT' });
           await dispatch('new', { provider: CLAUDE_ID });
           await until(
             () => Boolean(state().current?.verified && state().current?.provider === CLAUDE_ID),
@@ -4197,6 +4671,10 @@ export async function runSmoke({
     'privacy screen',
   );
   await capture('privacy.png');
+  await checkSaveRecovery(context);
+  results.push(
+    'An unsettled reply prompts before switching, closing or quitting. Staying keeps the chat open and discarding preserves saved text.',
+  );
   if (hiddenCheck) assert.ok(!win.isVisible() && !win.isFocused());
   assert.deepEqual(shellErrors, []);
   results.push(

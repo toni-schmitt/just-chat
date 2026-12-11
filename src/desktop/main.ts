@@ -31,6 +31,7 @@ import {
   CHATGPT_ID,
   CLAUDE_ID,
   GEMINI_ID,
+  MISTRAL_ID,
   type ConversationId,
   type ProviderId,
 } from '../shared/ids.ts';
@@ -270,6 +271,11 @@ function requestShutdown(event: ElectronEvent): void {
   event.preventDefault();
   if (shutdownInProgress) return;
   shutdownInProgress = true;
+  if (lastError || notice) {
+    lastError = '';
+    notice = '';
+    publish();
+  }
   flushCurrent()
     .then(() => {
       allowQuit = true;
@@ -898,55 +904,39 @@ function recordSatisfiesUnsavedCloseGuard(
 const nativeShowMessageBoxDescriptor = Object.getOwnPropertyDescriptor(dialog, 'showMessageBox');
 
 function canPromptMessageBox(): boolean {
-  return Boolean(
-    win &&
-    (win.isVisible() ||
+  if (!win || win.isDestroyed()) return false;
+  if (hiddenCheck || visualCheck || reviewCheck) {
+    return (
+      win.isVisible() ||
       Object.getOwnPropertyDescriptor(dialog, 'showMessageBox')?.value !==
-        nativeShowMessageBoxDescriptor?.value),
-  );
+        nativeShowMessageBoxDescriptor?.value
+    );
+  }
+  if (process.platform === 'darwin' && app.isHidden()) app.show();
+  revealWindow();
+  return true;
 }
 
-async function confirmOrRejectUnsavedClose(target: LiveSession): Promise<void> {
+async function confirmOrRejectUnsavedClose(
+  reason: string | null,
+  archiveFull: boolean,
+): Promise<void> {
+  const limit = 'A chat reached the 2 MB local archive limit.';
   if (win && canPromptMessageBox()) {
     const answer = await dialog.showMessageBox(win, {
       type: 'warning',
       buttons: ['Stay here', 'Discard unsaved text'],
       defaultId: 0,
       cancelId: 0,
-      message: 'Leave without saving the latest reply?',
-      detail:
-        'Earlier saved messages stay in History. Return to that chat to save the rest, or discard the unsaved part now.',
+      message: 'Discard all unsaved text?',
+      detail: archiveFull
+        ? `${limit} Messages already saved will stay in History.`
+        : 'If you leave now, you’ll lose the latest changes. Saved messages will stay in History.',
     });
-    if (answer.response === 1) {
-      target.unsavedCloseGuard = null;
-      target.lastUnsavedCloseGuard = null;
-      return;
-    }
+    if (answer.response === 1) return;
   }
   throw new Error(
-    'Your latest text could not be saved: The conversation was still updating and could not be saved.',
-  );
-}
-
-async function confirmOrRejectArchiveLimitClose(target: LiveSession): Promise<void> {
-  if (win && canPromptMessageBox()) {
-    const answer = await dialog.showMessageBox(win, {
-      type: 'warning',
-      buttons: ['Stay here', 'Discard unsaved overflow'],
-      defaultId: 0,
-      cancelId: 0,
-      message: 'Leave without saving the overflow?',
-      detail:
-        'This chat reached the 2 MB local archive limit. Earlier saved messages stay in History, and text past the limit cannot be saved locally.',
-    });
-    if (answer.response === 1) {
-      target.unsavedCloseGuard = null;
-      target.lastUnsavedCloseGuard = null;
-      return;
-    }
-  }
-  throw new Error(
-    'This chat reached the 2 MB local archive limit. Earlier saved messages were kept; start a new chat to continue.',
+    reason ?? (archiveFull ? limit : 'The conversation was still updating and could not be saved.'),
   );
 }
 
@@ -1015,6 +1005,24 @@ function isRouteAssistantOverlappingStale(
           (content === sContent || content.startsWith(sContent) || sContent.startsWith(content)),
       ),
   );
+}
+
+function repeatsOutgoingExchange(target: LiveSession, question: string, answer: string): boolean {
+  for (const { originRouteKey, transcript } of target.staleRouteTranscripts) {
+    if (originRouteKey === target.nativeKey) continue;
+    for (const [i, [role, content]] of transcript.entries()) {
+      if (role !== 'user' || content !== question) continue;
+      const reply = transcript[i + 1];
+      if (
+        reply?.[0] === 'assistant' &&
+        reply[1] &&
+        (answer.startsWith(reply[1]) || reply[1].startsWith(answer))
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function matchingStaleRouteTurns(
@@ -1251,7 +1259,7 @@ function matchingStaleRouteTurns(
   };
 }
 
-function syncConversationRoute(target: LiveSession, url: string): void {
+function syncConversationRoute(target: LiveSession, url: string, emptyReload = false): void {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -1288,7 +1296,11 @@ function syncConversationRoute(target: LiveSession, url: string): void {
       target.everVerified ||
       target.sessionMessages.length > 0 ||
       target.staleRouteTranscripts.length > 0);
-  if (leavingActiveRoute || leavingToSignIn || returningFromNewToCached) {
+  const restarted =
+    emptyReload &&
+    target.nativeKey === nativeKey &&
+    (nativeKey === 'new' || nativeKey === 'temporary');
+  if (restarted || leavingActiveRoute || leavingToSignIn || returningFromNewToCached) {
     // Retain persistent route associations in this guest so returning to A through an empty B
     // or /new reattaches to A's existing local archive instead of creating a duplicate copy.
     if (
@@ -1309,14 +1321,6 @@ function syncConversationRoute(target: LiveSession, url: string): void {
         prefix: target.prefix,
         contextReady: target.contextReady,
         savedAt: target.savedAt,
-        archiveLimitReached: target.archiveLimitReached,
-        archiveLimitOverflow: target.archiveLimitOverflow
-          ? {
-              id: target.archiveLimitOverflow.id,
-              minSessionIndex: target.archiveLimitOverflow.minSessionIndex,
-              turnKeys: new Set(target.archiveLimitOverflow.turnKeys),
-            }
-          : null,
       });
       if (target.routeRecords.size > 16) {
         const oldestKey = target.routeRecords.keys().next().value;
@@ -1379,10 +1383,14 @@ function syncConversationRoute(target: LiveSession, url: string): void {
           : rawDeliveryText
         : '';
     target.lastRawSnapshotTranscript = null;
+    target.reloadPending = false;
+    target.lastSubmittedStart = -1;
     target.pendingSnapshotBatch = null;
-    target.accountChanged = false;
-    target.usageLimit = '';
-    target.controls = [];
+    if (!restarted) {
+      target.accountChanged = false;
+      target.usageLimit = '';
+      target.controls = [];
+    }
     clearTimeout(target.delivery?.timer);
     target.sending = false;
     target.sessionId = randomUUID();
@@ -1399,14 +1407,6 @@ function syncConversationRoute(target: LiveSession, url: string): void {
       target.prefix = restoredCandidate.prefix;
       target.contextReady = restoredCandidate.contextReady;
       target.savedAt = restoredCandidate.savedAt;
-      target.archiveLimitReached = restoredCandidate.archiveLimitReached;
-      target.archiveLimitOverflow = restoredCandidate.archiveLimitOverflow
-        ? {
-            id: restoredCandidate.archiveLimitOverflow.id,
-            minSessionIndex: restoredCandidate.archiveLimitOverflow.minSessionIndex,
-            turnKeys: new Set(restoredCandidate.archiveLimitOverflow.turnKeys),
-          }
-        : null;
       const hadSavedPrivateState =
         restoredCandidate.sessionMessages.length > 0 || restoredCandidate.baseline.length > 0;
       target.everVerified = hadSavedPrivateState;
@@ -1440,10 +1440,8 @@ function syncConversationRoute(target: LiveSession, url: string): void {
       target.prefix = '';
       target.contextReady = false;
       target.savedAt = null;
-      target.archiveLimitReached = false;
-      target.archiveLimitOverflow = null;
-      target.everVerified = false;
-      target.routeVerified = false;
+      target.everVerified = restarted;
+      target.routeVerified = restarted;
     }
     target.submittedText = preservedPrompt;
     target.deliveryIssue = preservedPrompt
@@ -1498,8 +1496,7 @@ function persistSessionRecord(
   const effectiveClearsOverflowId =
     clearsOverflowId ??
     (existingLatest?.clearsOverflowId !== undefined &&
-    target.record.id === snapshot.id &&
-    target.archiveLimitOverflow?.id === existingLatest.clearsOverflowId
+    target.overflows.get(snapshot.id)?.id === existingLatest.clearsOverflowId
       ? existingLatest.clearsOverflowId
       : undefined);
   const pendingDelete = pendingDeletes.get(snapshot.id);
@@ -1549,26 +1546,11 @@ function persistSessionRecord(
         target.failedRecords.delete(saved.id);
       }
       if (!target.failedRecords.size) target.saveError = null;
-      if (effectiveClearsOverflowId !== undefined) {
-        if (
-          target.record.id === saved.id &&
-          target.archiveLimitOverflow?.id === effectiveClearsOverflowId
-        ) {
-          target.archiveLimitReached = false;
-          target.archiveLimitOverflow = null;
-        }
-        for (const [routeKey, cached] of target.routeRecords.entries()) {
-          if (
-            cached.record.id === saved.id &&
-            cached.archiveLimitOverflow?.id === effectiveClearsOverflowId
-          ) {
-            target.routeRecords.set(routeKey, {
-              ...cached,
-              archiveLimitReached: false,
-              archiveLimitOverflow: null,
-            });
-          }
-        }
+      if (
+        effectiveClearsOverflowId !== undefined &&
+        target.overflows.get(saved.id)?.id === effectiveClearsOverflowId
+      ) {
+        target.overflows.delete(saved.id);
       }
       if (
         target.unsavedCloseGuard &&
@@ -1708,7 +1690,7 @@ function isUnverifiedPendingSaved(
   return (
     (target.savedAckSeqByRecord.get(recordId) ?? -1) >= seq &&
     !target.failedRecords.has(recordId) &&
-    !target.archiveLimitReached
+    !target.overflows.has(recordId)
   );
 }
 
@@ -1904,6 +1886,8 @@ async function runSingleFlushAttempt(
   }
 }
 
+class StaleTranscriptError extends Error {}
+
 async function runFlush(
   target: LiveSession,
   mode: 'read' | 'close',
@@ -1967,21 +1951,14 @@ async function runFlush(
     target.saveError === null,
   );
   let flushError: string | null = null;
+  let staleRead = false;
   let unverifiedDirtyFailure = false;
-  let archiveLimitOverflow = false;
   let unsavedOriginGuard: UnsavedCloseGuard | null = null;
   if (
     target.unsavedCloseGuard !== null &&
     deletedRecordIds.has(target.unsavedCloseGuard.recordId)
   ) {
     target.unsavedCloseGuard = null;
-  }
-  if (
-    allowPendingCheck &&
-    target.unsavedCloseGuard !== null &&
-    (!isProviderDocument(target, true) || target.record.id !== target.unsavedCloseGuard.recordId)
-  ) {
-    await confirmOrRejectUnsavedClose(target);
   }
   const rendererGone = target.crashed || target.contents.isCrashed();
   if (rendererGone) {
@@ -2060,10 +2037,7 @@ async function runFlush(
       if (scopedRecordId !== undefined && target.record.id !== scopedRecordId) {
         break;
       }
-      if (outcome.archiveLimit) {
-        if (allowPendingCheck) archiveLimitOverflow = true;
-        break;
-      }
+      if (outcome.archiveLimit) break;
       flushError = outcome.error;
       if (flushError) break;
       if (!canFlushDocument()) {
@@ -2103,10 +2077,7 @@ async function runFlush(
       const unverifiedDirty =
         (outcome.skippedReason === 'unverified-dirty' || unresolvedPendingSave) &&
         (target.routeVerified || target.everVerified || activeDelivery || target.generating);
-      if (target.archiveLimitReached && unverifiedDirty && !activeDelivery) {
-        if (allowPendingCheck) archiveLimitOverflow = true;
-        break;
-      }
+      if (target.archiveLimitReached && unverifiedDirty && !activeDelivery) break;
       const mayHaveUnsaved =
         retryEmpty ||
         retryPendingDelivery ||
@@ -2130,6 +2101,12 @@ async function runFlush(
           continue;
         }
         await new Promise(resolve => setTimeout(resolve, 150));
+      } else if (
+        mode === 'read' &&
+        (outcome.routeTransition || outcome.skippedReason === 'stale-route')
+      ) {
+        staleRead = true;
+        break;
       } else if (retryEmpty && !activeDelivery && !target.generating) {
         break;
       } else {
@@ -2186,7 +2163,6 @@ async function runFlush(
       flushError = null;
     } else if (reassessment.archiveLimit) {
       flushError = null;
-      if (allowPendingCheck) archiveLimitOverflow = true;
     } else if (reassessment.error) {
       flushError = reassessment.error;
     } else if (!canFlushDocument()) {
@@ -2213,7 +2189,6 @@ async function runFlush(
         (target.routeVerified || target.everVerified || activeDelivery || target.generating);
       if (target.archiveLimitReached && unverifiedDirty && !activeDelivery) {
         flushError = null;
-        if (allowPendingCheck) archiveLimitOverflow = true;
       } else {
         const stillUnsaved =
           retryEmpty ||
@@ -2254,21 +2229,21 @@ async function runFlush(
       `Your latest text could not be saved: ${target.saveError ?? flushError ?? 'Write failed.'}. Free disk space and try again before closing.`,
     );
   }
-  if (flushError) {
-    if (allowPendingCheck && unsavedOriginGuard !== null) {
-      target.lastUnsavedCloseGuard = unsavedOriginGuard;
-      if (!isProviderDocument(target, true)) {
-        target.unsavedCloseGuard = unsavedOriginGuard;
-      }
-    }
-    throw new Error(`Your latest text could not be saved: ${flushError}`);
+  if (mode === 'read') {
+    if (staleRead)
+      throw new StaleTranscriptError('This chat is still updating. Try again in a moment.');
+    if (flushError) throw new Error(`Your latest text could not be saved: ${flushError}`);
+    return;
   }
-  if (allowPendingCheck && (archiveLimitOverflow || target.archiveLimitReached)) {
-    await confirmOrRejectArchiveLimitClose(target);
+  if (flushError && unsavedOriginGuard !== null) {
+    target.lastUnsavedCloseGuard = unsavedOriginGuard;
+    if (!isProviderDocument(target, true)) target.unsavedCloseGuard = unsavedOriginGuard;
   }
-  if (allowPendingCheck && target.unsavedCloseGuard !== null) {
-    await confirmOrRejectUnsavedClose(target);
+  if (flushError || target.unsavedCloseGuard !== null || target.overflows.size) {
+    await confirmOrRejectUnsavedClose(flushError, target.overflows.size > 0);
   }
+  target.unsavedCloseGuard = null;
+  target.lastUnsavedCloseGuard = null;
 }
 
 async function flushCurrent(
@@ -2339,6 +2314,10 @@ async function flushRecordForRead(id: ConversationId): Promise<void> {
 
 async function closeView(): Promise<void> {
   await flushCurrent();
+  detachView();
+}
+
+function detachView(): void {
   if (current) {
     const old = current;
     closePanel(old);
@@ -2639,6 +2618,7 @@ async function openProvider(
     verified: false,
     everVerified: false,
     routeVerified: false,
+    reloadPending: false,
     pendingNavigation: false,
     signInNavigation: false,
     crashed: false,
@@ -2688,8 +2668,13 @@ async function openProvider(
     flushPromise: null,
     flushMode: null,
     flushRecordId: null,
-    archiveLimitReached: false,
-    archiveLimitOverflow: null,
+    overflows: new Map(),
+    get archiveLimitReached() {
+      return this.overflows.has(this.record.id);
+    },
+    get archiveLimitOverflow() {
+      return this.overflows.get(this.record.id) ?? null;
+    },
   };
   current = target;
   screen = 'provider';
@@ -2807,7 +2792,7 @@ async function openProvider(
     target.pendingNavigation = false;
     target.signInNavigation = false;
     const currentUrl = target.contents.getURL();
-    if (!target.verified && isProviderURL(provider, currentUrl)) {
+    if ((!target.verified || target.reloadPending) && isProviderURL(provider, currentUrl)) {
       target.contents.send(IPC_CHANNELS.providerCheck);
     }
     publish();
@@ -3367,6 +3352,16 @@ ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
   }
   const value = parsed.data;
   if (current.signInNavigation || current.pendingNavigation) return;
+  if (
+    current.reloadPending &&
+    value.verified &&
+    value.composerReady &&
+    !value.generating &&
+    (!current.composerReady || current.generating)
+  ) {
+    // The preload deduplicates empty snapshots even when the composer becomes idle.
+    current.contents.send(IPC_CHANNELS.providerCheck);
+  }
   current.verified = value.verified;
   if (current.verified) {
     current.everVerified = true;
@@ -3446,6 +3441,11 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
     }
     const validatedMessages = validateMessages(rawMessages, false);
     if (!validatedMessages.length) {
+      // A temporary URL can host several chats. Only a verified, ready, empty
+      // page after Reload starts a new one. An identified chat may still be loading.
+      if (target.reloadPending && !target.loading && target.composerReady && !target.generating) {
+        syncConversationRoute(target, target.contents.getURL(), true);
+      }
       target.liveKeys = {};
       if (activeFlushId && target.activeFlush?.id === activeFlushId) {
         target.activeFlush.emptySnapshot = true;
@@ -3468,6 +3468,23 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         : delivery?.text;
     const firstValidated = validatedMessages[0];
     const firstRawKey = rawMessages[0]?.turnKey;
+    // A provider can render the saved turns and a repeated question together.
+    // Their keys change on reload, so anchor the restored prefix before matching the send.
+    const previous = target.lastRawSnapshotTranscript;
+    const restoredCount =
+      target.reloadPending &&
+      previous?.length === target.sessionMessages.length &&
+      previous.every(([role, content], i) => {
+        const turn = validatedMessages[i];
+        if (turn?.role !== role) return false;
+        // The last reply may have continued streaming during reload.
+        if (role === 'assistant' && i === previous.length - 1 && content.length > 0) {
+          return turn.content.startsWith(content);
+        }
+        return turn.content === content;
+      })
+        ? previous.length
+        : 0;
     const ownedUserKeySet = new Set<string>();
     const ownedTurnKeySet = new Set<string>();
     target.turnKeys.forEach((key, pos) => {
@@ -3487,10 +3504,17 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       ownedUserKeySet.has(firstRawKey);
     const ownedIndices = new Set<number>();
     const establishedOwnedAssistantIndices = new Set<number>();
+    const establishedNativeAssistantKeys = new Set<string>();
     for (const [idx, raw] of rawMessages.entries()) {
       const key = raw.turnKey;
       if (typeof key !== 'string' || !key.length) continue;
-      if (ownedTurnKeySet.has(key) || target.establishedAssistantKeys.has(key)) {
+      if (idx < restoredCount) {
+        ownedIndices.add(idx);
+        if (raw.role === 'assistant') {
+          establishedOwnedAssistantIndices.add(idx);
+          establishedNativeAssistantKeys.add(key);
+        }
+      } else if (ownedTurnKeySet.has(key) || target.establishedAssistantKeys.has(key)) {
         ownedIndices.add(idx);
         if (
           validatedMessages[idx]?.role === 'assistant' &&
@@ -3514,7 +3538,6 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         ));
     const firstRouteUserContent =
       target.sessionMessages[0]?.role === 'user' ? target.sessionMessages[0].content : undefined;
-    const establishedNativeAssistantKeys = new Set<string>();
     if (target.staleTurnKeys.size > 0 || target.staleRouteTranscripts.length > 0) {
       let overlapsStaleKey = false;
       for (const [idx, raw] of rawMessages.entries()) {
@@ -3543,11 +3566,51 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         overlapsStaleKey = true;
         break;
       }
+      // The reply can arrive in the same snapshot as the echo or after the echo
+      // has cleared delivery. Only the matching pair can repeat. A late reply
+      // from another question must still pass the ordinary stale-turn checks.
+      const prompt = rawMessages.at(-2);
+      const reply = rawMessages.at(-1);
+      const start = target.lastSubmittedStart;
+      const acceptedKey = target.turnKeys[start];
+      // Mistral replaces its temporary bubble when the formatted question arrives.
+      // A provider message ID, when present, must still match.
+      const replacingEcho =
+        target.record.provider === MISTRAL_ID &&
+        target.sentDocumentVersion === target.documentVersion &&
+        start === target.sessionMessages.length - 1 &&
+        acceptedKey &&
+        !acceptedKey.includes('/user/') &&
+        target.submittedEchoes.get(acceptedKey) === target.submittedText;
       const firstUserMatchesPending = Boolean(
-        pendingDraft &&
         firstValidated?.role === 'user' &&
-        matchesSubmittedText(firstValidated.content, pendingDraft),
+        (matchesSubmittedText(firstValidated.content, pendingDraft) ||
+          (replacingEcho &&
+            start === 0 &&
+            isExactSubmittedMatch(firstValidated.content, target.submittedText))),
       );
+      if (
+        target.sentDocumentVersion === target.documentVersion &&
+        start >= 0 &&
+        prompt?.role === 'user' &&
+        prompt.turnKey &&
+        reply?.role === 'assistant' &&
+        reply.turnKey &&
+        isExactSubmittedMatch(prompt.content, target.submittedText) &&
+        !ownedTurnKeySet.has(reply.turnKey) &&
+        (delivery
+          ? delivery.start === start &&
+            start === target.sessionMessages.length &&
+            !ownedTurnKeySet.has(prompt.turnKey)
+          : start === target.sessionMessages.length - 1 &&
+            (acceptedKey === prompt.turnKey ||
+              (replacingEcho && !ownedTurnKeySet.has(prompt.turnKey)))) &&
+        repeatsOutgoingExchange(target, prompt.content, reply.content)
+      ) {
+        ownedIndices.add(rawMessages.length - 2);
+        establishedOwnedAssistantIndices.add(rawMessages.length - 1);
+        establishedNativeAssistantKeys.add(reply.turnKey);
+      }
       const staleContent = matchingStaleRouteTurns(
         validatedMessages,
         rawMessages.map(m => m.turnKey),
@@ -3596,6 +3659,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         }
       }
     }
+    target.reloadPending = false;
     target.lastRawSnapshotTranscript = validatedMessages.map(m => [m.role, m.content] as const);
     if (target.baseline.length && !target.contextReady) {
       notify('Choose Add saved messages to draft before sending your next message.');
@@ -3666,7 +3730,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         visible,
         delivery,
         reconciledAmbiguous,
-        restoredPriorOffset,
+        restoredCount > 0 ? 0 : restoredPriorOffset,
       ) ??
       (replacementOffset !== undefined && replacementOffset >= 0 ? replacementOffset : undefined);
     const expectedDeliveryText =
@@ -3758,15 +3822,14 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       if (typeof overflowSource?.turnKey === 'string' && overflowSource.turnKey.length > 0) {
         overflowTurnKeys.add(overflowSource.turnKey);
       }
-      target.archiveLimitReached = true;
-      target.archiveLimitOverflow = {
+      target.overflows.set(target.record.id, {
         id: randomUUID(),
         minSessionIndex:
           target.archiveLimitOverflow !== null
             ? Math.min(target.archiveLimitOverflow.minSessionIndex, minSessionIndex)
             : minSessionIndex,
         turnKeys: overflowTurnKeys,
-      };
+      });
       if (activeFlushId && target.activeFlush?.id === activeFlushId) {
         target.activeFlush.archiveLimit = true;
       }
@@ -4121,7 +4184,12 @@ const actionHandlers: ActionHandlers = {
     return publicState();
   },
   read: async payload => {
-    await flushRecordForRead(payload.id);
+    try {
+      await flushRecordForRead(payload.id);
+    } catch (error: unknown) {
+      if (!(error instanceof StaleTranscriptError)) throw error;
+      notify('This chat is still updating. History shows the last saved copy.');
+    }
     const record = await archive.get(payload.id);
     historySelection = record.id;
     return record;
@@ -4430,7 +4498,9 @@ const actionHandlers: ActionHandlers = {
   reload: async () => {
     if (current) {
       await flushCurrent();
+      current.overflows.clear();
       current.crashed = false;
+      current.reloadPending = current.sessionMessages.length > 0;
       current.everVerified = false;
       current.verified = false;
       current.pendingNavigation = true;
@@ -4493,16 +4563,29 @@ const actionHandlers: ActionHandlers = {
   },
   delete: async payload => {
     const record = await archive.get(payload.id);
+    const deletingOpenChat = current?.record.id === record.id;
     const answer = await dialog.showMessageBox(requireWindow(), {
       type: 'question',
       buttons: ['Keep conversation', 'Delete local copy'],
       defaultId: 0,
       cancelId: 0,
       message: 'Delete this saved chat?',
-      detail: `This deletes “${record.title}” from this computer. ${providerFor(record.provider).name} may still have a copy.`,
+      detail: `This deletes “${record.title}” from this computer.${deletingOpenChat ? ' You’ll also lose any unsaved text in this chat.' : ''} ${providerFor(record.provider).name} may still have a copy.`,
     });
     if (answer.response !== 1) return publicState();
     const targetSession = current;
+    if (targetSession?.record.id === record.id) {
+      // Deleting this copy does not authorize discarding changes to other chats.
+      await drainPendingSaves(targetSession);
+      const unsavedIds = [
+        ...targetSession.failedRecords.keys(),
+        ...targetSession.overflows.keys(),
+        targetSession.unsavedCloseGuard?.recordId,
+      ];
+      if (!deletingOpenChat || unsavedIds.some(id => id !== undefined && id !== record.id)) {
+        await flushCurrent();
+      }
+    }
     const savedFailed = targetSession?.failedRecords.get(record.id);
     const savedLatest = targetSession?.latestRecords.get(record.id);
     const savedError = targetSession?.saveError ?? null;
@@ -4554,10 +4637,11 @@ const actionHandlers: ActionHandlers = {
       current.failedRecords.delete(record.id);
       current.latestRecords.delete(record.id);
       current.savedAckSeqByRecord.delete(record.id);
+      current.overflows.delete(record.id);
       if (!current.failedRecords.size) current.saveError = null;
     }
     if (current?.record.id === record.id) {
-      await closeView();
+      detachView();
       screen = 'home';
     }
     records = records.filter(item => item.id !== record.id);

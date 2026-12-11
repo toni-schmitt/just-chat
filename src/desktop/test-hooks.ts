@@ -78,8 +78,6 @@ export interface RouteRecordState {
   readonly prefix: string;
   readonly contextReady: boolean;
   readonly savedAt: string | null;
-  readonly archiveLimitReached: boolean;
-  readonly archiveLimitOverflow: ArchiveLimitOverflow | null;
 }
 
 export interface UnsavedCloseGuard {
@@ -106,6 +104,7 @@ export interface LiveSession {
   verified: boolean;
   everVerified: boolean;
   routeVerified: boolean;
+  reloadPending: boolean;
   pendingNavigation: boolean;
   signInNavigation: boolean;
   crashed: boolean;
@@ -155,8 +154,9 @@ export interface LiveSession {
   flushPromise: Promise<void> | null;
   flushMode: 'read' | 'close' | null;
   flushRecordId: ConversationId | null;
-  archiveLimitReached: boolean;
-  archiveLimitOverflow: ArchiveLimitOverflow | null;
+  readonly overflows: Map<ConversationId, ArchiveLimitOverflow>;
+  readonly archiveLimitReached: boolean;
+  readonly archiveLimitOverflow: ArchiveLimitOverflow | null;
 }
 
 export type TypedDispatch = JustChatInvoke;
