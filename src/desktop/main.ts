@@ -4461,17 +4461,29 @@ const actionHandlers: ActionHandlers = {
   },
   delete: async payload => {
     const record = await archive.get(payload.id);
+    const deletingOpenChat = current?.record.id === record.id;
     const answer = await dialog.showMessageBox(requireWindow(), {
       type: 'question',
       buttons: ['Keep conversation', 'Delete local copy'],
       defaultId: 0,
       cancelId: 0,
       message: 'Delete this saved chat?',
-      detail: `This deletes “${record.title}” from this computer. ${providerFor(record.provider).name} may still have a copy.`,
+      detail: `This deletes “${record.title}” from this computer.${deletingOpenChat ? ' You’ll also lose any unsaved text in this chat.' : ''} ${providerFor(record.provider).name} may still have a copy.`,
     });
     if (answer.response !== 1) return publicState();
     const targetSession = current;
-    if (targetSession?.record.id === record.id) await flushCurrent();
+    if (targetSession?.record.id === record.id) {
+      // Deleting this copy does not authorize discarding changes to other chats.
+      await drainPendingSaves(targetSession);
+      const unsavedIds = [
+        ...targetSession.failedRecords.keys(),
+        ...targetSession.overflows.keys(),
+        targetSession.unsavedCloseGuard?.recordId,
+      ];
+      if (!deletingOpenChat || unsavedIds.some(id => id !== undefined && id !== record.id)) {
+        await flushCurrent();
+      }
+    }
     const savedFailed = targetSession?.failedRecords.get(record.id);
     const savedLatest = targetSession?.latestRecords.get(record.id);
     const savedError = targetSession?.saveError ?? null;

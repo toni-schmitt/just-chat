@@ -3356,17 +3356,15 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         ): Promise<MessageBoxReturnValue> => {
           dialogCallCount++;
           if (options?.message === 'Delete this saved chat?') {
-            return Promise.resolve({ response: 1, checkboxChecked: false });
+            assert.match(options.detail ?? '', /unsaved text in this chat/);
+            return Promise.resolve({ response: nextDialogResponse, checkboxChecked: false });
           }
           assert.equal(options?.message, 'Leave without saving the overflow?');
           return Promise.resolve({ response: nextDialogResponse, checkboxChecked: false });
         };
         try {
-          await assert.rejects(
-            dispatch('delete', { id: overflowChatId }),
-            /2 MB local archive limit/,
-          );
-          assert.equal(dialogCallCount, 2);
+          await dispatch('delete', { id: overflowChatId });
+          assert.equal(dialogCallCount, 1, 'declining deletion keeps the open chat');
           assert.equal(state().current?.id, overflowChatId);
           assert.ok(state().records.some(record => record.id === overflowChatId));
           assert.deepEqual(
@@ -3624,6 +3622,11 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           assert.equal(gptCommitted.messages[1]?.content, 'First fragment');
           assert.equal(gptCommitted.messages[2]?.content, 'Second fragment');
           nextDialogResponse = 1;
+          dialogCallCount = 0;
+          await dispatch('delete', { id: gptOverflowId });
+          assert.equal(dialogCallCount, 1, 'deleting an oversized chat asks once');
+          assert.ok(!state().records.some(record => record.id === gptOverflowId));
+          await assert.rejects(archive.get(gptOverflowId), { code: 'ENOENT' });
           await dispatch('new', { provider: CLAUDE_ID });
           await until(
             () => Boolean(state().current?.verified && state().current?.provider === CLAUDE_ID),
