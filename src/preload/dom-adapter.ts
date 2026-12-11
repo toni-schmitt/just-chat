@@ -1748,12 +1748,8 @@ export function createAdapter(
           formatBudget,
         ),
       );
-      const readableRoot = (root: Element): string => {
-        if (rootsWithOmit.has(root)) return readableWithoutOmit(root, omit);
-        const rendered = readable(root);
-        // Offscreen Gemini replies can have empty innerText under content-visibility: auto.
-        return rendered || provider !== GEMINI_ID ? rendered : readableWithoutOmit(root, omit);
-      };
+      const readableRoot = (root: Element): string =>
+        rootsWithOmit.has(root) ? readableWithoutOmit(root, omit) : readable(root);
       const content =
         roots.map(readableRoot).filter(Boolean).join('\n\n') ||
         (hasLiveResult ? 'Interactive result' : '');
