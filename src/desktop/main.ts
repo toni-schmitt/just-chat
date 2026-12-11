@@ -270,6 +270,11 @@ function requestShutdown(event: ElectronEvent): void {
   event.preventDefault();
   if (shutdownInProgress) return;
   shutdownInProgress = true;
+  if (lastError || notice) {
+    lastError = '';
+    notice = '';
+    publish();
+  }
   flushCurrent()
     .then(() => {
       allowQuit = true;
@@ -898,55 +903,39 @@ function recordSatisfiesUnsavedCloseGuard(
 const nativeShowMessageBoxDescriptor = Object.getOwnPropertyDescriptor(dialog, 'showMessageBox');
 
 function canPromptMessageBox(): boolean {
-  return Boolean(
-    win &&
-    (win.isVisible() ||
+  if (!win || win.isDestroyed()) return false;
+  if (hiddenCheck || visualCheck || reviewCheck) {
+    return (
+      win.isVisible() ||
       Object.getOwnPropertyDescriptor(dialog, 'showMessageBox')?.value !==
-        nativeShowMessageBoxDescriptor?.value),
-  );
+        nativeShowMessageBoxDescriptor?.value
+    );
+  }
+  if (process.platform === 'darwin' && app.isHidden()) app.show();
+  revealWindow();
+  return true;
 }
 
-async function confirmOrRejectUnsavedClose(target: LiveSession): Promise<void> {
+async function confirmOrRejectUnsavedClose(
+  reason: string | null,
+  archiveFull: boolean,
+): Promise<void> {
+  const limit = 'A chat reached the 2 MB local archive limit.';
   if (win && canPromptMessageBox()) {
     const answer = await dialog.showMessageBox(win, {
       type: 'warning',
       buttons: ['Stay here', 'Discard unsaved text'],
       defaultId: 0,
       cancelId: 0,
-      message: 'Leave without saving the latest reply?',
-      detail:
-        'Earlier saved messages stay in History. Return to that chat to save the rest, or discard the unsaved part now.',
+      message: 'Discard all unsaved text?',
+      detail: archiveFull
+        ? `${limit} Messages already saved will stay in History.`
+        : 'If you leave now, you’ll lose the latest changes. Saved messages will stay in History.',
     });
-    if (answer.response === 1) {
-      target.unsavedCloseGuard = null;
-      target.lastUnsavedCloseGuard = null;
-      return;
-    }
+    if (answer.response === 1) return;
   }
   throw new Error(
-    'Your latest text could not be saved: The conversation was still updating and could not be saved.',
-  );
-}
-
-async function confirmOrRejectArchiveLimitClose(target: LiveSession): Promise<void> {
-  if (win && canPromptMessageBox()) {
-    const answer = await dialog.showMessageBox(win, {
-      type: 'warning',
-      buttons: ['Stay here', 'Discard unsaved overflow'],
-      defaultId: 0,
-      cancelId: 0,
-      message: 'Leave without saving the overflow?',
-      detail:
-        'This chat reached the 2 MB local archive limit. Earlier saved messages stay in History, and text past the limit cannot be saved locally.',
-    });
-    if (answer.response === 1) {
-      target.unsavedCloseGuard = null;
-      target.lastUnsavedCloseGuard = null;
-      return;
-    }
-  }
-  throw new Error(
-    'This chat reached the 2 MB local archive limit. Earlier saved messages were kept; start a new chat to continue.',
+    reason ?? (archiveFull ? limit : 'The conversation was still updating and could not be saved.'),
   );
 }
 
@@ -1331,14 +1320,6 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
         prefix: target.prefix,
         contextReady: target.contextReady,
         savedAt: target.savedAt,
-        archiveLimitReached: target.archiveLimitReached,
-        archiveLimitOverflow: target.archiveLimitOverflow
-          ? {
-              id: target.archiveLimitOverflow.id,
-              minSessionIndex: target.archiveLimitOverflow.minSessionIndex,
-              turnKeys: new Set(target.archiveLimitOverflow.turnKeys),
-            }
-          : null,
       });
       if (target.routeRecords.size > 16) {
         const oldestKey = target.routeRecords.keys().next().value;
@@ -1425,14 +1406,6 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
       target.prefix = restoredCandidate.prefix;
       target.contextReady = restoredCandidate.contextReady;
       target.savedAt = restoredCandidate.savedAt;
-      target.archiveLimitReached = restoredCandidate.archiveLimitReached;
-      target.archiveLimitOverflow = restoredCandidate.archiveLimitOverflow
-        ? {
-            id: restoredCandidate.archiveLimitOverflow.id,
-            minSessionIndex: restoredCandidate.archiveLimitOverflow.minSessionIndex,
-            turnKeys: new Set(restoredCandidate.archiveLimitOverflow.turnKeys),
-          }
-        : null;
       const hadSavedPrivateState =
         restoredCandidate.sessionMessages.length > 0 || restoredCandidate.baseline.length > 0;
       target.everVerified = hadSavedPrivateState;
@@ -1466,8 +1439,6 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
       target.prefix = '';
       target.contextReady = false;
       target.savedAt = null;
-      target.archiveLimitReached = false;
-      target.archiveLimitOverflow = null;
       target.everVerified = restarted;
       target.routeVerified = restarted;
     }
@@ -1524,8 +1495,7 @@ function persistSessionRecord(
   const effectiveClearsOverflowId =
     clearsOverflowId ??
     (existingLatest?.clearsOverflowId !== undefined &&
-    target.record.id === snapshot.id &&
-    target.archiveLimitOverflow?.id === existingLatest.clearsOverflowId
+    target.overflows.get(snapshot.id)?.id === existingLatest.clearsOverflowId
       ? existingLatest.clearsOverflowId
       : undefined);
   const pendingDelete = pendingDeletes.get(snapshot.id);
@@ -1575,26 +1545,11 @@ function persistSessionRecord(
         target.failedRecords.delete(saved.id);
       }
       if (!target.failedRecords.size) target.saveError = null;
-      if (effectiveClearsOverflowId !== undefined) {
-        if (
-          target.record.id === saved.id &&
-          target.archiveLimitOverflow?.id === effectiveClearsOverflowId
-        ) {
-          target.archiveLimitReached = false;
-          target.archiveLimitOverflow = null;
-        }
-        for (const [routeKey, cached] of target.routeRecords.entries()) {
-          if (
-            cached.record.id === saved.id &&
-            cached.archiveLimitOverflow?.id === effectiveClearsOverflowId
-          ) {
-            target.routeRecords.set(routeKey, {
-              ...cached,
-              archiveLimitReached: false,
-              archiveLimitOverflow: null,
-            });
-          }
-        }
+      if (
+        effectiveClearsOverflowId !== undefined &&
+        target.overflows.get(saved.id)?.id === effectiveClearsOverflowId
+      ) {
+        target.overflows.delete(saved.id);
       }
       if (
         target.unsavedCloseGuard &&
@@ -1733,7 +1688,7 @@ function isUnverifiedPendingSaved(
   return (
     (target.savedAckSeqByRecord.get(recordId) ?? -1) >= seq &&
     !target.failedRecords.has(recordId) &&
-    !target.archiveLimitReached
+    !target.overflows.has(recordId)
   );
 }
 
@@ -1929,6 +1884,8 @@ async function runSingleFlushAttempt(
   }
 }
 
+class StaleTranscriptError extends Error {}
+
 async function runFlush(
   target: LiveSession,
   mode: 'read' | 'close',
@@ -1992,21 +1949,14 @@ async function runFlush(
     target.saveError === null,
   );
   let flushError: string | null = null;
+  let staleRead = false;
   let unverifiedDirtyFailure = false;
-  let archiveLimitOverflow = false;
   let unsavedOriginGuard: UnsavedCloseGuard | null = null;
   if (
     target.unsavedCloseGuard !== null &&
     deletedRecordIds.has(target.unsavedCloseGuard.recordId)
   ) {
     target.unsavedCloseGuard = null;
-  }
-  if (
-    allowPendingCheck &&
-    target.unsavedCloseGuard !== null &&
-    (!isProviderDocument(target, true) || target.record.id !== target.unsavedCloseGuard.recordId)
-  ) {
-    await confirmOrRejectUnsavedClose(target);
   }
   const rendererGone = target.crashed || target.contents.isCrashed();
   if (rendererGone) {
@@ -2085,10 +2035,7 @@ async function runFlush(
       if (scopedRecordId !== undefined && target.record.id !== scopedRecordId) {
         break;
       }
-      if (outcome.archiveLimit) {
-        if (allowPendingCheck) archiveLimitOverflow = true;
-        break;
-      }
+      if (outcome.archiveLimit) break;
       flushError = outcome.error;
       if (flushError) break;
       if (!canFlushDocument()) {
@@ -2128,10 +2075,7 @@ async function runFlush(
       const unverifiedDirty =
         (outcome.skippedReason === 'unverified-dirty' || unresolvedPendingSave) &&
         (target.routeVerified || target.everVerified || activeDelivery || target.generating);
-      if (target.archiveLimitReached && unverifiedDirty && !activeDelivery) {
-        if (allowPendingCheck) archiveLimitOverflow = true;
-        break;
-      }
+      if (target.archiveLimitReached && unverifiedDirty && !activeDelivery) break;
       const mayHaveUnsaved =
         retryEmpty ||
         retryPendingDelivery ||
@@ -2155,6 +2099,12 @@ async function runFlush(
           continue;
         }
         await new Promise(resolve => setTimeout(resolve, 150));
+      } else if (
+        mode === 'read' &&
+        (outcome.routeTransition || outcome.skippedReason === 'stale-route')
+      ) {
+        staleRead = true;
+        break;
       } else if (retryEmpty && !activeDelivery && !target.generating) {
         break;
       } else {
@@ -2211,7 +2161,6 @@ async function runFlush(
       flushError = null;
     } else if (reassessment.archiveLimit) {
       flushError = null;
-      if (allowPendingCheck) archiveLimitOverflow = true;
     } else if (reassessment.error) {
       flushError = reassessment.error;
     } else if (!canFlushDocument()) {
@@ -2238,7 +2187,6 @@ async function runFlush(
         (target.routeVerified || target.everVerified || activeDelivery || target.generating);
       if (target.archiveLimitReached && unverifiedDirty && !activeDelivery) {
         flushError = null;
-        if (allowPendingCheck) archiveLimitOverflow = true;
       } else {
         const stillUnsaved =
           retryEmpty ||
@@ -2279,21 +2227,21 @@ async function runFlush(
       `Your latest text could not be saved: ${target.saveError ?? flushError ?? 'Write failed.'}. Free disk space and try again before closing.`,
     );
   }
-  if (flushError) {
-    if (allowPendingCheck && unsavedOriginGuard !== null) {
-      target.lastUnsavedCloseGuard = unsavedOriginGuard;
-      if (!isProviderDocument(target, true)) {
-        target.unsavedCloseGuard = unsavedOriginGuard;
-      }
-    }
-    throw new Error(`Your latest text could not be saved: ${flushError}`);
+  if (mode === 'read') {
+    if (staleRead)
+      throw new StaleTranscriptError('This chat is still updating. Try again in a moment.');
+    if (flushError) throw new Error(`Your latest text could not be saved: ${flushError}`);
+    return;
   }
-  if (allowPendingCheck && (archiveLimitOverflow || target.archiveLimitReached)) {
-    await confirmOrRejectArchiveLimitClose(target);
+  if (flushError && unsavedOriginGuard !== null) {
+    target.lastUnsavedCloseGuard = unsavedOriginGuard;
+    if (!isProviderDocument(target, true)) target.unsavedCloseGuard = unsavedOriginGuard;
   }
-  if (allowPendingCheck && target.unsavedCloseGuard !== null) {
-    await confirmOrRejectUnsavedClose(target);
+  if (flushError || target.unsavedCloseGuard !== null || target.overflows.size) {
+    await confirmOrRejectUnsavedClose(flushError, target.overflows.size > 0);
   }
+  target.unsavedCloseGuard = null;
+  target.lastUnsavedCloseGuard = null;
 }
 
 async function flushCurrent(
@@ -2364,6 +2312,10 @@ async function flushRecordForRead(id: ConversationId): Promise<void> {
 
 async function closeView(): Promise<void> {
   await flushCurrent();
+  detachView();
+}
+
+function detachView(): void {
   if (current) {
     const old = current;
     closePanel(old);
@@ -2714,8 +2666,13 @@ async function openProvider(
     flushPromise: null,
     flushMode: null,
     flushRecordId: null,
-    archiveLimitReached: false,
-    archiveLimitOverflow: null,
+    overflows: new Map(),
+    get archiveLimitReached() {
+      return this.overflows.has(this.record.id);
+    },
+    get archiveLimitOverflow() {
+      return this.overflows.get(this.record.id) ?? null;
+    },
   };
   current = target;
   screen = 'provider';
@@ -3855,15 +3812,14 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       if (typeof overflowSource?.turnKey === 'string' && overflowSource.turnKey.length > 0) {
         overflowTurnKeys.add(overflowSource.turnKey);
       }
-      target.archiveLimitReached = true;
-      target.archiveLimitOverflow = {
+      target.overflows.set(target.record.id, {
         id: randomUUID(),
         minSessionIndex:
           target.archiveLimitOverflow !== null
             ? Math.min(target.archiveLimitOverflow.minSessionIndex, minSessionIndex)
             : minSessionIndex,
         turnKeys: overflowTurnKeys,
-      };
+      });
       if (activeFlushId && target.activeFlush?.id === activeFlushId) {
         target.activeFlush.archiveLimit = true;
       }
@@ -4231,7 +4187,12 @@ const actionHandlers: ActionHandlers = {
     return publicState();
   },
   read: async payload => {
-    await flushRecordForRead(payload.id);
+    try {
+      await flushRecordForRead(payload.id);
+    } catch (error: unknown) {
+      if (!(error instanceof StaleTranscriptError)) throw error;
+      notify('This chat is still updating. History shows the last saved copy.');
+    }
     const record = await archive.get(payload.id);
     historySelection = record.id;
     return record;
@@ -4540,6 +4501,7 @@ const actionHandlers: ActionHandlers = {
   reload: async () => {
     if (current) {
       await flushCurrent();
+      current.overflows.clear();
       current.crashed = false;
       current.reloadPending = current.sessionMessages.length > 0;
       current.everVerified = false;
@@ -4604,16 +4566,29 @@ const actionHandlers: ActionHandlers = {
   },
   delete: async payload => {
     const record = await archive.get(payload.id);
+    const deletingOpenChat = current?.record.id === record.id;
     const answer = await dialog.showMessageBox(requireWindow(), {
       type: 'question',
       buttons: ['Keep conversation', 'Delete local copy'],
       defaultId: 0,
       cancelId: 0,
       message: 'Delete this saved chat?',
-      detail: `This deletes “${record.title}” from this computer. ${providerFor(record.provider).name} may still have a copy.`,
+      detail: `This deletes “${record.title}” from this computer.${deletingOpenChat ? ' You’ll also lose any unsaved text in this chat.' : ''} ${providerFor(record.provider).name} may still have a copy.`,
     });
     if (answer.response !== 1) return publicState();
     const targetSession = current;
+    if (targetSession?.record.id === record.id) {
+      // Deleting this copy does not authorize discarding changes to other chats.
+      await drainPendingSaves(targetSession);
+      const unsavedIds = [
+        ...targetSession.failedRecords.keys(),
+        ...targetSession.overflows.keys(),
+        targetSession.unsavedCloseGuard?.recordId,
+      ];
+      if (!deletingOpenChat || unsavedIds.some(id => id !== undefined && id !== record.id)) {
+        await flushCurrent();
+      }
+    }
     const savedFailed = targetSession?.failedRecords.get(record.id);
     const savedLatest = targetSession?.latestRecords.get(record.id);
     const savedError = targetSession?.saveError ?? null;
@@ -4664,10 +4639,11 @@ const actionHandlers: ActionHandlers = {
       current.failedRecords.delete(record.id);
       current.latestRecords.delete(record.id);
       current.savedAckSeqByRecord.delete(record.id);
+      current.overflows.delete(record.id);
       if (!current.failedRecords.size) current.saveError = null;
     }
     if (current?.record.id === record.id) {
-      await closeView();
+      detachView();
       screen = 'home';
     }
     records = records.filter(item => item.id !== record.id);

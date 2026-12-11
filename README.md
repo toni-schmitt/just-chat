@@ -1,175 +1,109 @@
-# Just Chat
+<h1 align="center">
+  <img src="assets/icon.png" width="48" height="48" align="middle" alt="">
+  Just Chat
+</h1>
 
-A desktop app for Claude, ChatGPT, Mistral Vibe, and Gemini. Sign in on each provider’s official
-website, chat through one shared interface that only sends in the provider’s own private mode,
-and keep a searchable archive of your conversations on your computer.
+<p align="center">
+  <strong>Temporary chats you can find again.</strong><br>
+  One desktop app for Claude, ChatGPT, Mistral Vibe, and Gemini.<br>
+  Keep a searchable history on your computer.
+</p>
 
-- **One interface for four providers.** Pick a provider on the home screen and chat in the same
-  composer, with the provider’s model and effort settings next to it.
-- **Private by default.** The composer unlocks only once Just Chat sees the provider’s Incognito
-  or Temporary mode, so your chats don’t show up in your account’s chat history there.
-- **Your archive, on your disk.** Every conversation is saved locally, searchable, and exportable
-  to Markdown. You can continue an archived chat in a new private session.
-- **No API keys.** Just Chat uses your existing accounts on the providers’ websites, in separate
-  browser sessions per provider.
+<p align="center">
+  <a href="#install-on-macos">Install with Homebrew</a> ·
+  <a href="docs/development.md#build-from-source">Windows and Linux</a>
+</p>
 
-## Requirements
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.png">
+  <img src="docs/images/chat-light.png" alt="A sample Claude chat in Just Chat. Incognito mode is active, and the reply shows six colors for a Lisbon travel poster.">
+</picture>
 
-- macOS 13 or later, on Apple silicon or Intel. Windows and Linux builds can be made from source.
-- An account with at least one of Claude, ChatGPT, Mistral Vibe, or Gemini.
+## What gets saved?
 
-## Install with Homebrew
+Just Chat waits for **Incognito** or **Temporary** mode before you can send. Messages go
+directly to the service you choose. The chat stays out of your account history, but the
+service may still keep a copy.
+
+Just Chat saves **unencrypted transcripts on your computer**. Anyone with access to those files
+can read them. Just Chat has no server, analytics, or cloud sync.
+
+## Install on macOS
+
+On macOS 13 or later, open Terminal and run this [Homebrew](https://brew.sh/) command.
 
 ```sh
 brew install --cask toni-schmitt/tap/just-chat
 ```
 
-This puts Just Chat in `/Applications`; open it like any other app. `brew upgrade` quits a
-running Just Chat before replacing it. Your saved chats stay on disk.
+Open **Just Chat** from **Applications**.
 
-Just Chat is ad-hoc signed rather than notarized by Apple, so the cask removes macOS’s
-quarantine flag after installing. Otherwise macOS would refuse to open Just Chat until it is
-approved in System Settings, and again after every upgrade.
+Apple hasn’t notarized Just Chat. The [Homebrew cask](packaging/just-chat.rb.tmpl) removes
+the download’s quarantine flag, so macOS won’t ask you to approve the app.
 
-To install a release by hand instead, download the zip for your Mac from
-[Releases](https://github.com/toni-schmitt/just-chat/releases), move `Just Chat.app` to
-`/Applications`, and clear the quarantine flag yourself:
+<details>
+<summary>Install manually without Homebrew</summary>
 
-```sh
-xattr -drs com.apple.quarantine "/Applications/Just Chat.app"
-```
+1. [Download the latest release](https://github.com/toni-schmitt/just-chat/releases/latest).
+   Pick the file ending in `arm64.zip` for Apple silicon or `x64.zip` for Intel.
+2. Unzip the file, drag **Just Chat** into **Applications**, and open it.
+3. If macOS can’t verify the developer, review [Apple’s guidance](https://support.apple.com/en-us/102445)
+   before approving the app in **System Settings → Privacy & Security**.
 
-## Getting started
+</details>
 
-On first launch, sign in to the providers you want to use on their official sites, then confirm
-each account. If confirmation asks for it, open the provider’s profile menu so Just Chat can
-recognize its account or sign-out control. Once one account is connected, you can continue to
-chats. Setup remembers your progress if you quit partway through.
+## Start your first chat
 
-## Using Just Chat
+One account is enough. You don’t need an API key.
 
-Choose a provider on the home screen. The composer unlocks once Just Chat recognizes the
-provider’s Incognito or Temporary mode. Enter sends your message and Shift+Enter adds a line.
-The Just Chat logo and a timer show above the composer while you wait for a reply. If private
-mode can’t be verified, **Open provider setup** lets you sign in or turn it on in the same
-session.
+1. Choose **Set up accounts** and sign in with your usual account on the website that opens.
+2. Open your account menu and click **I’ve signed in**.
+3. Choose **Continue to chats**, pick a service, and send a message.
 
-Replies keep supported headings, lists, links, code, tables, and math, and supported
-interactive results run inside the reply. **Show controls** opens a result’s original controls
-in the provider’s private session, and **View original answer** shows any answer as the
-provider rendered it. Use **Unified** and **Original** in the toolbar to switch between the
-shared interface and the provider’s own webpage. Your draft and scroll position stay where they
-were.
+**Unified** gives you the same layout across all four services. Choose **Original** to use
+the website’s own controls without losing your draft or your place in the chat.
 
-Open **History** (⌘K on Mac, Ctrl+K on Windows or Linux) to search and read saved
-conversations. The transcript actions menu renames, exports, or deletes the local copy.
-**Return to chat** takes you back to your open session, and **Continue in new chat** starts a
-fresh private chat: select **Add saved messages to draft**, add your next message, and send.
-This sends the saved text to the provider again. Attachments and widget state aren’t part of
-the archive, and an archived widget can’t be restarted.
+## Find a saved chat
 
-Use **Settings → Accounts** to sign in or out. Signing out clears that provider’s browser
-session and keeps your archived conversations. Choose **Light**, **Dark**, or **Use system
-setting** under **Settings → Appearance**.
+Open **History** with **⌘K** on Mac or **Ctrl+K** on Windows and Linux. It searches titles,
+service names, and the start of your first message. Here, “Lisbon” finds both the poster
+colors from Claude and a photo walk from ChatGPT.
 
-## Privacy and storage
+<p align="center">
+  <a href="docs/images/history.png"><img src="docs/images/history.png" width="212" alt="History shows five sample chats matching Lisbon across all four services."></a>
+  <a href="docs/images/transcript.png"><img src="docs/images/transcript.png" width="486" alt="The saved ChatGPT conversation about a Lisbon photo walk, with Continue in new chat in the toolbar."></a>
+</p>
 
-Your messages go directly to the provider you choose. Just Chat has no server of its own and
-uses no analytics or cloud sync. Each provider applies its own retention policy to private
-chats.
+Open a chat and click **…** to rename it, export it as Markdown, or delete the local copy.
 
-Transcripts are stored as unencrypted JSON files. **History → Open saved chats folder** opens
-the active archive. The installed app keeps its data in these folders:
+To ask a follow-up, choose **Continue in new chat** and then **Add saved messages to draft**.
+When you send, the same service receives the saved text again along with your new message.
+Attachments and interactive controls aren’t saved.
 
-| Data                        | macOS and Linux                     | Windows                             |
-| --------------------------- | ----------------------------------- | ----------------------------------- |
-| Saved chats                 | `~/.local/share/just-chat/chats/`   | `%LOCALAPPDATA%\Just Chat\chats\`   |
-| Provider sign-ins           | `~/.local/state/just-chat/browser/` | `%LOCALAPPDATA%\Just Chat\browser\` |
-| Settings and setup progress | `~/.config/just-chat/app/`          | `%APPDATA%\Just Chat\app\`          |
+## Common questions
 
-`XDG_DATA_HOME`, `XDG_STATE_HOME`, and `XDG_CONFIG_HOME` move these folders on macOS and
-Linux. `brew uninstall --zap just-chat` removes all of them, including your saved chats.
+<details>
+<summary>Why can’t I send a message?</summary>
 
-Provider website changes can break private-mode detection, sending, or answer capture until
-Just Chat is updated.
+Choose **Open provider setup**. Check that you’re signed in and that **Incognito** or
+**Temporary** is on. For Gemini, use a personal Google Account. Changes to a service’s website
+can also stop Just Chat from recognizing private mode.
 
-## Build from source
+</details>
 
-Install Node.js 22.18 or newer, then run from the repository root:
+<details>
+<summary>What happens to my chats if I sign out or uninstall?</summary>
 
-```sh
-npm ci
-npm start          # build and run from source
-npm run package    # build the app for this platform in release/
-```
+Choose **History → Open saved chats folder** to see the JSON files. Signing out under
+**Settings → Accounts** clears that service’s sign-in and keeps your saved chats.
 
-On macOS, `npm run package` signs the app ad hoc; builds for other platforms are unsigned. Set
-`JUST_CHAT_ARCH=x64` or `JUST_CHAT_ARCH=arm64` to build for the other Mac architecture. Source
-runs keep their data in `.local/local-data/` and exports in `.local/exports/`. Set
-`JUST_CHAT_PROJECT_DIR` to another directory containing `local-data/` to reuse it.
+A Homebrew upgrade closes Just Chat and keeps your files. Back up your chats before running
+`brew uninstall --zap just-chat`, which **deletes your saved chats** along with the app.
 
-## Development
+</details>
 
-| Command                | Result                                                                                                                                                                |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm run check`        | Build `dist/`, type-check all project references, lint with ESLint, check Prettier formatting, and find unused code with Knip.                                        |
-| `npm test`             | Run archive, storage, privacy, security invariant, and IPC validation tests.                                                                                          |
-| `npm run test:desktop` | Run the desktop fixtures in a hidden window with an isolated profile. Add `-- --show-window` to watch. Screenshots and a report go to `.local/tooling/verification/`. |
+---
 
-Shared contracts and Zod schemas live in `src/shared/`, the Electron main process in
-`src/desktop/`, sandboxed preloads and injected runtimes in `src/preload/`, and the renderer in
-`src/renderer/`. Build, launch, and packaging scripts live in `scripts/`, and tests and
-fixtures in `test/`.
+[Developer guide](docs/development.md) · [MIT license](LICENSE) · [Credits and AI disclosure](docs/development.md#credits)
 
-### Checking live provider accounts
-
-`npm run build && node scripts/launch.ts --test-private-providers` sends fixed test prompts
-through the composer in fresh private conversations on your configured accounts, in a hidden
-window. Test transcripts go to `.local/tooling/private-test-chats/`. The packaged app accepts
-the same flag. Quit any running Just Chat first. Options:
-
-- `--provider=claude`, `--provider=chatgpt`, `--provider=mistral`, or `--provider=gemini`
-  checks one provider.
-- `--provider=chatgpt --widget` exercises a generated gesture picker, and `--also-embedded`
-  an HTML preview when the first answer uses ordinary controls.
-- `--provider=claude --sailfish` checks task updates, the animated logo, and the Sailfish
-  result, and reports whether Claude returned an HTML file or an inline widget.
-- `--provider=chatgpt --sailfish` runs the recorded Sailfish scroll regression. Add
-  `--show-window --manual-scroll` to scroll by hand; the app prints a recording directory,
-  where an empty `finish` file ends the recording early. `--review-after-check` keeps the
-  checked reply available for six minutes: create `reveal` in the recording directory to show
-  it and `finish` to close it.
-- `--sailfish-matrix` runs the same prompt three times per provider, compares provider and
-  unified answers, and records generation and scrolling. `--round=1`, `--round=2`, or
-  `--round=3` runs one round.
-
-### Releasing
-
-Pushing a signed `v*` tag on `main` that matches the `package.json` version runs
-[`.github/workflows/release.yml`](.github/workflows/release.yml). It tests the app, builds and
-zips it for Apple silicon and Intel, publishes a GitHub release, and asks
-[toni-schmitt/homebrew-tap](https://github.com/toni-schmitt/homebrew-tap) to publish the cask.
-The tap renders it from [`packaging/just-chat.rb.tmpl`](packaging/just-chat.rb.tmpl), installs
-it on a clean Mac, runs [`packaging/just-chat.smoke`](packaging/just-chat.smoke) against the
-installed app, and only then publishes it. Pre-release tags such as `v0.2.0-rc.1` only get a
-dry run there.
-
-Asking the tap needs a `TAP_TOKEN` secret: a fine-grained token with Actions read and write
-access to the tap, which can run its workflows but not change its files.
-
-Provider icons come from the official App Store listings for
-[Claude](https://apps.apple.com/us/app/claude-by-anthropic/id6473753684),
-[ChatGPT](https://apps.apple.com/us/app/chatgpt/id6448311069),
-[Vibe](https://apps.apple.com/us/app/vibe-by-mistral-ex-le-chat/id6740410176), and
-[Gemini](https://apps.apple.com/app/google-gemini/id6477489729). Just Chat is not affiliated
-with Anthropic, OpenAI, Mistral AI, or Google.
-
-## License
-
-MIT — see [LICENSE](LICENSE).
-
-## AI Honesty
-
-This project was completely generated by LLMs.
-
-<a href="https://www.aihonestybadge.com" target="_blank" rel="noopener"><img src="https://www.aihonestybadge.com/badges/ai-generated.svg" alt="AI Generated Badge" style="max-width: 190px; height: auto;" /></a>
+Just Chat is independent of Anthropic, OpenAI, Mistral AI, and Google.
