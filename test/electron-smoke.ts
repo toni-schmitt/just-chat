@@ -417,8 +417,10 @@ async function checkReload(
   await dispatch('reload');
   await until(ready, `${provider} reloads the provider`);
   if (provider === CLAUDE_ID) {
-    // The persistent chat and the next prompt appear in the same snapshot.
-    await evalVoid(contents, `window.restoreOnSend = ${JSON.stringify(previousTurns)}`);
+    // The final answer grew during reload. It returns with the next prompt.
+    const restored = previousTurns.replace('>37<', '>370<');
+    await evalVoid(contents, `window.restoreOnSend = ${JSON.stringify(restored)}`);
+    expected[expected.length - 1] = '370';
     assert.equal(session.record.id, firstId);
   } else {
     if (provider === CHATGPT_ID) {

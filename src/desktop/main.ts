@@ -3515,10 +3515,15 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
     const restoredCount =
       target.reloadPending &&
       previous?.length === target.sessionMessages.length &&
-      previous.every(
-        ([role, content], i) =>
-          validatedMessages[i]?.role === role && validatedMessages[i].content === content,
-      )
+      previous.every(([role, content], i) => {
+        const turn = validatedMessages[i];
+        if (turn?.role !== role) return false;
+        // The last reply may have continued streaming during reload.
+        if (role === 'assistant' && i === previous.length - 1 && content.length > 0) {
+          return turn.content.startsWith(content);
+        }
+        return turn.content === content;
+      })
         ? previous.length
         : 0;
     const ownedUserKeySet = new Set<string>();
