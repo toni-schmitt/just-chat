@@ -1870,6 +1870,8 @@ async function runSingleFlushAttempt(
   }
 }
 
+class StaleTranscriptError extends Error {}
+
 async function runFlush(
   target: LiveSession,
   mode: 'read' | 'close',
@@ -1933,6 +1935,7 @@ async function runFlush(
     target.saveError === null,
   );
   let flushError: string | null = null;
+  let staleRead = false;
   let unverifiedDirtyFailure = false;
   let unsavedOriginGuard: UnsavedCloseGuard | null = null;
   if (
@@ -2086,7 +2089,7 @@ async function runFlush(
         mode === 'read' &&
         (outcome.routeTransition || outcome.skippedReason === 'stale-route')
       ) {
-        // History can show the saved copy without discarding the live chat.
+        staleRead = true;
         break;
       } else if (retryEmpty && !activeDelivery && !target.generating) {
         break;
@@ -2211,6 +2214,8 @@ async function runFlush(
     );
   }
   if (mode === 'read') {
+    if (staleRead)
+      throw new StaleTranscriptError('This chat is still updating. Try again in a moment.');
     if (flushError) throw new Error(`Your latest text could not be saved: ${flushError}`);
     return;
   }
@@ -4089,7 +4094,12 @@ const actionHandlers: ActionHandlers = {
     return publicState();
   },
   read: async payload => {
-    await flushRecordForRead(payload.id);
+    try {
+      await flushRecordForRead(payload.id);
+    } catch (error: unknown) {
+      if (!(error instanceof StaleTranscriptError)) throw error;
+      notify('This chat is still updating. History shows the last saved copy.');
+    }
     const record = await archive.get(payload.id);
     historySelection = record.id;
     return record;

@@ -448,6 +448,14 @@ async function checkSaveRecovery({
     assert.equal(session.loading, false);
     assert.deepEqual((await dispatch('read', { id })).messages, prompt.messages);
     assert.equal(questions, 5, 'reading the saved transcript discards nothing');
+    assert.match(state().notice, /last saved copy/);
+    const saveDialog = dialog.showSaveDialog;
+    dialog.showSaveDialog = () => Promise.reject(new Error('Unexpected export dialog'));
+    try {
+      await assert.rejects(dispatch('export', { id }), /still updating/);
+    } finally {
+      dialog.showSaveDialog = saveDialog;
+    }
     await assert.rejects(dispatch('resume', { id: firstId }), /still updating/);
     assert.equal(questions, 6);
     answer = 1;
