@@ -2923,14 +2923,19 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           id: retryGapId,
           text: 'Pending follow-up before route switch',
         });
+        // The provider may take longer than the retry delay to answer the first request.
+        const waitForCloseRetry = (label: string): Promise<void> =>
+          until(
+            () =>
+              current() === retryGapSession &&
+              retryGapSession.flushMode === 'close' &&
+              retryGapSession.flushPromise !== null &&
+              retryGapSession.activeFlush === null,
+            label,
+          );
         const retryGapSwitchPromise = dispatch('new', { provider: CHATGPT_ID });
         retryGapSwitchPromise.catch(() => undefined);
-        // Yield past drainPendingSaves and attempt 0 (~2ms) into the 150ms retry sleep.
-        await new Promise(resolve => setTimeout(resolve, 40));
-        assert.ok(
-          current()?.flushPromise !== null && current()?.activeFlush === null,
-          'close flush is inside the 150ms retry delay before route switch',
-        );
+        await waitForCloseRetry('close flush waits for a retry before route switch');
         await evalVoid(
           retryGapSession.contents,
           `(() => {
@@ -3007,12 +3012,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         );
         const signInClosePromise = dispatch('new', { provider: CHATGPT_ID });
         signInClosePromise.catch(() => undefined);
-        // Yield past drainPendingSaves and attempt 0 (~2ms) into the 150ms retry sleep.
-        await new Promise(resolve => setTimeout(resolve, 40));
-        assert.ok(
-          current()?.flushPromise !== null && current()?.activeFlush === null,
-          'close flush enters retry delay on unverified-dirty before /login redirect',
-        );
+        await waitForCloseRetry('close flush waits for a retry before /login redirect');
         const signInRedirectNav = retryGapSession.contents
           .loadURL('https://claude.ai/login')
           .catch(() => undefined);
@@ -3095,11 +3095,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         );
         const ssoClosePromise = dispatch('new', { provider: CHATGPT_ID });
         ssoClosePromise.catch(() => undefined);
-        await new Promise(resolve => setTimeout(resolve, 40));
-        assert.ok(
-          current()?.flushPromise !== null && current()?.activeFlush === null,
-          'close flush enters retry delay on unverified-dirty before /sso redirect',
-        );
+        await waitForCloseRetry('close flush waits for a retry before /sso redirect');
         const ssoCommitNav = retryGapSession.contents
           .loadURL('https://claude.ai/sso')
           .catch(() => undefined);
