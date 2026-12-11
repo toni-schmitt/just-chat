@@ -97,6 +97,28 @@ void test('fresh DOM nodes can redisplay an exchange without adding a second cop
   }
 });
 
+void test('restoring earlier nodes before a repeated send retains the matching exchange', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Reply 1' },
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Reply 2' },
+  ];
+  const visible: ChatMessage[] = [
+    ...saved,
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Rep' },
+  ];
+  const before = ['doc/sent/1', 'doc/node/2', 'doc/sent/3', 'doc/node/4'];
+  const keys = ['doc/node/5', 'doc/node/6', 'doc/sent/3', 'doc/node/4', 'doc/sent/7', 'doc/node/8'];
+  for (const delivery of [null, { text: 'Same', start: 4 }]) {
+    const offset = turnOffset(before, keys, saved, visible, delivery);
+    assert.equal(offset, 0);
+    const rows = alignSessionMessages(saved, visible, before, keys, offset);
+    assert.deepEqual(mergeSessionMessages(saved, visible, rows), visible);
+  }
+});
+
 void test('older rows can return between two identical replies without shifting the next turn', () => {
   const turns = Array.from({ length: 4 }, (_, i): SnapshotMessage[] => [
     { role: 'user', content: 'Repeat', turnKey: `u${String(i)}` },

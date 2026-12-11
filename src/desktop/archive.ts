@@ -521,7 +521,8 @@ export function turnOffset(
       if (prev.role !== m.role) return false;
       // Skipping a whole exchange leaves the roles in the same order.
       if (keys[i] && previousKeys[offset + i] === keys[i]) return true;
-      if (m.role === 'assistant') return offset + i === previous.length - 1;
+      if (m.role === 'assistant')
+        return prev.content === m.content || offset + i === previous.length - 1;
       return prev.content === m.content && !distinctTurns(previousKeys[offset + i], keys[i]);
     })
   ) {
