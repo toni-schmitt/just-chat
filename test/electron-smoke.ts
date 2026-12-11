@@ -26,6 +26,7 @@ import {
   GEMINI_ID,
   MISTRAL_ID,
   PROVIDER_IDS,
+  type ConversationId,
   type ProviderId,
 } from '../src/shared/ids.ts';
 import {
@@ -129,6 +130,25 @@ export function fixture(provider: ProviderId, signingIn = false): string {
       }).catch(() => {});
     }
     const box = document.querySelector('textarea,[contenteditable]');
+    if (sessionStorage.getItem('busyOnReload')) {
+      sessionStorage.removeItem('busyOnReload');
+      const stop = document.createElement('button');
+      stop.id = 'fixture-stop';
+      stop.setAttribute('aria-label', 'Stop generating');
+      document.body.append(stop);
+    }
+    function showComposer() {
+      const restored = sessionStorage.getItem('restoreTurns');
+      if (restored) {
+        document.querySelector('#messages').innerHTML = restored;
+        sessionStorage.removeItem('restoreTurns');
+      }
+      box.hidden = false;
+    }
+    if (sessionStorage.getItem('delayComposer')) {
+      sessionStorage.removeItem('delayComposer');
+      box.hidden = true;
+    } else showComposer();
     document.querySelector('[aria-label="Send message"]').onclick = () => {
       const root = document.querySelector('#messages');
       const userText = box.value ?? box.innerText;
@@ -150,6 +170,10 @@ export function fixture(provider: ProviderId, signingIn = false): string {
       }
       setTimeout(deliver, window.fixtureDelay ?? 320);
       function deliver() {
+        if (window.restoreOnSend) {
+          root.innerHTML = window.restoreOnSend;
+          delete window.restoreOnSend;
+        }
         root.append(user);
         document.querySelector('#fixture-alert')?.remove();
         if (window.fixtureAccountChanged) {
@@ -161,6 +185,19 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         }
         if ('value' in box) box.value = ''; else box.textContent = '';
         const answer = document.createElement(isGemini ? 'model-response' : 'div');
+        if (window.fixtureReply) {
+          answer.dataset.messageAuthorRole = 'assistant';
+          answer.textContent = window.fixtureReply;
+          if (window.fixtureSplit) {
+            user.dataset.isStreaming = 'true';
+            window.finishReply = () => {
+              delete user.dataset.isStreaming;
+              if (${JSON.stringify(provider === MISTRAL_ID)}) user.replaceWith(user.cloneNode(true));
+              root.append(answer);
+            };
+          } else root.append(answer);
+          return;
+        }
         if (isGemini) {
           answer.innerHTML = '<span class="cdk-visually-hidden">Gemini said</span><message-content><div class="markdown markdown-main-panel" style="background:#101010;color:white"><p>Choose a starting screen.</p><table><tr><th>Gesture</th><td>Left edge</td></tr></table><pre><code class="language-js">let enabled = true;</code></pre><a href="https://example.com/gestures">Reference</a></div></message-content><iframe title="Gesture settings"></iframe><message-actions><button aria-label="Good response">Good</button><button aria-label="Copy">Copy</button></message-actions>';
         } else {
@@ -306,6 +343,178 @@ const rectSchema = z.object({
 });
 const stringArraySchema = z.array(z.string());
 
+async function checkReload(
+  provider: ProviderId,
+  {
+    dispatch,
+    current,
+    state,
+    archive,
+    shellContents,
+  }: Pick<SmokeContext, 'dispatch' | 'current' | 'state' | 'archive' | 'shellContents'>,
+): Promise<void> {
+  const before = (await archive.list()).length;
+  await dispatch('new', { provider });
+  const session = current();
+  assert.ok(session);
+  const { contents } = session;
+  const ready = () => session.verified && session.composerReady && !session.loading;
+  await until(ready, `${provider} opens before reload`);
+  const reload = async (): Promise<void> => {
+    // Let the page finish loading before Mistral shows its composer and any saved turns.
+    if (provider === MISTRAL_ID) {
+      await evalVoid(contents, "sessionStorage.setItem('delayComposer', '1')");
+    }
+    const id = session.record.id;
+    await dispatch('reload');
+    if (provider === MISTRAL_ID) {
+      await until(
+        () => !session.loading && session.verified && !session.composerReady,
+        'Mistral loads before its composer',
+      );
+      assert.equal(session.record.id, id);
+      await evalVoid(contents, 'showComposer()');
+    }
+  };
+  const turns = (): string[] => session.record.messages.map(message => message.content);
+  const savedTurns = async (id: ConversationId): Promise<string[]> =>
+    (await archive.get(id)).messages.map(message => message.content);
+  const expected: string[] = [];
+  const send = async (text: string, reply: string, split = false): Promise<void> => {
+    await evalVoid(
+      contents,
+      `window.fixtureDelay = 0; window.fixtureReply = ${JSON.stringify(reply)}; window.fixtureSplit = ${String(split)}`,
+    );
+    await dispatch('send', { id: session.record.id, text });
+    expected.push(text);
+    if (split) {
+      await until(
+        () => !session.delivery && session.generating && turns().length === expected.length,
+        `${provider} acknowledges the prompt before the reply`,
+      );
+      if (expected.length === 1) {
+        // A late answer to the old number question must not fill this word request.
+        const staleCount = session.staleTurnKeys.size;
+        await evalVoid(
+          contents,
+          `document.querySelector('#messages').insertAdjacentHTML(
+          'beforeend', '<div data-message-author-role="assistant">37</div>')`,
+        );
+        await until(
+          () => session.staleTurnKeys.size > staleCount || turns().length > expected.length,
+          `${provider} processes the delayed number`,
+        );
+        assert.deepEqual(turns(), expected);
+        await evalVoid(contents, "document.querySelector('#messages').lastElementChild.remove()");
+      }
+      await evalVoid(contents, 'window.finishReply()');
+    }
+    expected.push(reply);
+    await until(
+      () => !session.delivery && !session.generating && turns().length === expected.length,
+      `${provider} records ${text} and ${reply} after ${String(expected.length / 2)} sends`,
+    );
+    assert.deepEqual(turns(), expected);
+    assert.equal(state().current?.missingMessage, '');
+    assert.equal(state().current?.deliveryIssue, '');
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `document.querySelectorAll('.chat-turn').length === ${String(expected.length)}
+          && !document.querySelector('.chat-thread.writing')
+          && document.querySelector('.chat-turn:last-of-type')?.textContent.includes(${JSON.stringify(reply)})`,
+        ),
+      `${provider} finishes showing the reply in Unified view`,
+    );
+  };
+  const word = 'Name the first month.';
+  const number = 'Pick a number.';
+  await send(word, 'January');
+  await send(number, '37');
+  const firstId = session.record.id;
+  const previous = [...expected];
+  const previousTurns = await evalString(contents, 'document.querySelector("#messages").innerHTML');
+  if (provider === CHATGPT_ID || provider === CLAUDE_ID) {
+    await evalVoid(
+      contents,
+      "history.pushState({}, '', '/chat/11111111-1111-4111-8111-111111111111')",
+    );
+    await until(() => ready() && session.nativeKey.startsWith('1111'), 'promote the first chat');
+  }
+  await reload();
+  await until(ready, `${provider} reloads the provider`);
+  if (provider === CLAUDE_ID) {
+    // The final answer grew during reload. It returns with the next prompt.
+    const restored = previousTurns.replace('>37<', '>370<');
+    await evalVoid(contents, `window.restoreOnSend = ${JSON.stringify(restored)}`);
+    expected[expected.length - 1] = '370';
+    assert.equal(session.record.id, firstId);
+  } else {
+    if (provider === CHATGPT_ID) {
+      await evalVoid(contents, "history.replaceState({}, '', '/?temporary-chat=true')");
+      await until(() => ready() && session.nativeKey === 'new', 'ChatGPT returns to a new chat');
+    }
+    await until(() => session.record.id !== firstId, `${provider} starts a separate chat`);
+    expected.length = 0;
+    assert.deepEqual(turns(), []);
+    const staleCount = session.staleTurnKeys.size;
+    await evalVoid(
+      contents,
+      `document.querySelector('#messages').innerHTML = ${JSON.stringify(previousTurns)}`,
+    );
+    await until(() => session.staleTurnKeys.size > staleCount, `${provider} ignores delayed turns`);
+    assert.deepEqual(turns(), []);
+    await evalVoid(contents, "document.querySelector('#messages').replaceChildren()");
+  }
+  // Repeat both exchanges exactly. Gemini returns the first pair together.
+  await send(word, 'January', provider !== GEMINI_ID);
+  await send(number, '37');
+  await send('Name the last month.', 'December');
+  const nextId = session.record.id;
+  await session.pending;
+  if (nextId !== firstId) assert.deepEqual(await savedTurns(firstId), previous);
+  assert.deepEqual(await savedTurns(nextId), expected);
+  assert.equal((await archive.list()).length, before + (nextId === firstId ? 1 : 2));
+  await evalVoid(
+    contents,
+    "sessionStorage.setItem('restoreTurns', document.querySelector('#messages').innerHTML)",
+  );
+  const firstKey = session.turnKeys[0];
+  await reload();
+  await until(
+    () => ready() && session.turnKeys[0] !== firstKey && turns().length === expected.length,
+    `${provider} restores a populated chat`,
+  );
+  assert.equal(session.record.id, nextId);
+  assert.deepEqual(turns(), expected);
+  const beforeLastReload = [...expected];
+  if (provider !== CLAUDE_ID) {
+    // Start fresh again, this time with an unrelated question before the repeats.
+    await evalVoid(contents, "sessionStorage.setItem('busyOnReload', '1')");
+    await dispatch('reload');
+    await until(() => ready() && session.generating, `${provider} is busy after reload`);
+    assert.equal(session.record.id, nextId);
+    await evalVoid(contents, "document.querySelector('#fixture-stop').remove()");
+    await until(
+      () => ready() && session.record.id !== nextId,
+      `${provider} opens a second empty chat`,
+    );
+    expected.length = 0;
+  }
+  const finalId = session.record.id;
+  await send('Name the third month.', 'March');
+  await send(word, 'January');
+  await send(number, '89', true);
+  await session.pending;
+  assert.deepEqual(await savedTurns(finalId), expected);
+  assert.equal((await archive.list()).length, before + (provider === CLAUDE_ID ? 1 : 3));
+  if (provider !== CLAUDE_ID) {
+    assert.deepEqual(await savedTurns(firstId), previous);
+    assert.deepEqual(await savedTurns(nextId), beforeLastReload);
+  }
+}
+
 async function appendTurns(
   page: WebContents,
   turns: readonly (readonly ['user' | 'assistant', string])[],
@@ -382,7 +591,8 @@ async function checkSaveRecovery({
   );
   await session.pending;
   const prompt = await archive.get(id);
-  await appendTurns(page, [['assistant', 'Blue']]);
+  // The number belongs to the old chat. A fresh “Blue” would answer the repeated question.
+  await appendTurns(page, [['assistant', '27']]);
   await evalVoid(
     shellContents,
     'window.realNow = Date.now; Date.now = () => window.realNow() + 91000; void 0',
@@ -395,7 +605,7 @@ async function checkSaveRecovery({
           shellContents,
           "document.querySelector('#chat-status')?.textContent === 'No reply yet.'",
         ),
-      'repeated reply remains unresolved',
+      'the delayed number leaves the color question unanswered',
     );
   } finally {
     await evalVoid(shellContents, 'Date.now = window.realNow; delete window.realNow');
@@ -751,6 +961,11 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   results.push(
     'Appearance controls persist all three modes, update native chrome, and follow emulated system scheme changes.',
   );
+
+  for (const provider of [CHATGPT_ID, MISTRAL_ID, GEMINI_ID, CLAUDE_ID]) {
+    await checkReload(provider, { dispatch, current, state, archive, shellContents });
+    results.push(`${provider} shows and saves repeated questions and replies once after reload.`);
+  }
 
   for (const provider of PROVIDER_IDS) {
     if (provider === CLAUDE_ID) {
