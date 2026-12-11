@@ -24,6 +24,7 @@ import {
   GEMINI_ID,
   MISTRAL_ID,
   PROVIDER_IDS,
+  type ConversationId,
   type ProviderId,
 } from '../src/shared/ids.ts';
 import {
@@ -374,6 +375,8 @@ async function checkReload(
     }
   };
   const turns = (): string[] => session.record.messages.map(message => message.content);
+  const savedTurns = async (id: ConversationId): Promise<string[]> =>
+    (await archive.get(id)).messages.map(message => message.content);
   const expected: string[] = [];
   const send = async (text: string, reply: string, split = false): Promise<void> => {
     await evalVoid(
@@ -468,16 +471,8 @@ async function checkReload(
   await send('Name the last month.', 'December');
   const nextId = session.record.id;
   await session.pending;
-  if (nextId !== firstId) {
-    assert.deepEqual(
-      (await archive.get(firstId)).messages.map(m => m.content),
-      previous,
-    );
-  }
-  assert.deepEqual(
-    (await archive.get(nextId)).messages.map(m => m.content),
-    expected,
-  );
+  if (nextId !== firstId) assert.deepEqual(await savedTurns(firstId), previous);
+  assert.deepEqual(await savedTurns(nextId), expected);
   assert.equal((await archive.list()).length, before + (nextId === firstId ? 1 : 2));
   await evalVoid(
     contents,
@@ -491,6 +486,7 @@ async function checkReload(
   );
   assert.equal(session.record.id, nextId);
   assert.deepEqual(turns(), expected);
+  const beforeLastReload = [...expected];
   if (provider !== CLAUDE_ID) {
     // Start fresh again, this time with an unrelated question before the repeats.
     await evalVoid(contents, "sessionStorage.setItem('busyOnReload', '1')");
@@ -509,10 +505,12 @@ async function checkReload(
   await send(word, 'January');
   await send(number, '89', true);
   await session.pending;
-  assert.deepEqual(
-    (await archive.get(finalId)).messages.map(m => m.content),
-    expected,
-  );
+  assert.deepEqual(await savedTurns(finalId), expected);
+  assert.equal((await archive.list()).length, before + (provider === CLAUDE_ID ? 1 : 3));
+  if (provider !== CLAUDE_ID) {
+    assert.deepEqual(await savedTurns(firstId), previous);
+    assert.deepEqual(await savedTurns(nextId), beforeLastReload);
+  }
 }
 
 export async function runSmoke({
