@@ -119,6 +119,46 @@ void test('restoring earlier nodes before a repeated send retains the matching e
   }
 });
 
+void test('a remounted reply stays beside its prompt when later exchanges are offscreen', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'First question' },
+    { role: 'assistant', content: 'Code' },
+    { role: 'user', content: 'Second question' },
+    { role: 'assistant', content: 'Later reply' },
+  ];
+  const before = ['doc/sent/1', 'doc/node/2', 'doc/sent/3', 'doc/node/4'];
+  const visible: ChatMessage[] = [
+    { role: 'user', content: 'First question' },
+    { role: 'assistant', content: 'Code with a label' },
+  ];
+  for (const prompt of ['doc/sent/1', 'doc/node/5']) {
+    const keys = [prompt, 'doc/node/6'];
+    const offset = turnOffset(before, keys, saved, visible);
+    const rows = alignSessionMessages(saved, visible, before, keys, offset);
+    assert.deepEqual(mergeSessionMessages(saved, visible, rows), [...visible, ...saved.slice(2)]);
+  }
+});
+
+void test('a rewritten reply uses the matching prompt and an ambiguous fragment keeps its saved copies', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'One' },
+    { role: 'assistant', content: 'Reply A' },
+    { role: 'user', content: 'Two' },
+    { role: 'assistant', content: 'Reply B' },
+  ];
+  const before = ['doc/sent/1', 'doc/node/2', 'doc/sent/3', 'doc/node/4'];
+  const rewritten: ChatMessage[] = [
+    { role: 'user', content: 'One' },
+    { role: 'assistant', content: 'Reformatted answer' },
+  ];
+  const rows = alignSessionMessages(saved, rewritten, before, ['doc/sent/1', 'doc/node/5']);
+  assert.deepEqual(mergeSessionMessages(saved, rewritten, rows), [...rewritten, ...saved.slice(2)]);
+  const fragment: ChatMessage[] = [{ role: 'assistant', content: 'Reply' }];
+  const ambiguous = alignSessionMessages(saved, fragment, before, ['doc/node/6']);
+  assert.deepEqual(mergeSessionMessages(saved, fragment, ambiguous), saved);
+  assert.ok(ambiguous.every(row => 'previous' in row));
+});
+
 void test('identical replies keep known live controls and leave ambiguous controls unattached', () => {
   const saved: ChatMessage[] = [
     { role: 'user', content: 'First question' },
@@ -164,6 +204,31 @@ void test('restoring earlier rows keeps the identities of the following exchange
   const rows = alignSessionMessages(saved, full, keys.slice(2), keys);
   assert.deepEqual(mergeSessionMessages(saved, full, rows), full);
   assert.deepEqual(rows, [{ source: 0 }, { source: 1 }, { source: 2 }, { source: 3 }]);
+});
+
+void test('an updated reply can be located even when a prompt repeats or a prompt is missing', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'Repeat' },
+    { role: 'assistant', content: 'One' },
+    { role: 'user', content: 'Repeat' },
+    { role: 'assistant', content: 'Two' },
+  ];
+  const before = ['doc/sent/1', 'doc/node/2', 'doc/sent/3', 'doc/node/4'];
+  for (const [slot, text] of [
+    [1, 'One more'],
+    [3, 'Two more'],
+  ] as const) {
+    const visible: ChatMessage[] = [
+      { role: 'user', content: 'Repeat' },
+      { role: 'assistant', content: text },
+    ];
+    const keys = ['doc/node/5', 'doc/node/6'];
+    const rows = alignSessionMessages(saved, visible, before, keys);
+    assert.deepEqual(
+      mergeSessionMessages(saved, visible, rows),
+      saved.map((m, i) => (i === slot ? { ...m, content: text } : m)),
+    );
+  }
 });
 
 void test('an earlier reply can gain a code label without duplicating later exchanges', () => {

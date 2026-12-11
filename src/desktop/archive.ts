@@ -628,9 +628,20 @@ export function alignSessionMessages(
       const incoming = snapshot[source];
       if (!incoming) continue;
       let match = cursor;
+      let continuation: number | null | undefined;
       for (; match < limit; match++) {
         const saved = previous[match];
-        if (saved?.role !== incoming.role || saved.content !== incoming.content) continue;
+        if (saved?.role !== incoming.role) continue;
+        if (saved.content !== incoming.content) {
+          if (
+            incoming.role === 'assistant' &&
+            !distinctTurns(previousKeys[match], keys[source]) &&
+            repliesCouldBeSameTurn(saved.content, incoming.content)
+          ) {
+            continuation = continuation === undefined ? match : null;
+          }
+          continue;
+        }
         if (
           incoming.role === 'user' &&
           previous[match + 1]?.role === 'assistant' &&
@@ -640,30 +651,21 @@ export function alignSessionMessages(
           continue;
         break;
       }
-      // A remounted reply can gain text when its formatting finishes rendering.
-      const following = snapshot[source + 1];
-      const nextSaved = previous[cursor + 1];
-      if (
-        match === limit &&
-        cursor < limit &&
-        previous[cursor]?.role === incoming.role &&
-        !distinctTurns(previousKeys[cursor], keys[source]) &&
-        following &&
-        nextSaved?.role === following.role &&
-        following.content === nextSaved.content
-      ) {
-        match = cursor;
-      }
+      // Prefer an exact match, then a unique continuation. A rewritten
+      // answer belongs beside its prompt only if we identified that prompt.
       if (match === limit && cursor < limit && incoming.role === 'assistant') {
-        const tail = previous[limit - 1];
-        if (tail?.role === 'assistant' && repliesCouldBeSameTurn(tail.content, incoming.content)) {
-          match = limit - 1;
-        } else if (
-          cursor === limit - 1 &&
-          tail?.role === 'assistant' &&
-          snapshot[source - 1]?.role === 'user'
+        const prompt = rows.at(-1);
+        if (typeof continuation === 'number') match = continuation;
+        else if (
+          previous[cursor]?.role === 'assistant' &&
+          prompt &&
+          'source' in prompt &&
+          snapshot[prompt.source]?.role === 'user' &&
+          !distinctTurns(previousKeys[cursor], keys[source])
         ) {
           match = cursor;
+        } else if (continuation === null) {
+          continue;
         }
       }
       retainUntil(match);
