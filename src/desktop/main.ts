@@ -1016,6 +1016,24 @@ function isRouteAssistantOverlappingStale(
   );
 }
 
+function repeatsOutgoingExchange(target: LiveSession, question: string, answer: string): boolean {
+  for (const { originRouteKey, transcript } of target.staleRouteTranscripts) {
+    if (originRouteKey === target.nativeKey) continue;
+    for (const [i, [role, content]] of transcript.entries()) {
+      if (role !== 'user' || content !== question) continue;
+      const reply = transcript[i + 1];
+      if (
+        reply?.[0] === 'assistant' &&
+        reply[1] &&
+        (answer.startsWith(reply[1]) || reply[1].startsWith(answer))
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function matchingStaleRouteTurns(
   incoming: readonly { role: string; content: string }[],
   incomingTurnKeys: readonly (string | undefined)[],
@@ -1250,7 +1268,7 @@ function matchingStaleRouteTurns(
   };
 }
 
-function syncConversationRoute(target: LiveSession, url: string): void {
+function syncConversationRoute(target: LiveSession, url: string, emptyReload = false): void {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -1287,7 +1305,11 @@ function syncConversationRoute(target: LiveSession, url: string): void {
       target.everVerified ||
       target.sessionMessages.length > 0 ||
       target.staleRouteTranscripts.length > 0);
-  if (leavingActiveRoute || leavingToSignIn || returningFromNewToCached) {
+  const restarted =
+    emptyReload &&
+    target.nativeKey === nativeKey &&
+    (nativeKey === 'new' || nativeKey === 'temporary');
+  if (restarted || leavingActiveRoute || leavingToSignIn || returningFromNewToCached) {
     // Retain persistent route associations in this guest so returning to A through an empty B
     // or /new reattaches to A's existing local archive instead of creating a duplicate copy.
     if (
@@ -1378,10 +1400,14 @@ function syncConversationRoute(target: LiveSession, url: string): void {
           : rawDeliveryText
         : '';
     target.lastRawSnapshotTranscript = null;
+    target.reloadPending = false;
+    target.lastSubmittedStart = -1;
     target.pendingSnapshotBatch = null;
-    target.accountChanged = false;
-    target.usageLimit = '';
-    target.controls = [];
+    if (!restarted) {
+      target.accountChanged = false;
+      target.usageLimit = '';
+      target.controls = [];
+    }
     clearTimeout(target.delivery?.timer);
     target.sending = false;
     target.sessionId = randomUUID();
@@ -1441,8 +1467,8 @@ function syncConversationRoute(target: LiveSession, url: string): void {
       target.savedAt = null;
       target.archiveLimitReached = false;
       target.archiveLimitOverflow = null;
-      target.everVerified = false;
-      target.routeVerified = false;
+      target.everVerified = restarted;
+      target.routeVerified = restarted;
     }
     target.submittedText = preservedPrompt;
     target.deliveryIssue = preservedPrompt
@@ -2637,6 +2663,7 @@ async function openProvider(
     verified: false,
     everVerified: false,
     routeVerified: false,
+    reloadPending: false,
     pendingNavigation: false,
     signInNavigation: false,
     crashed: false,
@@ -3365,6 +3392,10 @@ ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
   }
   const value = parsed.data;
   if (current.signInNavigation || current.pendingNavigation) return;
+  if (current.reloadPending && value.verified && value.composerReady && !current.composerReady) {
+    // The first empty snapshot may have arrived before the composer was ready.
+    current.contents.send(IPC_CHANNELS.providerCheck);
+  }
   current.verified = value.verified;
   if (current.verified) {
     current.everVerified = true;
@@ -3444,6 +3475,11 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
     }
     const validatedMessages = validateMessages(rawMessages, false);
     if (!validatedMessages.length) {
+      // A temporary URL can host several chats. Only a verified, ready, empty
+      // page after Reload starts a new one. An identified chat may still be loading.
+      if (target.reloadPending && !target.loading && target.composerReady && !target.generating) {
+        syncConversationRoute(target, target.contents.getURL(), true);
+      }
       target.liveKeys = {};
       if (activeFlushId && target.activeFlush?.id === activeFlushId) {
         target.activeFlush.emptySnapshot = true;
@@ -3466,6 +3502,18 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         : delivery?.text;
     const firstValidated = validatedMessages[0];
     const firstRawKey = rawMessages[0]?.turnKey;
+    // A provider can render the saved turns and a repeated question together.
+    // Their keys change on reload, so anchor the restored prefix before matching the send.
+    const previous = target.lastRawSnapshotTranscript;
+    const restoredCount =
+      target.reloadPending &&
+      previous?.length === target.sessionMessages.length &&
+      previous.every(
+        ([role, content], i) =>
+          validatedMessages[i]?.role === role && validatedMessages[i].content === content,
+      )
+        ? previous.length
+        : 0;
     const ownedUserKeySet = new Set<string>();
     const ownedTurnKeySet = new Set<string>();
     target.turnKeys.forEach((key, pos) => {
@@ -3485,10 +3533,17 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       ownedUserKeySet.has(firstRawKey);
     const ownedIndices = new Set<number>();
     const establishedOwnedAssistantIndices = new Set<number>();
+    const establishedNativeAssistantKeys = new Set<string>();
     for (const [idx, raw] of rawMessages.entries()) {
       const key = raw.turnKey;
       if (typeof key !== 'string' || !key.length) continue;
-      if (ownedTurnKeySet.has(key) || target.establishedAssistantKeys.has(key)) {
+      if (idx < restoredCount) {
+        ownedIndices.add(idx);
+        if (raw.role === 'assistant') {
+          establishedOwnedAssistantIndices.add(idx);
+          establishedNativeAssistantKeys.add(key);
+        }
+      } else if (ownedTurnKeySet.has(key) || target.establishedAssistantKeys.has(key)) {
         ownedIndices.add(idx);
         if (
           validatedMessages[idx]?.role === 'assistant' &&
@@ -3512,7 +3567,6 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         ));
     const firstRouteUserContent =
       target.sessionMessages[0]?.role === 'user' ? target.sessionMessages[0].content : undefined;
-    const establishedNativeAssistantKeys = new Set<string>();
     if (target.staleTurnKeys.size > 0 || target.staleRouteTranscripts.length > 0) {
       let overlapsStaleKey = false;
       for (const [idx, raw] of rawMessages.entries()) {
@@ -3546,6 +3600,33 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         firstValidated?.role === 'user' &&
         matchesSubmittedText(firstValidated.content, pendingDraft),
       );
+      // The reply can arrive in the same snapshot as the echo or after the echo
+      // has cleared delivery. Only the matching pair can repeat. A late reply
+      // from another question must still pass the ordinary stale-turn checks.
+      const prompt = rawMessages.at(-2);
+      const reply = rawMessages.at(-1);
+      const start = target.lastSubmittedStart;
+      if (
+        target.sentDocumentVersion === target.documentVersion &&
+        start >= 0 &&
+        prompt?.role === 'user' &&
+        prompt.turnKey &&
+        reply?.role === 'assistant' &&
+        reply.turnKey &&
+        isExactSubmittedMatch(prompt.content, target.submittedText) &&
+        !ownedTurnKeySet.has(reply.turnKey) &&
+        (delivery
+          ? delivery.start === start &&
+            start === target.sessionMessages.length &&
+            !ownedTurnKeySet.has(prompt.turnKey)
+          : start === target.sessionMessages.length - 1 &&
+            target.turnKeys[start] === prompt.turnKey) &&
+        repeatsOutgoingExchange(target, prompt.content, reply.content)
+      ) {
+        ownedIndices.add(rawMessages.length - 2);
+        establishedOwnedAssistantIndices.add(rawMessages.length - 1);
+        establishedNativeAssistantKeys.add(reply.turnKey);
+      }
       const staleContent = matchingStaleRouteTurns(
         validatedMessages,
         rawMessages.map(m => m.turnKey),
@@ -3594,6 +3675,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         }
       }
     }
+    target.reloadPending = false;
     target.lastRawSnapshotTranscript = validatedMessages.map(m => [m.role, m.content] as const);
     if (target.baseline.length && !target.contextReady) {
       notify('Choose Add saved messages to draft before sending your next message.');
@@ -3664,7 +3746,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         visible,
         delivery,
         reconciledAmbiguous,
-        restoredPriorOffset,
+        restoredCount > 0 ? 0 : restoredPriorOffset,
       ) ??
       (replacementOffset !== undefined && replacementOffset >= 0 ? replacementOffset : undefined);
     const expectedDeliveryText =
@@ -4434,6 +4516,7 @@ const actionHandlers: ActionHandlers = {
     if (current) {
       await flushCurrent();
       current.crashed = false;
+      current.reloadPending = current.sessionMessages.length > 0;
       current.everVerified = false;
       current.verified = false;
       current.pendingNavigation = true;

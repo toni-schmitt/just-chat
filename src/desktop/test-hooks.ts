@@ -105,6 +105,7 @@ export interface LiveSession {
   verified: boolean;
   everVerified: boolean;
   routeVerified: boolean;
+  reloadPending: boolean;
   pendingNavigation: boolean;
   signInNavigation: boolean;
   crashed: boolean;
