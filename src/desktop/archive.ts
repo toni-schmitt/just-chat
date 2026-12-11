@@ -546,6 +546,10 @@ export function turnOffset(
   if (
     ambiguousIndices?.has(0) ||
     !firstKey ||
+    // An earlier remounted prompt is not the pending send when a later row
+    // has its own delivery key or the viewport still contains known rows.
+    offset !== undefined ||
+    (firstKey.includes('/node/') && keys.some(key => key?.includes('/sent/'))) ||
     positions.has(firstKey) ||
     firstMessage?.role !== 'user'
   )
@@ -560,7 +564,6 @@ export function turnOffset(
   // Original view has no pending delivery. A new prompt key can still distinguish a
   // repeat from the completed exchange that just scrolled out of view.
   if (
-    offset === undefined &&
     previous.at(-1)?.role === 'assistant' &&
     previous.some(
       (prev, i) =>
@@ -604,6 +607,7 @@ export function alignSessionMessages(
   // Match by text only between known turns. An identical reply farther down
   // the conversation must not consume a row with its own matching key.
   const positions = uniquePositions(previousKeys);
+  const textPositions = uniquePositions(previous.map(m => m.role + m.content));
   let source = 0;
   const mergeUntil = (end: number, limit: number): void => {
     for (; source < end; source++) {
@@ -658,6 +662,15 @@ export function alignSessionMessages(
   for (const [i, key] of keys.entries()) {
     const at = key ? positions.get(key) : undefined;
     if (typeof at !== 'number' || at < cursor || previous[at]?.role !== snapshot[i]?.role) continue;
+    // A generic DOM key can be reassigned to the wrong copy of a repeated
+    // row after scrolling. Only use it to bridge gaps when the text is unique.
+    const candidate = previous[at];
+    if (
+      key?.includes('/node/') &&
+      candidate &&
+      textPositions.get(candidate.role + candidate.content) === null
+    )
+      continue;
     mergeUntil(i, at);
     rows.push({ source: i });
     source = i + 1;

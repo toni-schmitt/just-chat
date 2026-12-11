@@ -148,6 +148,50 @@ void test('an earlier reply can gain a code label without duplicating later exch
   assert.deepEqual(mergeSessionMessages(saved, visible, rows), visible);
 });
 
+void test('a repeated send follows earlier prompts even if the earlier replies are offscreen', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'One' },
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Two' },
+  ];
+  const visible: ChatMessage[] = [
+    { role: 'user', content: 'Same' },
+    { role: 'user', content: 'Same' },
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Three' },
+  ];
+  const before = ['doc/sent/1', 'doc/node/2', 'doc/sent/3', 'doc/node/4'];
+  const keys = ['doc/node/5', 'doc/node/6', 'doc/sent/7', 'doc/node/8'];
+  const offset = turnOffset(before, keys, saved, visible, { text: 'Same', start: 4 });
+  const rows = alignSessionMessages(saved, visible, before, keys, offset);
+  assert.deepEqual(mergeSessionMessages(saved, visible, rows), [...saved, ...visible.slice(2)]);
+});
+
+void test('an ambiguous remounted key cannot move a repeat ahead of an earlier exchange', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'One' },
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Two' },
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Three' },
+  ];
+  // The second prompt was the only one visible and matched the first by text.
+  const before = [
+    'doc/node/7',
+    'doc/node/2',
+    'doc/sent/3',
+    'doc/node/4',
+    'doc/sent/5',
+    'doc/node/6',
+  ];
+  const visible: ChatMessage[] = [...saved.slice(0, 3), ...saved.slice(4)];
+  const keys = ['doc/node/8', 'doc/node/9', 'doc/node/7', 'doc/sent/5', 'doc/node/6'];
+  const rows = alignSessionMessages(saved, visible, before, keys);
+  assert.deepEqual(mergeSessionMessages(saved, visible, rows), saved);
+});
+
 void test('older rows can return between two identical replies without shifting the next turn', () => {
   const turns = Array.from({ length: 4 }, (_, i): SnapshotMessage[] => [
     { role: 'user', content: 'Repeat', turnKey: `u${String(i)}` },
