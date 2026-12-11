@@ -134,11 +134,18 @@ export function fixture(provider: ProviderId, signingIn = false): string {
       stop.setAttribute('aria-label', 'Stop generating');
       document.body.append(stop);
     }
-    const restored = sessionStorage.getItem('restoreTurns');
-    if (restored) {
-      document.querySelector('#messages').innerHTML = restored;
-      sessionStorage.removeItem('restoreTurns');
+    function showComposer() {
+      const restored = sessionStorage.getItem('restoreTurns');
+      if (restored) {
+        document.querySelector('#messages').innerHTML = restored;
+        sessionStorage.removeItem('restoreTurns');
+      }
+      box.hidden = false;
     }
+    if (sessionStorage.getItem('delayComposer')) {
+      sessionStorage.removeItem('delayComposer');
+      box.hidden = true;
+    } else showComposer();
     document.querySelector('[aria-label="Send message"]').onclick = () => {
       const root = document.querySelector('#messages');
       const userText = box.value ?? box.innerText;
@@ -350,6 +357,22 @@ async function checkReload(
   const { contents } = session;
   const ready = () => session.verified && session.composerReady && !session.loading;
   await until(ready, `${provider} opens before reload`);
+  const reload = async (): Promise<void> => {
+    // Let the page finish loading before Mistral shows its composer and any saved turns.
+    if (provider === MISTRAL_ID) {
+      await evalVoid(contents, "sessionStorage.setItem('delayComposer', '1')");
+    }
+    const id = session.record.id;
+    await dispatch('reload');
+    if (provider === MISTRAL_ID) {
+      await until(
+        () => !session.loading && session.verified && !session.composerReady,
+        'Mistral loads before its composer',
+      );
+      assert.equal(session.record.id, id);
+      await evalVoid(contents, 'showComposer()');
+    }
+  };
   const turns = (): string[] => session.record.messages.map(message => message.content);
   const expected: string[] = [];
   const send = async (text: string, reply: string, split = false): Promise<void> => {
@@ -414,7 +437,7 @@ async function checkReload(
     );
     await until(() => ready() && session.nativeKey.startsWith('1111'), 'promote the first chat');
   }
-  await dispatch('reload');
+  await reload();
   await until(ready, `${provider} reloads the provider`);
   if (provider === CLAUDE_ID) {
     // The final answer grew during reload. It returns with the next prompt.
@@ -460,7 +483,7 @@ async function checkReload(
     "sessionStorage.setItem('restoreTurns', document.querySelector('#messages').innerHTML)",
   );
   const firstKey = session.turnKeys[0];
-  await dispatch('reload');
+  await reload();
   await until(
     () => ready() && session.turnKeys[0] !== firstKey && turns().length === expected.length,
     `${provider} restores a populated chat`,
