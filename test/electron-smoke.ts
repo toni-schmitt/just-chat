@@ -591,7 +591,8 @@ async function checkSaveRecovery({
   );
   await session.pending;
   const prompt = await archive.get(id);
-  await appendTurns(page, [['assistant', 'Blue']]);
+  // The number belongs to the old chat. A fresh “Blue” would answer the repeated question.
+  await appendTurns(page, [['assistant', '27']]);
   await evalVoid(
     shellContents,
     'window.realNow = Date.now; Date.now = () => window.realNow() + 91000; void 0',
@@ -604,7 +605,7 @@ async function checkSaveRecovery({
           shellContents,
           "document.querySelector('#chat-status')?.textContent === 'No reply yet.'",
         ),
-      'repeated reply remains unresolved',
+      'the delayed number leaves the color question unanswered',
     );
   } finally {
     await evalVoid(shellContents, 'Date.now = window.realNow; delete window.realNow');
