@@ -462,8 +462,9 @@ async function checkReload(
     assert.deepEqual(turns(), []);
     await evalVoid(contents, "document.querySelector('#messages').replaceChildren()");
   }
-  await send(word, 'January', true);
-  await send(number, '58');
+  // Repeat both exchanges exactly. Gemini returns the first pair together.
+  await send(word, 'January', provider !== GEMINI_ID);
+  await send(number, '37');
   await send('Name the last month.', 'December');
   const nextId = session.record.id;
   await session.pending;
