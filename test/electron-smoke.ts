@@ -3561,9 +3561,21 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
             /2 MB local archive limit/,
           );
           assert.equal(dialogCallCount, 1, 'a previous chat still has unsaved overflow');
+          const savedBeforeReload = await archive.get(overflowChatId);
           nextDialogResponse = 1;
-          await dispatch('new', { provider: CHATGPT_ID });
+          await dispatch('reload');
+          await until(
+            () => !readSwitchSession.loading && readSwitchSession.verified,
+            'reload after discarding unsaved text',
+          );
           assert.equal(dialogCallCount, 2);
+          assert.equal(readSwitchSession.overflows.size, 0);
+          assert.deepEqual(
+            (await archive.get(overflowChatId)).messages,
+            savedBeforeReload.messages,
+          );
+          await dispatch('new', { provider: CHATGPT_ID });
+          assert.equal(dialogCallCount, 2, 'the discarded text does not prompt again');
           await until(
             () => Boolean(state().current?.verified && state().current?.provider === CHATGPT_ID),
             'confirming discard of unsaved overflow opens ChatGPT cleanly',

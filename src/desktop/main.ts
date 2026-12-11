@@ -4408,6 +4408,7 @@ const actionHandlers: ActionHandlers = {
   reload: async () => {
     if (current) {
       await flushCurrent();
+      current.overflows.clear();
       current.crashed = false;
       current.everVerified = false;
       current.verified = false;
