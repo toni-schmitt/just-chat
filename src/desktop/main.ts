@@ -902,12 +902,17 @@ function recordSatisfiesUnsavedCloseGuard(
 const nativeShowMessageBoxDescriptor = Object.getOwnPropertyDescriptor(dialog, 'showMessageBox');
 
 function canPromptMessageBox(): boolean {
-  return Boolean(
-    win &&
-    (win.isVisible() ||
+  if (!win || win.isDestroyed()) return false;
+  if (hiddenCheck || visualCheck || reviewCheck) {
+    return (
+      win.isVisible() ||
       Object.getOwnPropertyDescriptor(dialog, 'showMessageBox')?.value !==
-        nativeShowMessageBoxDescriptor?.value),
-  );
+        nativeShowMessageBoxDescriptor?.value
+    );
+  }
+  if (process.platform === 'darwin' && app.isHidden()) app.show();
+  revealWindow();
+  return true;
 }
 
 async function confirmOrRejectUnsavedClose(reason: string | null): Promise<void> {
