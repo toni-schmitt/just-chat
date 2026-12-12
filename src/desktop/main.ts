@@ -116,6 +116,7 @@ import {
   loadSmokeHarness,
   type ActiveDelivery,
   type LiveSession,
+  type RequestFailure,
   type SnapshotAckTarget,
   type StaleRouteEntry,
   type UnsavedCloseGuard,
@@ -368,6 +369,7 @@ function publicState(): PublicState {
               : '',
         deliveryIssue:
           current.deliveryIssue ||
+          (typeof current.requestIssue === 'object' && current.requestIssue.reason) ||
           (current.requestIssue === 'blocked'
             ? 'Just Chat couldn’t confirm private mode for this message.'
             : current.requestIssue === 'retry'
@@ -639,7 +641,7 @@ function awaitingSubmission(target: LiveSession): boolean {
   );
 }
 
-function reportRequestIssue(target: LiveSession, issue: 'connection' | 'blocked'): void {
+function reportRequestIssue(target: LiveSession, issue: RequestFailure): void {
   target.requestIssue = issue;
   if (target.delivery) {
     clearTimeout(target.delivery.timer);
@@ -799,8 +801,9 @@ function getSession(provider: ProviderConfig): Session {
             if (!requestDecision(provider, details, true).cancel) {
               if (forSend) reportRequestIssue(target, 'blocked');
             } else if (forSend) {
-              current.deliveryIssue = result.reason;
-              publish();
+              // Keep the reason through a local echo. The original request
+              // can still get a reply after a retry was blocked.
+              reportRequestIssue(target, { reason: result.reason });
             } else {
               notify(result.reason);
             }

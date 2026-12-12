@@ -1140,16 +1140,29 @@ async function checkFormattedDelivery(
   await send(sample);
   await check();
   if (provider === CHATGPT_ID) {
-    // The page can show a local copy of the prompt even if the request was blocked.
+    // The original prompt appears before the connection fails. Its answer
+    // can still arrive after a retry was blocked and echoed locally.
     const prompt = 'Check the request.';
     await evalVoid(contents, 'window.holdSend = true');
     await dispatch('send', { id: record.id, text: prompt });
-    assert.ok(
-      await evalBool(
-        contents,
-        `fetch('/backend-api/conversation', { method: 'POST', body: '{}' }).then(() => false, () => true)`,
-      ),
+    await evalVoid(
+      contents,
+      `window.finishSend();
+       window.lateReply = document.querySelector('#messages').lastElementChild;
+       window.lateReply.remove()`,
     );
+    await until(
+      () => !session.delivery && session.record.messages.at(-1)?.content === prompt,
+      'ChatGPT echoes the original prompt',
+    );
+    await evalVoid(contents, "fetch('/messages/offline', { method: 'POST' }).catch(() => {})");
+    await until(
+      () => session.requestIssue === 'connection',
+      'the original request loses its connection',
+    );
+    await dispatch('send', { id: record.id, text: prompt });
+    assert.equal(session.delivery?.retry?.index, expected.length);
+    await blockChatGPTRequest();
     const reason = state().current?.deliveryIssue;
     assert.ok(reason?.includes('Sending was blocked'));
     await evalVoid(
@@ -1157,10 +1170,24 @@ async function checkFormattedDelivery(
       "window.finishSend(); document.querySelector('#messages').lastElementChild.remove()",
     );
     await until(
-      () => session.record.messages.at(-1)?.content === prompt,
-      'ChatGPT displays the local copy',
+      () => !session.delivery && session.record.messages.at(-1)?.content === prompt,
+      'ChatGPT replaces the failed prompt with the local copy',
     );
+    assert.equal(session.delivery, null);
     assert.equal(state().current?.deliveryIssue, reason);
+    assert.equal(state().current?.missingMessage, prompt);
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `document.querySelector('#chat-status').textContent === ${JSON.stringify(reason)} &&
+         !document.querySelector('#edit-missing').hidden`,
+        ),
+      'the blocked retry stays editable until the original reply arrives',
+    );
+    await evalVoid(contents, "document.querySelector('#messages').append(window.lateReply)");
+    expected.push(prompt, 'Done');
+    await check();
   }
   if (provider === CLAUDE_ID) {
     await send('Rename `my_var_name`. Read the [guide](https://example.org).');

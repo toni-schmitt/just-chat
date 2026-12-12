@@ -87,6 +87,8 @@ export interface UnsavedCloseGuard {
   readonly baselineCount: number;
 }
 
+export type RequestFailure = 'connection' | 'blocked' | { readonly reason: string };
+
 export interface LiveSession {
   readonly contents: WebContents;
   record: ConversationRecord;
@@ -111,7 +113,7 @@ export interface LiveSession {
   signInNavigation: boolean;
   crashed: boolean;
   pageIssue: PageIssue | 'load';
-  requestIssue: '' | 'connection' | 'blocked' | 'retry';
+  requestIssue: '' | 'retry' | RequestFailure;
   readonly sendRequests: Set<number>;
   evidence: string;
   loading: boolean;
