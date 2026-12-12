@@ -25,6 +25,9 @@ export type AppScreen = 'setup' | 'home' | 'provider' | 'archive' | 'privacy';
 
 export type PanelMode = '' | 'inline' | 'result' | 'recovery' | 'file' | 'original';
 
+const replyStatusSchema = z.enum(['', 'complete', 'stopped', 'interrupted', 'empty']);
+export type ReplyStatus = z.infer<typeof replyStatusSchema>;
+
 export const composerControlKindSchema = z.enum(['model', 'effort']);
 export type ComposerControlKind = z.infer<typeof composerControlKindSchema>;
 
@@ -132,6 +135,9 @@ export interface CurrentSessionState {
   resultHeight: number;
   composerReady: boolean;
   generating: boolean;
+  stopKey: string;
+  replyStatus: ReplyStatus;
+  crashed: boolean;
   sending: boolean;
   activity: string;
   usageLimit: string;
@@ -289,6 +295,9 @@ const rawCurrentSessionStateSchema = z.object({
   resultHeight: z.number(),
   composerReady: z.boolean(),
   generating: z.boolean(),
+  stopKey: z.string(),
+  replyStatus: replyStatusSchema,
+  crashed: z.boolean(),
   sending: z.boolean(),
   activity: z.string(),
   usageLimit: z.string(),
@@ -329,6 +338,9 @@ const currentSessionStateSchema: z.ZodType<CurrentSessionState> =
       resultHeight: raw.resultHeight,
       composerReady: raw.composerReady,
       generating: raw.generating,
+      stopKey: raw.stopKey,
+      replyStatus: raw.replyStatus,
+      crashed: raw.crashed,
       sending: raw.sending,
       activity: raw.activity,
       usageLimit: raw.usageLimit,

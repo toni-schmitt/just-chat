@@ -95,6 +95,26 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
   assert.throws(() => parseActionRequest('read', { id: '../etc/passwd' }), /Invalid conversation/);
   assert.throws(() => parseActionRequest('screen', { screen: 'setup' }), /Invalid screen/);
   assert.throws(() => parseActionRequest('send', { id: 'bad', text: 'hi' }), /2 MB/);
+  assert.throws(() =>
+    parseActionRequest('stop', { id: '00000000-0000-4000-8000-000000000000', key: '' }),
+  );
+  assert.equal(
+    providerCommandRequestSchema.safeParse({
+      id: '1',
+      action: 'stop',
+      value: { key: 'stop' },
+      expiresAt: 0,
+    }).success,
+    false,
+  );
+  assert.equal(
+    providerStatePayloadSchema.safeParse({
+      verified: true,
+      evidence: 'Temporary',
+      interrupted: 'yes',
+    }).success,
+    false,
+  );
   assert.throws(
     () => parseActionRequest('panel', { id: '00000000-0000-4000-8000-000000000000', mode: 'file' }),
     /Invalid panel/,

@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { Reply } from '../src/desktop/reply.ts';
+import { CLAUDE_ID, GEMINI_ID } from '../src/shared/ids.ts';
+import { type ChatMessage } from '../src/shared/models.ts';
+
+const idle = { verified: true, evidence: 'Private chat', generating: false };
+const writing = { ...idle, generating: true, stopKey: 'stop' };
+const question = { role: 'user', content: 'First question' } as const;
+const answer = (content: string): ChatMessage => ({ role: 'assistant', content });
+
+void test('reloading a stopped page keeps the prompt until its answer arrives', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const reply = new Reply(CLAUDE_ID, () => undefined);
+  const old = [question, answer('Earlier')];
+  const prompt = { role: 'user', content: 'Next question' } as const;
+  reply.reset(prompt.content);
+  reply.pageStopped();
+  const restored = [question, answer('Earlier answer')];
+  reply.observe(idle);
+  reply.snapshot(old, restored, false);
+  t.mock.timers.tick(5000);
+  assert.equal(reply.status, 'interrupted');
+  assert.equal(reply.recovery, prompt.content);
+  reply.snapshot(restored, [...restored, prompt, answer('New answer')], false);
+  t.mock.timers.tick(5000);
+  assert.equal(reply.status, 'complete');
+  assert.equal(reply.recovery, '');
+});
+
+void test('an interruption cancels completion even if the banner fades or text arrives late', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const notifications: boolean[] = [];
+  const reply = new Reply(GEMINI_ID, notify => {
+    notifications.push(notify);
+  });
+  const partial = [question, answer('First')];
+  reply.reset(question.content);
+  reply.observe(writing);
+  reply.snapshot([], partial, false);
+  reply.observe(idle);
+  t.mock.timers.tick(900);
+  reply.observe({ ...idle, interrupted: true });
+  reply.observe(idle);
+  t.mock.timers.tick(90000);
+  assert.equal(reply.recovery, question.content);
+  assert.equal(reply.writing, false);
+  assert.deepEqual(notifications, []);
+  const more = [question, answer('First and second')];
+  reply.snapshot(partial, more, false);
+  t.mock.timers.tick(1500);
+  reply.snapshot(more, [question, answer('First and second and third')], false);
+  t.mock.timers.tick(1000);
+  assert.equal(reply.writing, true);
+  t.mock.timers.tick(1500);
+  assert.equal(reply.status, 'complete');
+  assert.deepEqual(notifications, [true]);
+});
+
+void test('stopping before the first line cannot complete the previous answer or notify', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const reply = new Reply(CLAUDE_ID, () => assert.fail('Unexpected completion'));
+  reply.reset(question.content);
+  reply.observe(writing);
+  reply.observe({ ...idle, stopped: true });
+  reply.snapshot([], [question, answer('Buffered text')], false);
+  t.mock.timers.tick(5000);
+  assert.equal(reply.status, 'stopped');
+  assert.equal(reply.recovery, question.content);
+  assert.equal(reply.writing, false);
+});

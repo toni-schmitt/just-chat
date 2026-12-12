@@ -209,6 +209,7 @@ export function chatPage(): string {
       <svg viewBox="0 0 80 64"><ellipse cx="40" cy="36" rx="33" ry="6"/><path d="M16 46q24 8 48 0M24 54q16 4 32 0"/></svg></span>
       <span>Writing a reply</span>
       <time class="reply-timer"></time>
+      <button type="button" class="chat-link" id="stop-reply" hidden>Stop</button>
     </div>
     <span class="chat-sr" id="reply-state" role="status"></span>
     <div class="chat-bottom"><p id="chat-status" role="status"></p><button type="button" class="chat-link" id="edit-missing" hidden>Edit message</button><button type="button" class="chat-link" id="recover-chat" hidden>Open provider setup</button>
@@ -237,6 +238,7 @@ interface SlotRebindState {
 
 export interface ChatController {
   update(chatState: CurrentSessionState, currentProvider: ProviderConfig): void;
+  hide(): void;
 }
 
 // Drafts belong to the active provider session, including trips to Settings or History.
@@ -252,10 +254,10 @@ export function createChat(invoke: JustChatInvoke): ChatController {
   let rendered: (string | null)[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   let lastTurn = '';
-  let quietAt = 0;
+  let recoveryText = '';
   let waitingAt = 0;
   let composerMissingAt = 0;
-  let wasGenerating = false;
+  let visible = false;
   let restored = '';
   let failedText = '';
   let editedMissing = '';
@@ -265,6 +267,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
   const activities = new Map<number, ActivityEntry>();
   let activeActivity: ActivityEntry | undefined;
   let replyClock: ReturnType<typeof setInterval> | undefined;
+  let startedAt = 0;
   let openMenu: OpenControlMenu | null = null;
   let controlBusy = false;
   let menuSeq = 0;
@@ -295,9 +298,9 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       stopReplyClock();
       if (clock.textContent) clock.textContent = '';
     } else if (replyClock === undefined) {
-      const started = performance.now();
+      startedAt ||= performance.now();
       const tick = (): void => {
-        const seconds = Math.floor((performance.now() - started) / 1000);
+        const seconds = Math.floor((performance.now() - startedAt) / 1000);
         clock.textContent = `${String(Math.floor(seconds / 60))}:${String(seconds % 60).padStart(2, '0')}`;
       };
       tick();
@@ -308,8 +311,13 @@ export function createChat(invoke: JustChatInvoke): ChatController {
   function stopActivity(keep: boolean): void {
     if (!activeActivity) return;
     const { promptIndex, row, label, tasks } = activeActivity;
-    if (keep && (provider?.id === CLAUDE_ID || tasks.children.length > 0)) {
-      label.textContent = 'Reply complete';
+    if (keep && chat?.replyStatus && (provider?.id === CLAUDE_ID || tasks.children.length > 0)) {
+      label.textContent =
+        chat.replyStatus === 'stopped'
+          ? 'Reply stopped'
+          : chat.replyStatus === 'complete'
+            ? 'Reply complete'
+            : 'Reply interrupted';
       label.removeAttribute('title');
       row.classList.remove('active');
     } else {
@@ -614,6 +622,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
   }
 
   function update(chatState: CurrentSessionState, currentProvider: ProviderConfig): void {
+    if (!visible) return;
     chat = chatState;
     provider = currentProvider;
     const root = document.querySelector('.unified-chat');
@@ -637,16 +646,16 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       scroll.scrollTop = 0;
       sessionId = chat.sessionId;
       currentId = chat.id;
-      draft = '';
+      if (!recoveryText || recoveryText !== chat.missingMessage) {
+        draft = '';
+        editedMissing = '';
+      }
       pending = false;
       prepared = false;
       lastTurn = '';
-      quietAt = 0;
       waitingAt = 0;
       composerMissingAt = 0;
-      wasGenerating = false;
       echo = null;
-      editedMissing = '';
       restored = '';
       failedText = '';
       closeControlMenu();
@@ -657,6 +666,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       wasSeparate = false;
       savedScroll = null;
       stopReplyClock();
+      startedAt = 0;
       stopActivity(false);
       activities.clear();
     }
@@ -777,7 +787,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
         editMissingBtn.onclick = event => {
           void (async () => {
             if (!chat || !provider) return;
-            const value = failedText || chat.missingMessage;
+            const value = failedText || recoveryText;
             if (!value) return;
             if (draft) {
               const target = event.target;
@@ -788,7 +798,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
                 if (target instanceof HTMLElement) target.textContent = 'Copy failed. Try again';
               }
             } else {
-              editedMissing = chat.missingMessage;
+              editedMissing = recoveryText;
               failedText = '';
               restore(value);
               update(chat, provider);
@@ -796,10 +806,23 @@ export function createChat(invoke: JustChatInvoke): ChatController {
           })();
         };
       }
+      const stopBtn = root.querySelector('#stop-reply');
+      if (stopBtn instanceof HTMLButtonElement) {
+        stopBtn.onclick = () => {
+          if (!chat?.stopKey) return;
+          stopBtn.disabled = true;
+          void invoke('stop', { id: chat.id, key: chat.stopKey })
+            .catch(() => undefined)
+            .finally(() => {
+              stopBtn.disabled = false;
+            });
+        };
+      }
       const recoverBtn = root.querySelector('#recover-chat');
       if (recoverBtn instanceof HTMLButtonElement) {
         recoverBtn.onclick = () => {
-          void panel('recovery');
+          if (chat?.crashed) void invoke('reload').catch(() => undefined);
+          else void panel('recovery');
         };
       }
       const closePanelBtn = root.querySelector('#close-panel');
@@ -993,36 +1016,36 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     const signature = JSON.stringify([chat.count, last?.content]);
     const now = Date.now();
     if (signature !== lastTurn) {
-      const streaming =
-        chat.generating || pending || chat.sending || waitingAt > 0 || now < quietAt;
-      if (provider.id !== CLAUDE_ID) {
-        quietAt = lastTurn && last?.role === 'assistant' && streaming ? now + 1800 : 0;
-      }
       lastTurn = signature;
       waitingAt = last?.role === 'user' ? now : 0;
     }
-    if (provider.id === CLAUDE_ID && chat.generating) quietAt = 0;
-    if (wasGenerating && !chat.generating) {
-      quietAt = provider.id === CLAUDE_ID && activeActivity ? now + 400 : 0;
-    }
-    wasGenerating = chat.generating;
-    // A saved user turn can be the last item before a resumed chat sends its first message.
     const limited = Boolean(chat.usageLimit) && !chat.generating;
-    if (limited) {
-      waitingAt = 0;
-      quietAt = 0;
-    }
+    if (limited) waitingAt = 0;
+    const issue = chat.crashed
+      ? 'The provider page stopped.'
+      : chat.replyStatus === 'stopped'
+        ? 'Reply stopped.'
+        : chat.replyStatus === 'interrupted'
+          ? 'Reply interrupted.'
+          : chat.replyStatus === 'empty'
+            ? 'No reply arrived.'
+            : '';
+    // A saved user turn can be the last item before a resumed chat sends its first message.
     const waiting =
-      !limited && waitingAt > 0 && (!chat.resumed || (chat.contextReady && !chat.preparedPrefix));
+      !issue &&
+      !limited &&
+      waitingAt > 0 &&
+      (!chat.resumed || (chat.contextReady && !chat.preparedPrefix));
     const stalled =
       waiting && !chat.generating && !chat.sending && !pending && now >= waitingAt + 90000;
     const busy =
+      !issue &&
       (chat.verified || checkingSend) &&
       !chat.deliveryIssue &&
       !chat.missingMessage &&
       !restored &&
       !limited &&
-      (pending || chat.sending || chat.generating || (waiting && !stalled) || now < quietAt);
+      (pending || chat.sending || chat.generating || (waiting && !stalled));
     const missingComposerIdle =
       chat.verified && !chat.composerReady && !chat.loading && !busy && !checkingSend;
     if (missingComposerIdle) composerMissingAt ||= now;
@@ -1031,19 +1054,31 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     const recoverEl = root.querySelector('#recover-chat');
     if (recoverEl instanceof HTMLElement) {
       recoverEl.hidden =
-        chat.loading || checkingSend || separate || (chat.verified && !composerLost);
+        separate ||
+        (!chat.crashed && (chat.loading || checkingSend || (chat.verified && !composerLost)));
+      recoverEl.textContent = chat.crashed ? 'Reload provider' : 'Open provider setup';
     }
     const typing = !separate && busy;
+    if (!busy) startedAt = 0;
+    const stopEl = root.querySelector('#stop-reply');
+    if (stopEl instanceof HTMLElement) stopEl.hidden = !typing || !chat.stopKey;
     const activity = updateActivity(thread, turns, displayed, busy);
     const dots = root.querySelector('.typing-row');
     const announcement = root.querySelector('#reply-state');
     if (dots instanceof HTMLElement) {
       dots.hidden = !typing;
-      updateReplyClock(dots.querySelector('.reply-timer'), busy);
+      updateReplyClock(dots.querySelector('.reply-timer'), typing);
     }
     const label = typing
       ? 'Writing a reply'
-      : chat.verified && !chat.deliveryIssue && last?.role === 'assistant'
+      : !separate &&
+          !issue &&
+          chat.replyStatus === 'complete' &&
+          chat.verified &&
+          !chat.deliveryIssue &&
+          !chat.missingMessage &&
+          !restored &&
+          last?.role === 'assistant'
         ? 'Reply complete'
         : '';
     if (announcement && announcement.textContent !== label) announcement.textContent = label;
@@ -1052,7 +1087,6 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     clearTimeout(timer);
     const deadlines = [
       waiting && !stalled ? waitingAt + 90000 : 0,
-      quietAt,
       composerMissingAt && !composerLost ? composerMissingAt + 1500 : 0,
     ].filter(d => d > now);
     if (deadlines.length) {
@@ -1063,15 +1097,17 @@ export function createChat(invoke: JustChatInvoke): ChatController {
         Math.min(...deadlines) - now + 1,
       );
     }
-    const missing = Boolean(chat.missingMessage && chat.missingMessage !== editedMissing);
+    recoveryText = chat.missingMessage || (stalled && last?.role === 'user' ? last.content : '');
+    const missing = Boolean(recoveryText && recoveryText !== editedMissing);
     const editMissingEl = root.querySelector('#edit-missing');
     if (editMissingEl instanceof HTMLElement) editMissingEl.hidden = !missing && !failedText;
     const statusText =
+      issue ||
       chat.deliveryIssue ||
       restored ||
       (chat.usageLimit
         ? chat.usageLimit
-        : missing
+        : missing && !stalled
           ? 'Your message hasn’t appeared in this chat yet.'
           : chat.loading
             ? 'Opening private chat…'
@@ -1116,7 +1152,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       !root.closest('[hidden]') &&
       (provider.id !== CLAUDE_ID ||
         (didContentChange() && !turns.at(-1)?.querySelector('.inline-result'))) &&
-      (chat.generating || writing || quietAt > now)
+      (chat.generating || writing)
     ) {
       scroll.scrollTop = scroll.scrollHeight;
     }
@@ -1141,5 +1177,20 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     }
   }
 
-  return { update };
+  return {
+    update(chatState, currentProvider) {
+      visible = true;
+      update(chatState, currentProvider);
+    },
+    hide() {
+      visible = false;
+      clearTimeout(timer);
+      stopReplyClock();
+      const row = mounted?.querySelector('.typing-row');
+      if (row instanceof HTMLElement) {
+        row.hidden = true;
+        updateReplyClock(row.querySelector('.reply-timer'), false);
+      }
+    },
+  };
 }

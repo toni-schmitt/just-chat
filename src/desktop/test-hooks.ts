@@ -10,6 +10,7 @@ import {
 } from '../shared/models.ts';
 import { type Archive, type EchoRetryState } from './archive.ts';
 import { type DownloadedPreview } from './downloaded-preview.ts';
+import { type Reply } from './reply.ts';
 
 export interface ActiveDelivery {
   readonly text: string;
@@ -97,6 +98,7 @@ export interface LiveSession {
   liveKeys: Record<number, string>;
   sending: boolean;
   generating: boolean;
+  readonly reply: Reply;
   activity: string;
   usageLimit: string;
   controls: ComposerControl[];

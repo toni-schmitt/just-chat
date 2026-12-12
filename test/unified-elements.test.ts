@@ -955,3 +955,82 @@ void test('collectWidget preserves native pixels for blob bitmaps and uses high 
     'SVG image still upscales to display pixels on 2x display',
   );
 });
+
+void test('reply notices come from the provider, outside prompts and answer text', () => {
+  for (const [provider, notice] of [
+    [CLAUDE_ID, '<span role="status">Checking for a response…</span>'],
+    [CHATGPT_ID, '<div role="alert">Connection interrupted. Waiting for the complete answer</div>'],
+    [
+      MISTRAL_ID,
+      '<div>You appear to be offline. Please try again later. <button>Retry</button></div>',
+    ],
+    [GEMINI_ID, '<button>Try again</button>'],
+  ] as const) {
+    const { document, adapter } = create(
+      provider,
+      `
+      <div data-message-author-role="user">${notice}</div>
+      <div data-message-author-role="assistant"><div class="markdown">${notice}</div></div>
+      <div hidden>${notice}</div>`,
+    );
+    assert.equal(adapter.interrupted(), false, provider);
+    document.body.insertAdjacentHTML('beforeend', notice);
+    assert.equal(adapter.interrupted(), true, provider);
+  }
+  const { adapter } = create(
+    MISTRAL_ID,
+    `<div data-message-author-role="user">Name a fruit</div>
+    <div data-message-author-role="assistant"><button>Thought for 1s</button>
+    <button aria-label="Try again"></button><button aria-label="Copy"></button>
+    <button aria-label="Read aloud"></button></div>`,
+  );
+  assert.equal(adapter.emptyReply(), true);
+  assert.deepEqual(adapter.messages(), [{ role: 'user', content: 'Name a fruit' }]);
+});
+
+void test('Stop only clicks the same enabled provider control on the verified route', () => {
+  const { document, adapter } = create(
+    CLAUDE_ID,
+    `
+    <header><span>Incognito chat</span></header>
+    <div data-message-author-role="assistant"><button>Stop response</button></div>
+    <button disabled>Stop response</button><button hidden>Stop response</button>
+    <button id="native" aria-label="Stop response"><span></span></button>`,
+  );
+  const native = mustSelect(document, '#native');
+  let clicks = 0;
+  native.addEventListener('click', () => {
+    clicks++;
+  });
+  const key = adapter.stopKey();
+  assert.ok(key);
+  assert.equal(adapter.stopKey(mustSelect(document, '#native span')), key);
+  assert.equal(adapter.stopKey(mustSelect(document, 'div button')), '');
+  const stop = () => {
+    adapter.stop(key, Date.now() + 1000, 'new');
+  };
+  assert.throws(() => {
+    adapter.stop(key, 0, 'new');
+  });
+  assert.throws(() => {
+    adapter.stop(key, Date.now() + 1000, 'other');
+  });
+  assert.equal(clicks, 0);
+  stop();
+  assert.equal(clicks, 1);
+  const duplicate = native.cloneNode(true);
+  document.body.append(duplicate);
+  assert.equal(adapter.generating(), true);
+  assert.equal(adapter.stopKey(), '');
+  assert.throws(stop);
+  document.body.removeChild(duplicate);
+  native.replaceWith(native.cloneNode(true));
+  assert.notEqual(adapter.stopKey(), key);
+  assert.throws(stop);
+  const current = adapter.stopKey();
+  mustSelect(document, 'header').remove();
+  assert.throws(() => {
+    adapter.stop(current, Date.now() + 1000, 'new');
+  });
+  assert.equal(clicks, 1);
+});

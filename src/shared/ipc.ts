@@ -74,6 +74,7 @@ const actionPayloadSchemas = {
   'claude-sign-in': z.object({ id: conversationIdSchema, url: z.string() }),
   source: z.object({ url: z.string() }),
   send: z.object({ id: conversationIdSchema, text: z.string() }),
+  stop: z.object({ id: conversationIdSchema, key: z.string().min(1).max(240) }),
   'widget-control': z.object({
     sessionId: z.string(),
     version: z.number().int(),
@@ -135,6 +136,7 @@ export interface ActionMap {
   };
   source: { payload: z.infer<(typeof actionPayloadSchemas)['source']>; result: undefined };
   send: { payload: z.infer<(typeof actionPayloadSchemas)['send']>; result: PublicState };
+  stop: { payload: z.infer<(typeof actionPayloadSchemas)['stop']>; result: undefined };
   'widget-control': {
     payload: z.infer<(typeof actionPayloadSchemas)['widget-control']>;
     result: undefined;
@@ -243,6 +245,11 @@ export function parseActionRequest(action: unknown, rawPayload: unknown): Parsed
     case 'send': {
       const parsed = actionPayloadSchemas.send.safeParse(rawPayload);
       if (!parsed.success) throw new Error('Enter a message under 2 MB.');
+      return { action, payload: parsed.data };
+    }
+    case 'stop': {
+      const parsed = actionPayloadSchemas.stop.safeParse(rawPayload);
+      if (!parsed.success) throw new Error('This reply can’t be stopped.');
       return { action, payload: parsed.data };
     }
     case 'widget-control': {
@@ -363,6 +370,10 @@ export const providerStatePayloadSchema = z.object({
   accountChanged: z.boolean().optional(),
   composerReady: z.boolean().optional(),
   generating: z.boolean().optional(),
+  stopKey: z.string().max(240).optional(),
+  stopped: z.boolean().optional(),
+  interrupted: z.boolean().optional(),
+  emptyReply: z.boolean().optional(),
   activity: z.string().optional(),
   usageLimit: z.string().optional(),
   controls: z.array(z.unknown()).optional(),
@@ -618,6 +629,12 @@ export const providerFrameConfirmArgsSchema = z.tuple([z.string(), z.string().ma
 export const providerCommandRequestSchema = z.discriminatedUnion('action', [
   z.object({
     id: z.string(),
+    action: z.literal('stop'),
+    value: z.object({ key: z.string().min(1).max(240), expectedRouteKey: z.string() }),
+    expiresAt: z.number(),
+  }),
+  z.object({
+    id: z.string(),
     action: z.literal('send'),
     value: z.object({ text: z.string(), expectedRouteKey: z.string() }),
     expiresAt: z.number(),
@@ -718,6 +735,7 @@ const actionResultParsers: ActionResultParsers = {
   'claude-sign-in': parsePublicStateResult,
   source: parseUndefinedResult,
   send: parsePublicStateResult,
+  stop: parseUndefinedResult,
   'widget-control': parseUndefinedResult,
   'control-options': parseControlOptionsResult,
   'control-select': parsePublicStateResult,

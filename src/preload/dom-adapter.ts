@@ -79,6 +79,11 @@ export interface ProviderDomAdapter {
   fill(value: string): boolean;
   send(value: string, expiresAt: number, expectedRouteKey?: string): Promise<void>;
   generating(status?: Element | null): boolean;
+  generation(status: Element | null): { generating: boolean; stopKey: string };
+  stopKey(target?: EventTarget | null): string;
+  stop(key: string, expiresAt: number, expectedRouteKey: string): void;
+  interrupted(): boolean;
+  emptyReply(): boolean;
   accountChanged(): boolean;
   usageLimit(): string;
   composerControls(): ComposerControl[];
@@ -108,6 +113,8 @@ export function createAdapter(
 ): ProviderDomAdapter {
   const baseMessages =
     '[data-message-author-role], [data-message-role], [data-testid="user-message"], [data-testid="assistant-message"], .font-user-message, .font-claude-message, [data-testid="user-message-content"], [data-testid="assistant-message-content"], [data-message-author="assistant"], [data-message-author="user"]';
+  const userSelector =
+    '[data-message-author-role="user"],[data-message-role="user"],[data-message-author="user"],[data-testid^="user-message"],[data-turn="user"],[data-user-message-bubble],.bg-user-message,.font-user-message,user-query,[data-test-id="user-query"]';
   const chatgptTurns =
     '[data-user-message-bubble], [data-response-body], [data-dil-response], [data-markdown-text-style], .thread-scroll-container .bg-user-message, .thread-scroll-container [data-turn="assistant"], .thread-scroll-container .markdown, [data-turn="user"], [data-turn="assistant"]';
   const geminiMessages =
@@ -596,8 +603,6 @@ export function createAdapter(
 
   function claudeStatus(): Element | undefined {
     if (!claudeStatusSelector) return undefined;
-    const userSelector =
-      '[data-message-author-role="user"],[data-message-role="user"],[data-message-author="user"],[data-testid^="user-message"],.font-user-message';
     const allMsgs = all(messageSelector).filter(
       node => !node.parentElement?.closest(messageSelector),
     );
@@ -637,8 +642,6 @@ export function createAdapter(
 
   function currentActivity(group: Element | null | undefined = claudeStatus()): string {
     if (provider === CLAUDE_ID) return claudeActivity(group ?? undefined);
-    const userSelector =
-      '[data-message-author-role="user"],[data-message-role="user"],[data-message-author="user"],[data-testid^="user-message"],[data-user-message-bubble],.bg-user-message,.font-user-message,user-query,[data-test-id="user-query"]';
     const allMsgs = all(messageSelector).filter(
       node => !node.parentElement?.closest(messageSelector),
     );
@@ -2587,8 +2590,118 @@ export function createAdapter(
     }
   }
 
+  function stopButtons(): Element[] {
+    return all('button,[role="button"]').filter(
+      node =>
+        chrome(node) &&
+        !node.closest('a, nav, [role="menu"], [role="toolbar"]') &&
+        !isDisabledElement(node) &&
+        node.getAttribute('aria-disabled') !== 'true' &&
+        [
+          node.getAttribute('aria-label'),
+          getElementTitle(node),
+          node.getAttribute('data-testid'),
+          node.getAttribute('data-test-id'),
+          text(node),
+        ].some(
+          label =>
+            label &&
+            /^(stop generating|stop response|stop streaming|stop-button|stop generation|stop)$/i.test(
+              label.trim(),
+            ),
+        ),
+    );
+  }
+
+  function stopButton(matches = stopButtons()): Element | undefined {
+    const button = matches[0];
+    if (
+      !button ||
+      matches.length !== 1 ||
+      isSendEvent({ target: button }) ||
+      isSaveEvent({ target: button })
+    )
+      return undefined;
+    return button;
+  }
+
+  function stopKey(target?: EventTarget | null): string {
+    const button = stopButton();
+    if (!button || (target !== undefined && (!isElement(target) || !button.contains(target))))
+      return '';
+    return nodeKey(button);
+  }
+
+  function stop(key: string, expiresAt: number, expectedRouteKey: string): void {
+    const button = stopButton();
+    if (
+      !button ||
+      nodeKey(button) !== key ||
+      Date.now() >= expiresAt ||
+      nativeConversationKey(win.location?.pathname ?? '', provider) !== expectedRouteKey ||
+      !privateState().verified ||
+      !tryClickElement(button)
+    ) {
+      throw new Error('This reply can’t be stopped.');
+    }
+  }
+
+  function interrupted(): boolean {
+    const notices =
+      '[role="alert"], [role="status"], [aria-live], [data-testid*="error" i], [data-test-id*="error" i], simple-snack-bar';
+    const retry = provider === GEMINI_ID ? ',button,[role="button"]' : '';
+    for (const node of doc.querySelectorAll(`${notices}, p, span, div${retry}`)) {
+      if (node.childElementCount > 4 || node.textContent.length > 200) continue;
+      const label = cleanUI(node.textContent);
+      const lost =
+        /^(?:checking for a response[.…]*|connection interrupted[.\s]+waiting for the complete answer[.…]*|you appear to be offline\b.*)$/i.test(
+          label,
+        );
+      const tryAgain =
+        provider === GEMINI_ID &&
+        /^try again$/i.test(label) &&
+        node.matches('button,[role="button"]');
+      if (!lost && !tryAgain) continue;
+      if (
+        !visible(node) ||
+        node.closest(
+          `${proseSelector}, pre, code, textarea, [contenteditable="true"], [data-just-chat-result], message-actions, nav, ${userSelector}`,
+        ) ||
+        node.querySelector(
+          `${messageSelector}, ${proseSelector}, textarea, [contenteditable="true"]`,
+        )
+      )
+        continue;
+      const owner = node.closest(messageSelector);
+      if (!owner || (owner === messageNodes().at(-1) && (tryAgain || node.closest(notices))))
+        return true;
+    }
+    return false;
+  }
+
+  function emptyReply(): boolean {
+    if (provider !== MISTRAL_ID) return false;
+    const latest = messageNodes().at(-1);
+    if (!latest || latest.matches(userSelector) || latest.querySelector(proseSelector))
+      return false;
+    return [...latest.querySelectorAll('button,[role="button"]')].some(
+      button =>
+        visible(button) &&
+        !button.closest('pre,code') &&
+        /^(?:try again|retry|regenerate)$/i.test(
+          firstNonEmpty(button.getAttribute('aria-label'), text(button)).trim(),
+        ),
+    );
+  }
+
   function generating(status: Element | null | undefined = claudeStatus()): boolean {
-    return (
+    return generation(status ?? null).generating;
+  }
+
+  function generation(status: Element | null): { generating: boolean; stopKey: string } {
+    const buttons = stopButtons();
+    const button = stopButton(buttons);
+    const busy =
       Boolean(status) ||
       all('[data-is-streaming="true"]').some(node =>
         Boolean(node.closest(messageSelector) ?? node.querySelector(messageSelector)),
@@ -2597,26 +2710,8 @@ export function createAdapter(
         all(
           'pending-response, thinking-dots-animation, model-response[aria-busy="true"], model-response .response-container[aria-busy="true"], model-response [data-test-id="loading-spinner"], model-response .avatar_spinner_animation, model-response mat-spinner, model-response mat-progress-spinner, pending-response mat-progress-spinner',
         ).length > 0) ||
-      all('button,[role="button"]').some(
-        node =>
-          chrome(node) &&
-          !isDisabledElement(node) &&
-          node.getAttribute('aria-disabled') !== 'true' &&
-          [
-            node.getAttribute('data-testid'),
-            node.getAttribute('data-test-id'),
-            node.getAttribute('aria-label'),
-            getElementTitle(node),
-            text(node),
-          ].some(
-            label =>
-              typeof label === 'string' &&
-              /^(stop generating|stop response|stop streaming|stop-button|stop generation|stop)$/i.test(
-                label.trim(),
-              ),
-          ),
-      )
-    );
+      buttons.length > 0;
+    return { generating: busy, stopKey: button ? nodeKey(button) : '' };
   }
 
   function readInputValue(input: Element): string {
@@ -2814,6 +2909,11 @@ export function createAdapter(
     fill,
     send,
     generating,
+    generation,
+    stopKey,
+    stop,
+    interrupted,
+    emptyReply,
     accountChanged,
     usageLimit,
     composerControls,

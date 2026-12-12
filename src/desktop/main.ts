@@ -108,6 +108,7 @@ import {
 import { createDownloadedPreview } from './downloaded-preview.ts';
 import { createHistory, type HistoryController } from './history.ts';
 import { requestDecision } from './network-policy.ts';
+import { Reply } from './reply.ts';
 import { readSetup, saveSetup } from './setup.ts';
 import { installedStoragePaths, projectStoragePaths } from './storage.ts';
 import {
@@ -347,7 +348,10 @@ function publicState(): PublicState {
         resultKey: current.resultKey,
         resultHeight: current.resultHeight,
         composerReady: current.composerReady,
-        generating: current.generating,
+        generating: current.generating || current.reply.writing,
+        replyStatus: current.reply.status,
+        stopKey: current.verified ? current.reply.stopKey : '',
+        crashed: current.crashed,
         sending: current.sending,
         activity: current.verified && current.generating ? current.activity : '',
         usageLimit: current.verified ? current.usageLimit : '',
@@ -358,7 +362,7 @@ function publicState(): PublicState {
             ? current.submittedText
             : current.delivery?.missing
               ? current.delivery.text
-              : '',
+              : current.reply.recovery,
         deliveryIssue:
           current.deliveryIssue ||
           (needsResend ? 'Your ChatGPT account changed. Send your message again.' : ''),
@@ -1437,6 +1441,8 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
           ? stripResumePrefix(rawDeliveryText, target.prefix)
           : rawDeliveryText
         : '';
+    const recovery = restarted ? stripResumePrefix(target.reply.recovery, target.prefix) : '';
+    target.reply.reset(recovery, recovery ? target.reply.status : '');
     target.lastRawSnapshotTranscript = null;
     target.reloadPending = false;
     target.lastSubmittedStart = -1;
@@ -2378,6 +2384,7 @@ function detachView(): void {
     closePanel(old);
     current = null;
     clearTimeout(old.delivery?.timer);
+    old.reply.reset();
     shellContents?.send(IPC_CHANNELS.appUnmountProvider);
     if (!old.contents.isDestroyed()) old.contents.close();
   }
@@ -2666,6 +2673,13 @@ async function openProvider(
     liveKeys: {},
     sending: false,
     generating: false,
+    reply: new Reply(provider.id, notify => {
+      if (current !== target) return;
+      publish();
+      if (notify && target.verified && !target.deliveryIssue && !target.usageLimit) {
+        showReplyNotification(target);
+      }
+    }),
     activity: '',
     usageLimit: '',
     controls: [],
@@ -2871,6 +2885,7 @@ async function openProvider(
   contents.once('destroyed', () => {
     if (current !== target) return;
     clearTimeout(target.delivery?.timer);
+    target.reply.reset();
     closePanel(target);
     current = null;
     if (screen === 'provider') screen = 'home';
@@ -2881,7 +2896,10 @@ async function openProvider(
     closePanel(target);
     clearTimeout(target.delivery?.timer);
     target.delivery = null;
+    target.reply.pageStopped();
     target.crashed = true;
+    target.composerReady = false;
+    target.liveKeys = {};
     target.verified = false;
     target.loading = false;
     target.sending = false;
@@ -3046,6 +3064,24 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
   const expiresAt = Date.now() + 3000;
   let request: ProviderCommandRequest;
   switch (action) {
+    case 'stop': {
+      const value = rest[0];
+      if (
+        typeof value !== 'object' ||
+        value === null ||
+        !('key' in value) ||
+        !('expectedRouteKey' in value)
+      ) {
+        throw new Error('Invalid stop request.');
+      }
+      request = {
+        id,
+        action: 'stop',
+        value: { key: String(value.key), expectedRouteKey: String(value.expectedRouteKey) },
+        expiresAt,
+      };
+      break;
+    }
     case 'verify':
       request = { id, action: 'verify', expiresAt };
       break;
@@ -3146,9 +3182,13 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
     function finish(error?: string, data?: ProviderReplyData): void {
       if (delivery) delete delivery.onEcho;
       clearTimeout(timer);
+      target.contents.removeListener('render-process-gone', onGone);
       ipcMain.removeListener(IPC_CHANNELS.providerReply, onReply);
       if (error) reject(new Error(error.slice(0, 300)));
       else resolve(data);
+    }
+    function onGone(): void {
+      finish('The provider page stopped.');
     }
     function onReply(
       event: IpcMainEvent,
@@ -3182,6 +3222,7 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
         finish();
       };
     ipcMain.on(IPC_CHANNELS.providerReply, onReply);
+    target.contents.once('render-process-gone', onGone);
     target.contents.send(IPC_CHANNELS.providerCommand, request);
   });
 }
@@ -3362,17 +3403,9 @@ ipcMain.on(IPC_CHANNELS.providerResultHeight, (event, rawKey: unknown, rawHeight
 // Held at module scope so the click handler survives garbage collection.
 let replyNotification: Notification | null = null;
 
-function notifyReplyReady(target: LiveSession): void {
+function showReplyNotification(target: LiveSession): void {
   // Automated checks run with a hidden window and must not post to the user's desktop.
   if (hiddenCheck || visualCheck || reviewCheck) return;
-  // The provider sends the final reply text just after the state that ends generation.
-  // Waiting for it also skips short pauses where generation picks back up.
-  setTimeout(() => {
-    showReplyNotification(target);
-  }, 1000);
-}
-
-function showReplyNotification(target: LiveSession): void {
   if (current !== target || target.generating) return;
   if (!win || win.isDestroyed()) return;
   if (win.isFocused()) return;
@@ -3380,7 +3413,8 @@ function showReplyNotification(target: LiveSession): void {
   const provider = providerFor(target.record.provider).name;
   const named = target.record.title !== 'New conversation';
   const reply = target.record.messages.at(-1);
-  const replyText = reply?.role === 'assistant' ? reply.content.replace(/\s+/g, ' ').trim() : '';
+  if (reply?.role !== 'assistant') return;
+  const replyText = reply.content.replace(/\s+/g, ' ').trim();
   replyNotification?.close();
   replyNotification = new Notification({
     title: named ? target.record.title : provider,
@@ -3406,7 +3440,7 @@ ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
     return;
   }
   const value = parsed.data;
-  if (current.signInNavigation || current.pendingNavigation) return;
+  if (current.signInNavigation || current.pendingNavigation || current.crashed) return;
   if (
     current.reloadPending &&
     value.verified &&
@@ -3428,10 +3462,8 @@ ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
   }
   if (typeof value.accountChanged === 'boolean') current.accountChanged = value.accountChanged;
   if (typeof value.composerReady === 'boolean') current.composerReady = value.composerReady;
-  if (typeof value.generating === 'boolean') {
-    if (current.generating && !value.generating) notifyReplyReady(current);
-    current.generating = value.generating;
-  }
+  current.reply.observe(value);
+  if (typeof value.generating === 'boolean') current.generating = value.generating;
   current.activity = typeof value.activity === 'string' ? value.activity.slice(0, 180) : '';
   const prevLimit = current.usageLimit;
   current.usageLimit =
@@ -3913,6 +3945,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       );
       return;
     }
+    const previousMessages = target.sessionMessages;
     target.sessionMessages = nextSessionMessages;
     target.record.messages = merged;
     const retryAnswered =
@@ -3956,6 +3989,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         target.sending = false;
       }
     }
+    target.reply.snapshot(previousMessages, target.sessionMessages, Boolean(target.delivery));
     target.liveKeys = {};
     target.turnKeys = rows.map((row, i) => {
       if ('previous' in row) return candidateKeys[row.previous] ?? null;
@@ -4294,6 +4328,20 @@ const actionHandlers: ActionHandlers = {
     await shell.openExternal(url);
     return undefined;
   },
+  stop: async payload => {
+    const target = current;
+    if (
+      screen !== 'provider' ||
+      !target?.verified ||
+      target.record.id !== payload.id ||
+      !target.generating ||
+      target.reply.stopKey !== payload.key
+    ) {
+      throw new Error('This reply can’t be stopped.');
+    }
+    await providerCommand(target, 'stop', { key: payload.key, expectedRouteKey: target.nativeKey });
+    return undefined;
+  },
   send: async payload => {
     const target = current;
     if (target && !target.contents.isDestroyed()) {
@@ -4364,6 +4412,7 @@ const actionHandlers: ActionHandlers = {
     target.sentAt = Date.now();
     target.sentDocumentVersion = target.documentVersion;
     target.submittedText = payload.text;
+    const restoreReply = target.reply.begin(payload.text);
     target.accountChanged = false;
     target.sending = true;
     target.deliveryIssue = '';
@@ -4379,6 +4428,7 @@ const actionHandlers: ActionHandlers = {
       }
       const msg = errorMessage(error);
       if (msg !== 'The private chat didn’t respond.') {
+        restoreReply();
         target.delivery = null;
         target.sending = false;
         target.deliveryIssue ||= msg;
@@ -4792,6 +4842,8 @@ async function dispatch(
       return actionHandlers.source(parsed.payload);
     case 'send':
       return actionHandlers.send(parsed.payload);
+    case 'stop':
+      return actionHandlers.stop(parsed.payload);
     case 'widget-control':
       return actionHandlers['widget-control'](parsed.payload);
     case 'control-options':

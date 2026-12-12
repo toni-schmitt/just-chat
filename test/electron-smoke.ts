@@ -206,6 +206,7 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         }
         if ('value' in box) box.value = ''; else box.textContent = '';
         const answer = document.createElement(isGemini ? 'model-response' : 'div');
+        if (window.fixtureStream) { window.fixtureStream(answer); return; }
         if (sharedTurn) {
           const turn = document.createElement('div');
           turn.dataset.talvtTurnState = '';
@@ -394,6 +395,223 @@ const rectSchema = z.object({
   height: z.number(),
 });
 const stringArraySchema = z.array(z.string());
+
+async function checkInterruptedReplies(
+  provider: ProviderId,
+  { dispatch, current, state, archive, shellContents }: SmokeContext,
+): Promise<void> {
+  const notice =
+    provider === CLAUDE_ID
+      ? '<span role="status">Checking for a response…</span>'
+      : provider === CHATGPT_ID
+        ? '<div role="alert">Connection interrupted. Waiting for the complete answer</div>'
+        : provider === MISTRAL_ID
+          ? '<div role="alert">You appear to be offline. Please try again later. <button>Retry</button></div>'
+          : '<button>Try again</button>';
+  const stopLabel =
+    provider === CHATGPT_ID
+      ? 'Stop'
+      : provider === MISTRAL_ID
+        ? 'Stop generation'
+        : 'Stop response';
+  const click = (selector: string) =>
+    evalVoid(shellContents, `document.querySelector(${JSON.stringify(selector)}).click()`);
+  const shell = (expression: string) => evalBool(shellContents, expression);
+  const draft = () => evalString(shellContents, 'document.querySelector("#chat-draft").value');
+  const progress = () =>
+    evalSchema(shellContents, COMPOSER_PROGRESS_SCRIPT, composerProgressSchema);
+  const send = async (text: string): Promise<void> => {
+    await evalVoid(
+      shellContents,
+      `(() => {
+      const input = document.querySelector('#chat-draft');
+      input.value = ${JSON.stringify(text)};
+      input.dispatchEvent(new Event('input'));
+      if (document.querySelector('.send-chat').disabled) throw Error('Send disabled');
+      input.form.requestSubmit();
+    })()`,
+    );
+  };
+  const idle = `document.querySelector('.typing-row').hidden &&
+      document.querySelector('.reply-timer').textContent === '' &&
+      document.querySelector('#stop-reply').hidden`;
+  const problem = async (message: string, prompt: string): Promise<void> => {
+    await until(
+      () =>
+        state().current?.missingMessage === prompt &&
+        shell(`${idle} &&
+      document.querySelector('#chat-status').textContent === ${JSON.stringify(message)} &&
+      document.querySelector('#reply-state').textContent !== 'Reply complete' &&
+      !document.querySelector('#edit-missing').hidden`),
+      `${provider} shows ${message} and offers the prompt`,
+    );
+  };
+  const complete = async (answer: string): Promise<void> => {
+    await until(
+      () =>
+        state().current?.messages.at(-1)?.content === answer &&
+        shell(`${idle} && document.querySelector('#reply-state').textContent === 'Reply complete' &&
+      document.querySelector('.chat-turn:last-of-type').textContent.includes(${JSON.stringify(answer)}) &&
+      !document.querySelector('#chat-status').textContent && document.querySelector('#edit-missing').hidden`),
+      `${provider} finishes with ${answer}`,
+    );
+  };
+  await dispatch('new', { provider });
+  const session = current();
+  assert.ok(session);
+  const { contents } = session;
+  const ready = () => session.verified && session.composerReady && !session.loading;
+  await until(ready, `${provider} is ready for interruptions`);
+  await evalVoid(
+    contents,
+    `
+    window.fixtureDelay = 0;
+    window.fixtureStream = answer => {
+      const stop = document.createElement('button');
+      stop.id = 'native-stop';
+      stop.setAttribute('aria-label', ${JSON.stringify(stopLabel)});
+      if (isGemini) stop.className = 'send-button stop';
+      stop.onclick = () => stop.remove();
+      document.body.append(stop);
+      if (!isGemini) answer.dataset.messageAuthorRole = 'assistant';
+      if (!window.thinkingOnly) answer.innerHTML = '<div class="markdown">First line</div>';
+      document.querySelector('#messages').append(answer);
+      window.chunk = value => answer.firstElementChild.textContent = value;
+      window.disconnect = () => {
+        stop.remove();
+        document.body.insertAdjacentHTML('beforeend', '<section id="notice">' + ${JSON.stringify(notice)} + '</section>');
+      };
+      window.reconnect = () => {
+        document.querySelector('#notice').remove();
+        document.body.append(stop);
+      };
+      window.endEmpty = () => {
+        answer.innerHTML = '<button>Thought for 1s</button><button aria-label="Try again"></button><button aria-label="Copy"></button><button aria-label="Read aloud"></button>';
+        stop.remove();
+      };
+    };
+    void 0;`,
+  );
+  const writing = async (): Promise<void> => {
+    await until(
+      () =>
+        state().current?.messages.at(-1)?.content === 'First line' &&
+        shell(`
+      !document.querySelector('#stop-reply').hidden && document.querySelector('#reply-state').textContent === 'Writing a reply'`),
+      `${provider} offers Stop during the reply`,
+    );
+  };
+  for (const prompt of ['First question', 'Follow-up question']) {
+    await send(prompt);
+    await writing();
+    const start = await progress();
+    assert.ok(start.visible && start.placed && start.single && start.animated);
+    await until(
+      async () => (await progress()).elapsed !== start.elapsed,
+      `${provider} advances the timer`,
+    );
+    await evalVoid(contents, 'window.disconnect()');
+    await problem('Reply interrupted.', prompt);
+    await evalVoid(contents, "window.chunk('Buffered line')");
+    await until(
+      () => state().current?.messages.at(-1)?.content === 'Buffered line',
+      `${provider} captures buffered text`,
+    );
+    await problem('Reply interrupted.', prompt);
+    await evalVoid(contents, "window.reconnect(); window.chunk('More lines')");
+    await until(
+      async () =>
+        state().current?.messages.at(-1)?.content === 'More lines' && (await progress()).visible,
+      `${provider} resumes the reply without another send`,
+    );
+    await evalVoid(contents, "document.querySelector('#native-stop').remove()");
+    if (provider === GEMINI_ID) {
+      await new Promise(resolve => setTimeout(resolve, 900));
+      assert.ok((await progress()).visible, 'Gemini still has lines to render');
+      await evalVoid(contents, "window.chunk('Penultimate line')");
+      await new Promise(resolve => setTimeout(resolve, 1300));
+      assert.ok((await progress()).visible, 'each new line extends the wait');
+    }
+    await evalVoid(contents, "window.chunk('Last line')");
+    await complete('Last line');
+    assert.equal(session.sessionMessages.filter(m => m.content === prompt).length, 1);
+  }
+  for (const mode of ['unified', 'original']) {
+    const prompt = 'Stop in ' + mode;
+    await send(prompt);
+    await writing();
+    if (mode === 'original') {
+      await click('[data-action="view-mode"][data-mode="original"]');
+      await until(() => session.panel === 'original', 'Original opens');
+      await evalVoid(contents, "document.querySelector('#native-stop').click()");
+      await click('[data-action="view-mode"][data-mode="unified"]');
+    } else {
+      for (const screen of ['home', 'privacy', 'archive'] as const) {
+        await dispatch('screen', { screen });
+        await until(
+          () => shell("document.querySelector('.reply-timer').textContent === ''"),
+          `${provider} stops the hidden clock on ${screen}`,
+        );
+        await dispatch('screen', { screen: 'provider' });
+        await writing();
+      }
+      await click('#stop-reply');
+    }
+    await problem('Reply stopped.', prompt);
+    assert.equal(session.sessionMessages.at(-1)?.content, 'First line');
+    assert.ok(!(await evalBool(contents, "Boolean(document.querySelector('#native-stop'))")));
+  }
+  await evalVoid(contents, 'window.thinkingOnly = true');
+  await send('Empty answer');
+  await until(
+    () =>
+      Boolean(
+        state().current?.stopKey && state().current?.messages.at(-1)?.content === 'Empty answer',
+      ),
+    'provider starts thinking',
+  );
+  await evalVoid(contents, 'window.endEmpty()');
+  await problem('No reply arrived.', 'Empty answer');
+  await session.pending;
+  assert.equal((await archive.get(session.record.id)).messages.at(-1)?.role, 'user');
+
+  await dispatch('new', { provider });
+  const fresh = current();
+  assert.ok(fresh);
+  const page = fresh.contents;
+  const loaded = () => fresh.verified && fresh.composerReady && !fresh.loading;
+  await until(loaded, `${provider} ready for page failure`);
+  for (const prompt of ['Recover first', 'Recover follow-up']) {
+    const before: ConversationRecord['messages'] = [...fresh.record.messages];
+    const id: ConversationId = fresh.record.id;
+    await evalVoid(page, 'window.fixtureDelay = 30000');
+    await send(prompt);
+    await until(() => fresh.sending, 'send in progress');
+    await new Promise(resolve => setTimeout(resolve, 150));
+    page.forcefullyCrashRenderer();
+    await until(() => fresh.crashed, 'fixture renderer stopped');
+    await dispatch('screen', { screen: 'provider' });
+    await problem('The provider page stopped.', prompt);
+    assert.ok(
+      await shell(`!document.querySelector('#recover-chat').hidden &&
+        document.querySelector('#recover-chat').textContent === 'Reload provider'`),
+    );
+    await click('#recover-chat');
+    await until(loaded, `${provider} reloads without sending`);
+    await problem('Reply interrupted.', prompt);
+    assert.equal(await draft(), '');
+    assert.equal(await evalNumber(page, "document.querySelector('#messages').children.length"), 0);
+    if (before.length) assert.deepEqual((await archive.get(id)).messages, before);
+    else assert.ok(!(await archive.list()).some(item => item.id === id));
+    await click('#edit-missing');
+    assert.equal(await draft(), prompt);
+    const reply = before.length ? 'Follow-up recovered' : 'First recovered';
+    await evalVoid(page, `window.fixtureDelay = 0; window.fixtureReply = ${JSON.stringify(reply)}`);
+    await click('.send-chat');
+    await complete(reply);
+    assert.equal(fresh.record.messages.filter(message => message.content === prompt).length, 1);
+  }
+}
 
 async function checkRepeatedReplyControls({
   dispatch,
@@ -1282,6 +1500,12 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     'Appearance controls persist all three modes, update native chrome, and follow emulated system scheme changes.',
   );
 
+  for (const provider of PROVIDER_IDS) {
+    await checkInterruptedReplies(provider, context);
+    results.push(
+      `${provider} resumes interrupted replies, stops in both views and recovers after a page crash.`,
+    );
+  }
   await checkRepeatedReplyControls({ dispatch, current, archive });
   await checkSavedRepeat({ dispatch, current });
   results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');
