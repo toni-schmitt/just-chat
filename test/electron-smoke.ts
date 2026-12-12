@@ -1348,14 +1348,17 @@ async function checkFormattedDelivery(
     );
     await check();
 
-    await openSavedChat({ shellContents, historyView }, record);
-    assert.deepEqual(
-      await evalUnknown(
-        shellContents,
-        "[...document.querySelectorAll('.transcript-text')].map(row => row.textContent)",
-      ),
-      expected,
-    );
+    const checkHistory = async (rows: string[]): Promise<void> => {
+      await openSavedChat({ shellContents, historyView }, record);
+      assert.deepEqual(
+        await evalUnknown(
+          shellContents,
+          "[...document.querySelectorAll('.transcript-turn .transcript-text')].map(row => row.textContent)",
+        ),
+        rows,
+      );
+    };
+    await checkHistory(expected);
     await evalVoid(shellContents, "document.querySelector('[data-action=resume]').click()");
     await until(() => Boolean(current()?.baseline.length), 'Claude reopens the saved conversation');
     const resumed = current();
@@ -1430,10 +1433,12 @@ async function checkFormattedDelivery(
       content: question,
       includedMessages: expected.length,
     });
+    const continued = [...expected, question, 'DONE'];
     assert.deepEqual(
       saved.messages.map(m => m.content),
-      [...expected, question, 'DONE'],
+      continued,
     );
+    await checkHistory(continued);
   }
 }
 
