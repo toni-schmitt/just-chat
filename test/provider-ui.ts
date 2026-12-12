@@ -21,6 +21,7 @@ import {
   evalVoid,
 } from './eval-helpers.ts';
 import { editInlineResult, type UntilFn } from './inline-result.ts';
+import { checkDiagramKeyboard } from './keyboard-check.ts';
 
 const pointSchema = z.object({ x: z.number(), y: z.number() });
 const hostedFrameSchema = z.object({ x: z.number(), y: z.number(), url: z.string() });
@@ -869,6 +870,8 @@ async function checkUnifiedElements(
     () => evalBool(shell, `!${root}.querySelector('dialog.diagram-view')`),
     `${provider} closes expanded diagram modal`,
   );
+
+  await checkDiagramKeyboard(shell, until, root, provider);
 
   // Interactive switch, textarea, select, range slider forwarding
   await evalVoid(shell, `${root}.querySelector('#u-switch').click()`);
