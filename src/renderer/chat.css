@@ -67,9 +67,6 @@
 .answer-body :is(p, ul, ol, blockquote) {
   margin: 0.55em 0;
 }
-.answer-body p {
-  white-space: pre-line;
-}
 .answer-body blockquote {
   border-left: 3px solid var(--border);
   padding: 2px 0 2px 14px;

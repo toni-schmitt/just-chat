@@ -5,7 +5,7 @@ export const program = 'if ready:\n    print("hi")';
 
 // Reduced provider markup. ChatGPT renders runnable code in a CodeMirror editor.
 export function formattedReply(provider: ProviderId): string {
-  const verse = `<p style="white-space:pre-wrap">${provider === CLAUDE_ID ? poem.replaceAll('\n', '<br>') : poem}</p>`;
+  const verse = `<p style="white-space:pre-wrap">${provider === CLAUDE_ID ? poem.replaceAll('\n', '<br>') : poem}</p><p style="white-space:normal">One\nline<br>\nNext line</p>`;
   const header =
     '<div class="code-header"><span>Python</span><button aria-label="Copy code">Copy</button></div>';
   if (provider === CHATGPT_ID) {

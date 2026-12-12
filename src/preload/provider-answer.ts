@@ -4,6 +4,7 @@ import { codeLanguage, type CodeBlock } from './code-block.ts';
 import {
   getElementInnerText,
   isElement,
+  isHTMLElement,
   isHTMLAnchorElement,
   isHTMLIFrameElement,
   isTextNode,
@@ -42,6 +43,24 @@ export function readAnswer(
       if (depth > 38) {
         if (node.textContent.trim()) state.truncated = true;
         return [];
+      }
+      // Only turn newlines into breaks where the provider displays them.
+      // Other newlines can be indentation, including the one after a br.
+      const parent = node.parentElement;
+      if (parent && node.data.includes('\n') && !parent.closest('pre,code')) {
+        const view = parent.ownerDocument.defaultView;
+        const whiteSpace =
+          typeof view?.getComputedStyle === 'function'
+            ? view.getComputedStyle(parent).whiteSpace
+            : isHTMLElement(parent)
+              ? parent.style.whiteSpace
+              : '';
+        if (/^(pre|pre-line|pre-wrap|break-spaces)$/.test(whiteSpace)) {
+          const lines = node.data.split('\n', budget.remaining + 2);
+          budget.remaining -= (lines.length - 1) * 2;
+          if (budget.remaining < 0) return [];
+          return lines.flatMap((line, i) => (i ? [{ tag: 'br', children: [] }, line] : [line]));
+        }
       }
       return [node.textContent];
     }

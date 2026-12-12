@@ -596,12 +596,9 @@ void test('paragraph lines and labeled code survive without provider controls', 
     assert.ok(reply.content.includes(program), reply.content);
     assert.deepEqual(reply.format[0], {
       tag: 'p',
-      children:
-        provider === CLAUDE_ID
-          ? poem
-              .split('\n')
-              .flatMap((line, i) => (i ? [{ tag: 'br', children: [] }, line] : [line]))
-          : [poem],
+      children: poem
+        .split('\n')
+        .flatMap((line, i) => (i ? [{ tag: 'br', children: [] }, line] : [line])),
     });
     assert.doesNotMatch(reply.content, /Run|Edit code|Copy|Python/i);
     const blocks = reply.format.filter(node => typeof node !== 'string' && node.tag === 'pre');

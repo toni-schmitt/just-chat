@@ -556,6 +556,7 @@ async function checkAnswerFormat(
       return [
         p.innerText,
         String(Math.round(p.getBoundingClientRect().height / parseFloat(getComputedStyle(p).lineHeight))),
+        answer.querySelectorAll('p')[1]?.innerText ?? '',
         answer.querySelector('.chat-code-head')?.firstChild?.textContent.toLowerCase() ?? '',
         answer.querySelector('.chat-code pre')?.innerText ?? '',
         String(answer.innerText.match(/python/gi)?.length),
@@ -564,7 +565,11 @@ async function checkAnswerFormat(
     })()`,
       stringArraySchema,
     );
-    assert.deepEqual(body, [poem, '4', 'python', program, '1', '1'], `${provider} in ${selector}`);
+    assert.deepEqual(
+      body,
+      [poem, '4', 'One line\nNext line', 'python', program, '1', '1'],
+      `${provider} in ${selector}`,
+    );
   };
   await checkBody('.chat-thread');
   const copied = await evalSchema(
