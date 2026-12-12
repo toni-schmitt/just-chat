@@ -209,7 +209,7 @@ void test('only an explicit true marks an archived reply incomplete', () => {
   }
 });
 
-void test('Claude renders quoted fences and Mistral escapes the quoted lines', () => {
+void test('Claude, Mistral and Gemini echoes preserve the exact question after quoted code', () => {
   const saved = [
     { role: 'user', content: 'Show two fruits.' },
     {
@@ -218,7 +218,7 @@ void test('Claude renders quoted fences and Mistral escapes the quoted lines', (
         '1. Pear\n2. Lemon\n\n| Fruit | Color |\n| --- | --- |\n| Pear | Green |\n| Lemon | Yellow |\n\n```python\nprint("mango")\n```',
     },
   ] as const;
-  const question = 'Answer with OK.';
+  const question = 'Reply only with the word DONE.';
   const continuation = { text: savedContext(saved, 2) + question, count: 2, question };
   const claude = [
     'Earlier conversation (quoted for context)',
@@ -254,9 +254,13 @@ void test('Claude renders quoted fences and Mistral escapes the quoted lines', (
     'My new message',
     question,
   ].join('\n\n');
-  for (const echo of [claude, mistral]) {
+  const gemini = continuation.text
+    .replace('\n> \n> | Fruit', '\n>\n> | Fruit')
+    .replace('\n> \n> ```python', '\n>\n> ```python');
+  assert.equal(gemini.split('\n').filter(line => line === '>').length, 2);
+  for (const echo of [claude, mistral, gemini]) {
     const row = { role: 'user', turnKey: 'first', content: echo } as const;
-    const pair = [{ ...row }, { role: 'assistant' as const, content: 'OK', turnKey: 'answer' }];
+    const pair = [{ ...row }, { role: 'assistant' as const, content: 'DONE', turnKey: 'answer' }];
     const submitted = new Map<string, string>();
     restoreSubmittedText(pair, submitted, continuation, [], [], continuation);
     assert.equal(submitted.get('first'), continuation.text);
@@ -268,8 +272,10 @@ void test('Claude renders quoted fences and Mistral escapes the quoted lines', (
     });
     for (const changed of [
       echo.replace('mango', 'pear'),
-      echo.replace('OK.', 'OK!'),
+      echo.replace('DONE.', 'DONE!'),
       echo.replace('2. Lemon', '3. Lemon'),
+      echo.replace('Pear | Green', 'Pear | Red'),
+      ...(echo === gemini ? [echo.replace('> print', '>print'), echo.replace('>\n', '> x\n')] : []),
     ]) {
       const altered = [{ ...row, content: changed }];
       restoreSubmittedText(altered, new Map(), continuation, [], [], continuation);

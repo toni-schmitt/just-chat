@@ -192,8 +192,14 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         document.querySelector('#private-label')?.removeAttribute('hidden');
         const body = document.createElement('div'); body.className = 'query-text';
         const sr = document.createElement('h5'); sr.className = 'cdk-visually-hidden'; sr.textContent = 'You said ' + userText;
-        const line = document.createElement('p'); line.className = 'query-text-line'; line.textContent = userText;
-        body.append(sr, line);
+        body.append(sr);
+        for (const value of window.fixtureQueryLines ? userText.split('\\n') : [userText]) {
+          const line = document.createElement('p');
+          line.className = 'query-text-line';
+          if (window.fixtureQueryLines) line.style.whiteSpace = 'pre-wrap';
+          line.textContent = value;
+          body.append(line);
+        }
         user.append(body);
       } else if (sharedTurn) {
         root.classList.add('thread-scroll-container');
@@ -1212,7 +1218,7 @@ async function checkRepeatedReplyControls({
 
 async function checkAnswerFormat(
   provider: ProviderId,
-  { dispatch, current, historyView, shellContents, developmentRoot }: SmokeContext,
+  { dispatch, current, state, historyView, shellContents, developmentRoot }: SmokeContext,
 ): Promise<void> {
   await dispatch('new', { provider });
   const session = current();
@@ -1399,6 +1405,7 @@ async function checkAnswerFormat(
   );
   assert.ok(preview.includes(answer.replaceAll('\n', '\n> ')));
   await evalVoid(resumed.contents, "window.received = []; window.fixtureReply = 'Received'");
+  if (provider === GEMINI_ID) await evalVoid(resumed.contents, 'window.fixtureQueryLines = true');
   if (provider === CLAUDE_ID) await useClaudeParagraphs(resumed.contents, 1);
   const followUp = 'Show  another example.';
   await dispatch('send', {
@@ -1414,6 +1421,13 @@ async function checkAnswerFormat(
     preview + followUp,
   ]);
   assert.equal(resumed.deliveryIssue, '');
+  assert.equal(state().current?.missingMessage, '', `${provider} does not offer a false edit`);
+  if (provider === GEMINI_ID) {
+    assert.equal(
+      resumed.lastRawSnapshotTranscript?.[0]?.[1],
+      preview.replaceAll('\n> \n', '\n>\n') + followUp,
+    );
+  }
   assert.deepEqual(resumed.record.messages[2], {
     role: 'user',
     content: followUp,

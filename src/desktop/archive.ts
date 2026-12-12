@@ -162,6 +162,8 @@ function matchesReflowedContext(echo: string, { text, question }: Continuation):
   }
   // Inline code in the question also disables whitespace folding for the full prompt.
   if (!text.includes('`')) return false;
+  // Gemini trims the space after the marker on an otherwise empty quoted line.
+  if (echo.includes('\n>\n') && matches(prefix.replace(/^> $/gm, '>'))) return true;
   // Gemini can collapse the quote into one paragraph. Claude can put each
   // line in a separate paragraph or render the entire quote and its code.
   if (matches(prefix.replace(/\s+/g, ' '))) return true;
