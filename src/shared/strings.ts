@@ -4,6 +4,9 @@ export function blockedSaveNotice(name: string): string {
 
 export const blockedSendNotice = 'Sending was blocked. Check private mode before sending again.';
 
+export const languageNotice =
+  'Unified view needs English controls. Open the website and choose English as the display language.';
+
 export const downloadNotice =
   'Just Chat can’t save downloads. Ask for the file contents in the chat to copy them.';
 export const previewError = 'Couldn’t open that file. Try again.';

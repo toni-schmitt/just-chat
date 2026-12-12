@@ -1189,6 +1189,7 @@ if (
       subtree: true,
       attributes: true,
       attributeFilter: [
+        'lang',
         'aria-pressed',
         'aria-checked',
         'aria-selected',

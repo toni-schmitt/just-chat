@@ -12,6 +12,7 @@ import {
   type CurrentSessionState,
 } from '../shared/models.ts';
 import { type ProviderConfig } from '../shared/providers.ts';
+import { languageNotice } from '../shared/strings.ts';
 
 function replyIssue(chat: CurrentSessionState): string {
   if (chat.crashed) return 'The website stopped responding. Choose Reload website to continue.';
@@ -333,6 +334,7 @@ interface ChatProblem {
   badge: string;
   message: string;
   action: 'reload' | 'original' | 'recovery' | null;
+  recoveryLabel?: string;
 }
 
 // The last request can fail while the current page is still ready for a retry.
@@ -377,6 +379,13 @@ function chatProblem(chat: CurrentSessionState, name: string): ChatProblem | nul
       };
     case 'sign-in':
       return { badge: 'Sign in', message: `Sign in to ${name} to continue.`, action: 'recovery' };
+    case 'language':
+      return {
+        badge: 'English required',
+        message: languageNotice,
+        action: 'recovery',
+        recoveryLabel: 'Open website',
+      };
     case 'consent':
       return {
         badge: 'Review choices',
@@ -1376,7 +1385,9 @@ export function createChat(
       } else {
         const mode = action ?? 'recovery';
         recoverEl.textContent =
-          mode === 'original' ? 'Open Original view' : (problem?.badge ?? 'Open website');
+          mode === 'original'
+            ? 'Open Original view'
+            : (problem?.recoveryLabel ?? problem?.badge ?? 'Open website');
         delete recoverEl.dataset['action'];
         recoverEl.onclick = () => {
           void panel(mode);

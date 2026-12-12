@@ -4,7 +4,12 @@ import { CHATGPT_ID, CLAUDE_ID, GEMINI_ID, MISTRAL_ID, type ProviderId } from '.
 import { type ProviderStatePayload } from '../shared/ipc.ts';
 import { listText } from '../shared/message-text.ts';
 import { nativeConversationKey } from '../shared/providers.ts';
-import { firstNonEmpty, matchesRenderedPrompt, matchesSubmittedText } from '../shared/strings.ts';
+import {
+  firstNonEmpty,
+  languageNotice,
+  matchesRenderedPrompt,
+  matchesSubmittedText,
+} from '../shared/strings.ts';
 import {
   DELIVERY_TIMEOUT_MS,
   type ComposerControl,
@@ -37,6 +42,8 @@ import {
   tryShowPopover,
 } from './dom-guards.ts';
 import { readAnswer } from './provider-answer.ts';
+
+const languageNames = new Intl.DisplayNames(['en'], { type: 'language', fallback: 'none' });
 
 interface PrivateStateInfo {
   readonly verified: boolean;
@@ -514,7 +521,20 @@ export function createAdapter(
       ).some(chrome)
     )
       return 'sign-in';
-    return '';
+    return unsupportedLanguage() ? 'language' : '';
+  }
+
+  function unsupportedLanguage(): boolean {
+    const tag = doc.documentElement.getAttribute('lang')?.trim();
+    if (!tag) return false;
+    try {
+      const language = new Intl.Locale(tag).language;
+      // Mixed, nonlinguistic and unknown tags don't identify the language of the controls.
+      if (!language || ['en', 'mul', 'zxx'].includes(language)) return false;
+      return languageNames.of(language) !== undefined;
+    } catch {
+      return false;
+    }
   }
 
   function enablePrivate(): boolean {
@@ -3524,6 +3544,7 @@ export function createAdapter(
     }
     if (generating()) throw new Error('Wait for the current reply to finish.');
     if (!privateState().verified) throw new Error('Private mode is not verified.');
+    if (unsupportedLanguage()) throw new Error(languageNotice);
     const initialLimit = usageLimit();
     if (initialLimit) throw new Error(initialLimit);
     const original = composer();
@@ -3553,6 +3574,7 @@ export function createAdapter(
         inserted = editorState();
         return true;
       });
+      if (unsupportedLanguage()) throw new Error(languageNotice);
     } catch (error: unknown) {
       // Undo only the text we inserted, never a later edit in Original view.
       if (routeStillMatches() && privateState().verified && original === composer()) {

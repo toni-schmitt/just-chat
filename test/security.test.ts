@@ -58,6 +58,11 @@ void test('Electron main, history, and downloaded preview preserve hard security
   assert.match(historySrc, /event\.senderFrame !== view\.webContents\.mainFrame/);
   assert.match(historySrc, /event\.senderFrame\.url !== pageURL/);
 
+  // Electron's fixture protocol runs before Chromium adds Accept-Language.
+  const providerSession = /function getSession\(.*?\n\}/s.exec(mainSrc)?.[0] ?? '';
+  assert.ok(providerSession.includes('const ses = session.fromPartition(partition,'));
+  assert.ok(providerSession.includes("ses.setUserAgent(ses.getUserAgent(), 'en-US,en')"));
+
   // No runtime .toString() codegen in main, widget-frames, or build script.
   assert.doesNotMatch(mainSrc, /hasAccountControl\.toString\(\)/);
   assert.doesNotMatch(widgetFramesSrc, /installRelay\.toString\(\)/);

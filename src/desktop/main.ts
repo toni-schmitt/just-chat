@@ -717,6 +717,8 @@ function getSession(provider: ProviderConfig): Session {
   const ses = session.fromPartition(partition, { cache: false });
   if (!configuredSessions.has(partition)) {
     configuredSessions.add(partition);
+    // The adapter recognizes English controls. Set Accept-Language before creating any views.
+    ses.setUserAgent(ses.getUserAgent(), 'en-US,en');
     ses.setPermissionRequestHandler((_contents, _permission, callback) => {
       callback(false);
     });
@@ -3730,9 +3732,11 @@ ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
     return;
   }
   if (value.pageIssue !== undefined) {
+    const signingIn = !value.verified && current.nativeKey.startsWith('auth:');
     current.pageIssue =
-      value.pageIssue ||
-      (!value.verified && current.nativeKey.startsWith('auth:') ? 'sign-in' : '');
+      signingIn && (!value.pageIssue || value.pageIssue === 'language')
+        ? 'sign-in'
+        : value.pageIssue;
   }
   if (
     current.reloadPending &&
