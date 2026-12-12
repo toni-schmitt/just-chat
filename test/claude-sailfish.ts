@@ -110,7 +110,7 @@ export async function clickAt(
   }
 }
 
-async function clickElement(contents: WebContents, expression: string): Promise<void> {
+export async function clickElement(contents: WebContents, expression: string): Promise<void> {
   await clickAt(contents, await controlPoint(contents.mainFrame, expression));
 }
 

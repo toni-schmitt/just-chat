@@ -309,6 +309,11 @@ function updateWidget(slot: HTMLElement, view: CurrentSessionState): boolean {
   if (!key) return false;
   const packet = widgetLayouts.get(key);
   let host = findWidgetHost(slot);
+  // Keep the last rendered result in place while the provider waits for a decision.
+  if (host) {
+    host.inert = Boolean(view.overlay);
+    if (view.overlay) return true;
+  }
   // A provider rebind can report its parked viewport before the chat column
   // has a size. Never replace a correctly wrapped card with that first layout.
   if (
@@ -769,7 +774,7 @@ function render(next: PublicState): void {
   );
   setHidden(
     '[data-action="paste-link"]',
-    !active || p?.id !== CLAUDE_ID || active.verified,
+    !active || p?.id !== CLAUDE_ID || active.verified || Boolean(active.overlay),
     toolbarActions,
   );
   const prepareBtn = toolbarActions.querySelector('[data-action="prepare"]');
@@ -792,11 +797,13 @@ function render(next: PublicState): void {
     chatUI.update(active, p);
     if (!active.panel) lastBounds = '';
     const waitingFor = p.privateName === 'Temporary' ? 'Temporary Chat' : p.privateName;
-    const label = active.verified
-      ? `${p.privateName} detected`
-      : active.checkingAfterSend
-        ? 'Checking native private mode'
-        : `Waiting for ${waitingFor}`;
+    const label = active.overlay
+      ? active.evidence
+      : active.verified
+        ? `${p.privateName} detected`
+        : active.checkingAfterSend
+          ? 'Checking native private mode'
+          : `Waiting for ${waitingFor}`;
     if (statusLabel.textContent !== label) {
       statusLabel.textContent = label;
       statusIcon.innerHTML = icon(active.verified ? 'shield' : 'lock');
