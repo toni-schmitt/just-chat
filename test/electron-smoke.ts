@@ -51,6 +51,7 @@ import {
   evalVoid,
 } from './eval-helpers.ts';
 import { editInlineResult, readInlineResult } from './inline-result.ts';
+import { linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
 import { checkProviderOverlay } from './provider-overlays.ts';
 import { checkFileAndDiagram } from './provider-ui.ts';
 import { checkWidgetHandoff } from './widget-check.ts';
@@ -1028,9 +1029,35 @@ async function checkEditorChanges(
   );
 }
 
+async function openSavedChat(
+  { shellContents, historyView }: Pick<SmokeContext, 'shellContents' | 'historyView'>,
+  record: ConversationRecord,
+): Promise<void> {
+  await evalVoid(shellContents, "document.querySelector('#history-toggle').click()");
+  const selector = `.history-row[data-id="${record.id}"]`;
+  await until(async () => {
+    const view = historyView();
+    return Boolean(
+      view?.getVisible() &&
+      (await evalBool(view.webContents, `Boolean(document.querySelector('${selector}'))`)),
+    );
+  }, `${record.provider} finds saved conversation`);
+  const view = historyView();
+  assert.ok(view);
+  await evalVoid(view.webContents, `document.querySelector('${selector}').click()`);
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        `document.querySelector('.transcript-heading h2')?.textContent === ${JSON.stringify(record.title)}`,
+      ),
+    'opens saved conversation',
+  );
+}
+
 async function checkFormattedDelivery(
   provider: ProviderId,
-  { dispatch, current, state, shellContents, archive }: SmokeContext,
+  { dispatch, current, state, shellContents, archive, historyView }: SmokeContext,
 ): Promise<void> {
   await dispatch('new', { provider });
   const session = current();
@@ -1054,7 +1081,12 @@ async function checkFormattedDelivery(
         user.dataset.messageAuthorRole = 'user';
         user.style.whiteSpace = 'pre-wrap';
         const echo = draft.length > 10240 ? draft.slice(0, 10240) : draft.replace(/[\x60*]/g, '').replace('[guide](https://example.org)', 'guide');
-        if (${String(provider === CLAUDE_ID)} && echo.includes('\\n\\n')) {
+        if (draft === ${JSON.stringify(mixedPrompt)}) {
+          user.dataset.testid = 'user-message';
+          user.innerHTML = '<span></span><div><p>Here is a formatting sample: Run **<code>npm test</code>** now. Keep **bold**text. Read <strong>a <em>short</em> note</strong>. Keep ***<code>my_var_name</code>***. Reply with only the word DONE.</p></div>';
+        } else if (draft === ${JSON.stringify(linkPrompt)}) {
+          user.innerHTML = 'Here is another formatting sample: Rename <code>my_var_name</code>. A <a href="https://example.com">link</a> follows. Reply only DONE.';
+        } else if (${String(provider === CLAUDE_ID)} && echo.includes('\\n\\n')) {
           user.dataset.testid = 'user-message';
           for (const paragraph of echo.split('\\n\\n')) {
             const block = document.createElement('p');
@@ -1193,7 +1225,8 @@ async function checkFormattedDelivery(
   }
   // Mistral only verifies private mode on its temporary page, which has no chat ID.
   if (provider !== MISTRAL_ID) await delayed(formatted);
-  const sample = 'Run **`npm test`** now. Keep **bold**text.';
+  const sample =
+    provider === CLAUDE_ID ? mixedPrompt : 'Run **`npm test`** now. Keep **bold**text.';
   await send(sample);
   await check();
   if (provider === CHATGPT_ID) {
@@ -1272,7 +1305,7 @@ async function checkFormattedDelivery(
     await check();
   }
   if (provider === CLAUDE_ID) {
-    await send('Rename `my_var_name`. Read the [guide](https://example.org).');
+    await send(linkPrompt);
     await check();
     await evalVoid(contents, 'window.replaceTurns = true');
     await send(sample);
@@ -1283,7 +1316,16 @@ async function checkFormattedDelivery(
     );
     await check();
 
-    await dispatch('resume', { id: record.id });
+    await openSavedChat({ shellContents, historyView }, record);
+    assert.deepEqual(
+      await evalUnknown(
+        shellContents,
+        "[...document.querySelectorAll('.transcript-text')].map(row => row.textContent)",
+      ),
+      expected,
+    );
+    await evalVoid(shellContents, "document.querySelector('[data-action=resume]').click()");
+    await until(() => Boolean(current()?.baseline.length), 'Claude reopens the saved conversation');
     const resumed = current();
     assert.ok(resumed);
     await until(() => resumed.verified && resumed.composerReady, 'Claude opens the saved chat');
@@ -1292,18 +1334,20 @@ async function checkFormattedDelivery(
       'Claude offers saved messages',
     );
     const question = 'Keep **`my_var_name`**next.';
+    await useClaudeParagraphs(resumed.contents, 1);
     await evalVoid(
       resumed.contents,
       `void (document.querySelector('[aria-label="Send message"]').onclick = () => {
         const box = document.querySelector('textarea,[contenteditable]');
-        const draft = box.value ?? box.innerText;
+        const draft = [...box.querySelectorAll('p[data-line]')].map(p => p.textContent).join('\\n');
+        window.quotedLines = box.querySelectorAll('p > span[data-quote-mark]').length;
         const user = document.createElement('div');
         user.dataset.testid = 'user-message';
-        const link = '[guide](https://example.org)';
+        const link = '[link](https://example.com)';
         const lines = draft.split('\\n');
         lines.forEach((line, index) => {
           if (index) user.append(document.createElement('br'));
-          if (index < lines.length - 1) line = line.replaceAll('**', '');
+          line = line.replace(${JSON.stringify(mixedPrompt)}, ${JSON.stringify(mixedEcho)});
           for (const [part, text] of line.split('\\x60').entries()) {
             if (part % 2) {
               const code = document.createElement('code');
@@ -1311,8 +1355,8 @@ async function checkFormattedDelivery(
               user.append(code);
             } else if (text.includes(link)) {
               const anchor = document.createElement('a');
-              anchor.href = 'https://example.org';
-              anchor.textContent = 'guide';
+              anchor.href = 'https://example.com';
+              anchor.textContent = 'link';
               const [before, after] = text.split(link);
               user.append(before, anchor, after);
             } else user.append(text);
@@ -1342,6 +1386,7 @@ async function checkFormattedDelivery(
       'Claude answers the continuation',
     );
     assert.equal(resumed.delivery, null);
+    assert.ok((await evalNumber(resumed.contents, 'window.quotedLines')) >= expected.length);
     assert.equal(state().current?.missingMessage, '');
     assert.equal(state().current?.deliveryIssue, '');
     await until(
@@ -2558,7 +2603,7 @@ async function checkPasteRequests(session: LiveSession): Promise<void> {
   await evalVoid(contents, 'window.resumeSend()');
 }
 
-async function useClaudeParagraphs(contents: WebContents): Promise<void> {
+async function useClaudeParagraphs(contents: WebContents, minLines = 60): Promise<void> {
   await evalVoid(
     contents,
     `
@@ -2580,7 +2625,7 @@ async function useClaudeParagraphs(contents: WebContents): Promise<void> {
     function groupParagraphs() {
       pending = false;
       const lines = box.innerText.split('\\n');
-      if (lines.length < 60) return;
+      if (lines.length < ${String(minLines)}) return;
       box.replaceChildren();
       while (lines.length) {
         const group = document.createElement('div');
@@ -2643,28 +2688,7 @@ async function checkDrafts(
       document.querySelector('.send-chat').click();
     `);
   };
-  const openHistory = async (): Promise<void> => {
-    await ui("document.querySelector('#history-toggle').click()");
-    const selector = `.history-row[data-id="${record.id}"]`;
-    await until(async () => {
-      const view = historyView();
-      return Boolean(
-        view?.getVisible() &&
-        (await evalBool(view.webContents, `Boolean(document.querySelector('${selector}'))`)),
-      );
-    }, `${provider} finds saved conversation`);
-    const view = historyView();
-    assert.ok(view);
-    await evalVoid(view.webContents, `document.querySelector('${selector}').click()`);
-    await until(
-      () =>
-        evalBool(
-          shellContents,
-          `document.querySelector('.transcript-heading h2')?.textContent === ${JSON.stringify(record.title)}`,
-        ),
-      'opens saved conversation',
-    );
-  };
+  const openHistory = () => openSavedChat({ shellContents, historyView }, record);
   const paste = (lines: number) =>
     Array.from({ length: lines }, (_, i) => `filler line ${String(i + 1)}`).join('\n');
   await dispatch('new', { provider });

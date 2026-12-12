@@ -88,7 +88,12 @@ import {
   type ProviderConfig,
 } from '../shared/providers.ts';
 import { draftLimit, savedContext } from '../shared/continuation.ts';
-import { downloadNotice, firstNonEmpty, previewError } from '../shared/strings.ts';
+import {
+  downloadNotice,
+  firstNonEmpty,
+  matchesRenderedPrompt,
+  previewError,
+} from '../shared/strings.ts';
 import { readAppearance, saveAppearance } from './appearance.ts';
 import {
   alignSessionMessages,
@@ -4187,8 +4192,8 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         if (!row || !('source' in row) || reconciledAmbiguous.has(row.source)) return false;
         return (
           message.role === 'user' &&
-          (isExactSubmittedMatch(message.content, expectedDeliveryText) ||
-            (matchesSubmittedText(message.content, expectedDeliveryText) &&
+          (message.content === expectedDeliveryText ||
+            (matchesRenderedPrompt(message.content, expectedDeliveryText) &&
               !earlierUserMatches(message.content, delivery.start)))
         );
       }),

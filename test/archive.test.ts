@@ -23,6 +23,8 @@ import { draftLimit, savedContext } from '../src/shared/continuation.ts';
 import { type AnswerFormatNode } from '../src/shared/answer-format.ts';
 import { CHATGPT_ID, CLAUDE_ID, MISTRAL_ID } from '../src/shared/ids.ts';
 import { type ChatMessage, type SnapshotMessage } from '../src/shared/models.ts';
+import { matchesRenderedPrompt } from '../src/shared/strings.ts';
+import { linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
 
 const root = fileURLToPath(new URL('../.local/tooling/test-runs/', import.meta.url));
 async function setup(t: TestContext): Promise<Archive> {
@@ -736,6 +738,7 @@ void test('a collapsed provider echo keeps the submitted prompt across updates',
 void test('rendered prompts keep their submitted text through a reply and a redraw', () => {
   const long = 'List these entries.\n' + 'item 123\n'.repeat(2892);
   for (const [draft, echo] of [
+    [mixedPrompt, mixedEcho],
     ['Run `npm test`.', 'Run npm test.'],
     ['Rename `my_var_name`', 'Rename my_var_name'],
     ["What does `__name__ == '__main__'` do?", "What does __name__ == '__main__' do?"],
@@ -758,6 +761,8 @@ void test('rendered prompts keep their submitted text through a reply and a redr
     ['Use _one_ *word* **only** ~~today~~.', 'Use one word only today.'],
     ['Read this.\n\n```js\nlet count = 2;\n```', 'Read this.'],
     ['Read this.\n```js\nlet count = 2;\n```', 'Read this.'],
+    ['Read this.\n\n```js\nlet count = 2;\n```', 'Read this.\n\nlet count = 2;'],
+    ['[a](https://a.example) and [b](https://b.example)', 'a and [b](https://b.example)'],
     [
       'Run `npm test` and use [this](https://example.org)',
       'Run npm test and use [this](https://example.org)',
@@ -781,11 +786,48 @@ void test('rendered prompts keep their submitted text through a reply and a redr
   }
 });
 
+void test('each pair of Markdown markers can stay visible or render independently', () => {
+  for (let mask = 0; mask < 128; mask++) {
+    const span = (bit: number, marker: string, value: string): string =>
+      mask & (1 << bit) ? marker + value + marker : value;
+    const run = span(0, '**', span(1, '`', 'npm test'));
+    const bold = span(2, '**', 'bold');
+    const note = span(3, '**', 'a ' + span(4, '*', 'short') + ' note');
+    const name = span(5, '***', span(6, '`', 'my_var_name'));
+    const echo = `Here is a formatting sample: Run ${run} now. Keep ${bold}text. Read ${note}. Keep ${name}. Reply with only the word DONE.`;
+    assert.ok(matchesRenderedPrompt(echo, mixedPrompt), echo);
+    for (const changed of [
+      echo.replace('my_var_name', 'myvarname'),
+      echo.replace('npm test', 'npm start'),
+      echo.replace('npm test', 'npm  test'),
+      echo.replace('short', 'long'),
+      echo.replace('now.', 'now!'),
+      echo.replace('only ', ''),
+    ]) {
+      assert.equal(matchesRenderedPrompt(changed, mixedPrompt), false, changed);
+    }
+  }
+});
+
+void test('long mixed prompts need no search through combinations of visible markers', () => {
+  const draft = (mixedPrompt + '\n').repeat(8000) + 'End.';
+  const echo = (mixedEcho + '\n').repeat(8000) + 'End.';
+  assert.ok(matchesRenderedPrompt(echo, draft));
+  assert.equal(matchesRenderedPrompt(echo.slice(0, -1) + '!', draft), false);
+});
+
 void test('a different literal or identifier cannot confirm a formatted prompt', () => {
   for (const [draft, echo] of [
     ['Read `[sample](https://example.org)`', 'Read sample'],
     ['Print `**name**`', 'Print name'],
     ['Print ***`**name**`***', 'Print name'],
+    ['Run **`my_var_name`**.\nNext.', 'Run myvarname.\nNext.'],
+    ['Run **`npm test`**.', 'Run **npm test.'],
+    ['Run **`npm test`**.', 'Run npm test**.'],
+    ['Keep **`x + y`**.', 'Keep x - y.'],
+    ['Keep `a  b`.', 'Keep `a b`.'],
+    ['First.\nLast!', 'First.\nLast?'],
+    ['Read this.\n\n```js\nlet count = 2;\n```', 'Read this.\n\nlet count = 2'],
     ['Use `x` for my_var_name', 'Use x for myvarname'],
     ['Try 2 * 3 * 4', 'Try 2 3 4'],
   ] as const) {
@@ -799,16 +841,14 @@ void test('a different literal or identifier cannot confirm a formatted prompt',
 
 void test('a continued chat matches the question independently of rendered saved messages', () => {
   const record = newConversation(CLAUDE_ID);
-  const first = 'Run **`npm test`** now. Keep **bold**text.';
-  const second = 'Rename `my_var_name`. Read the [guide](https://example.org).';
-  for (const content of [first, second, first]) {
+  for (const content of [mixedPrompt, linkPrompt, mixedPrompt]) {
     record.messages.push({ role: 'user', content }, { role: 'assistant', content: 'Done' });
   }
   const prefix = savedContext(record.messages, record.messages.length);
   const rendered = prefix
+    .replaceAll(mixedPrompt, mixedEcho)
     .replaceAll('`', '')
-    .replaceAll('**', '')
-    .replace('[guide](https://example.org)', 'guide');
+    .replace('[link](https://example.com)', 'link');
   const question = 'Keep **`my_var_name`**next.';
   const echo = rendered + question.replaceAll('`', '');
   const prompt = { role: 'user', turnKey: 'prompt', content: echo } as const;
@@ -833,6 +873,10 @@ void test('a continued chat matches the question independently of rendered saved
     const different = { ...prompt, content };
     restoreSubmittedText([different], new Map(), continuation, [], [], continuation);
     assert.equal(different.content, content);
+    assert.equal(
+      mergeSnapshot(record.messages, [different], continuation).at(-1)?.content,
+      content,
+    );
   }
 });
 
