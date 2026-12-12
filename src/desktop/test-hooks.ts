@@ -107,6 +107,11 @@ export interface LiveSession {
   everVerified: boolean;
   routeVerified: boolean;
   reloadPending: boolean;
+  claudeReload: {
+    readonly url: string;
+    readonly record: ConversationRecord;
+    readonly turnKeys: readonly (string | null)[];
+  } | null;
   pendingNavigation: boolean;
   signInNavigation: boolean;
   crashed: boolean;
