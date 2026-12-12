@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { dialog, type MessageBoxOptions } from 'electron';
-import { type SmokeContext } from '../src/desktop/test-hooks.ts';
+import { type LiveSession, type SmokeContext } from '../src/desktop/test-hooks.ts';
 import { type ProviderId } from '../src/shared/ids.ts';
 import { type ConversationRecord } from '../src/shared/models.ts';
 import { COMPOSER_PROGRESS_SCRIPT, composerProgressSchema } from './claude-sailfish.ts';
@@ -22,6 +22,16 @@ export async function checkReplyTimer(
     assert.ok(!row.visible && !row.elapsed, `${provider} hides progress on ${action}`);
     assert.equal(await intervals(), 0, `${provider} cancels the interval on ${action}`);
   };
+  const advancing = async (chat: LiveSession, previous = '') => {
+    const start = await progress();
+    assert.ok(start.placed && start.single && start.animated);
+    assert.ok(start.elapsed && start.elapsed >= previous, `${provider} preserves elapsed time`);
+    await until(async () => {
+      const row = await progress();
+      return chat.generating && row.visible && row.elapsed > start.elapsed;
+    }, `${provider} advances the timer`);
+    assert.equal(await intervals(), 1);
+  };
   const holdReply = async () => {
     await dispatch('new', { provider });
     const chat = current();
@@ -33,13 +43,7 @@ export async function checkReplyTimer(
       const row = await progress();
       return chat.generating && Boolean(chat.savedAt) && row.visible && Boolean(row.elapsed);
     }, `${provider} starts a saved reply`);
-    const start = await progress();
-    assert.ok(start.placed && start.single && start.animated);
-    await until(async () => {
-      const row = await progress();
-      return chat.generating && row.visible && row.elapsed > start.elapsed;
-    }, `${provider} advances the timer`);
-    assert.equal(await intervals(), 1);
+    await advancing(chat);
     return chat;
   };
 
@@ -71,6 +75,7 @@ export async function checkReplyTimer(
       return Promise.resolve({ response: 1, checkboxChecked: false });
     };
     const first = await holdReply();
+    const left = await progress();
     await click('#new-chat');
     await until(
       () => evalBool(shell, '!document.querySelector("[data-action=return]").hidden'),
@@ -82,7 +87,7 @@ export async function checkReplyTimer(
       async () => first.generating && (await progress()).visible,
       `${provider} returns to the ongoing reply`,
     );
-    assert.equal(await intervals(), 1);
+    await advancing(first, left.elapsed);
 
     await openSavedChat(first.record);
     assert.ok(first.generating);
