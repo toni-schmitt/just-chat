@@ -329,6 +329,7 @@ function publicState(): PublicState {
         provider: current.record.provider,
         title: current.record.title,
         verified: current.verified,
+        overlay: current.overlay,
         evidence: current.evidence,
         loading: current.loading,
         preparedPrefix:
@@ -351,7 +352,7 @@ function publicState(): PublicState {
         sending: current.sending,
         activity: current.verified && current.generating ? current.activity : '',
         usageLimit: current.verified ? current.usageLimit : '',
-        controls: current.verified ? current.controls : [],
+        controls: current.verified || current.overlay ? current.controls : [],
         checkingAfterSend: Boolean(current.verificationTimer && !current.verified),
         missingMessage:
           needsResend || limitUnanswered
@@ -2684,6 +2685,7 @@ async function openProvider(
     controls: [],
     baseline: structuredClone(record.messages),
     verified: false,
+    overlay: null,
     everVerified: false,
     routeVerified: false,
     reloadPending: false,
@@ -2788,6 +2790,7 @@ async function openProvider(
     target.liveKeys = {};
     target.generating = false;
     target.verified = false;
+    target.overlay = null;
     target.evidence = 'Checking native private mode';
     publish();
   });
@@ -2896,6 +2899,7 @@ async function openProvider(
     target.delivery = null;
     target.crashed = true;
     target.verified = false;
+    target.overlay = null;
     target.loading = false;
     target.sending = false;
     target.generating = false;
@@ -2909,6 +2913,7 @@ async function openProvider(
     if (current !== target || code === -3 || !isMainFrame) return;
     target.loading = false;
     target.verified = false;
+    target.overlay = null;
     fail(
       new Error(
         `Could not load ${provider.name}: ${description}. Check your connection or reload the provider.`,
@@ -3409,6 +3414,7 @@ ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
   const parsed = providerStatePayloadSchema.safeParse(rawValue);
   if (!parsed.success) {
     current.verified = false;
+    current.overlay = null;
     current.controls = [];
     current.evidence = 'Private mode could not be verified.';
     if (current.resultKey || current.fileOpening || current.panel) {
@@ -3430,7 +3436,8 @@ ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
     // The preload deduplicates empty snapshots even when the composer becomes idle.
     current.contents.send(IPC_CHANNELS.providerCheck);
   }
-  current.verified = value.verified;
+  current.overlay = value.overlay ?? null;
+  current.verified = value.verified && !current.overlay;
   if (current.verified) {
     current.everVerified = true;
     current.routeVerified = true;
@@ -3454,7 +3461,7 @@ ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
   if (prevLimit && !current.usageLimit && current.deliveryIssue === prevLimit) {
     current.deliveryIssue = '';
   }
-  current.controls = current.verified ? sanitizeControls(value.controls) : [];
+  if (!current.overlay) current.controls = current.verified ? sanitizeControls(value.controls) : [];
   if (current.usageLimit && !current.generating && current.delivery?.commandDone) {
     clearTimeout(current.delivery.timer);
     current.delivery.missing = true;
@@ -4589,6 +4596,7 @@ const actionHandlers: ActionHandlers = {
       current.reloadPending = current.sessionMessages.length > 0;
       current.everVerified = false;
       current.verified = false;
+      current.overlay = null;
       current.pendingNavigation = true;
       current.loading = true;
       current.contents.reload();
