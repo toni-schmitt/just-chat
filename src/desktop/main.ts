@@ -307,6 +307,10 @@ function requireShellContents(): WebContents {
   return shellContents;
 }
 
+function providerReady(target: LiveSession | null): target is LiveSession {
+  return Boolean(target?.verified && !target.crashed && !target.pageIssue);
+}
+
 function publicState(): PublicState {
   const lastMsg = current?.record.messages.at(-1);
   const needsResend = Boolean(
@@ -323,7 +327,7 @@ function publicState(): PublicState {
     lastMsg?.role === 'user' &&
     lastMsg.content === current.submittedText,
   );
-  const currentState = current
+  const currentState: PublicState['current'] = current
     ? {
         id: current.record.id,
         sessionId: current.sessionId,
@@ -354,15 +358,21 @@ function publicState(): PublicState {
         activity: current.verified && current.generating ? current.activity : '',
         usageLimit: current.verified ? current.usageLimit : '',
         controls: current.verified || current.overlay ? current.controls : [],
-        checkingAfterSend: Boolean(current.verificationTimer && !current.verified),
+        providerIssue:
+          current.pageIssue || (current.requestIssue === 'connection' ? 'connection' : ''),
         missingMessage:
-          needsResend || limitUnanswered
+          needsResend || limitUnanswered || current.requestIssue
             ? current.submittedText
             : current.delivery?.missing
               ? current.delivery.text
               : '',
         deliveryIssue:
           current.deliveryIssue ||
+          (current.requestIssue === 'blocked'
+            ? 'Just Chat couldn’t confirm private mode for this message.'
+            : current.requestIssue === 'retry'
+              ? 'Check whether your message arrived before sending it again.'
+              : '') ||
           (needsResend ? 'Your ChatGPT account changed. Send your message again.' : ''),
         savedAt: current.savedAt,
         count: current.record.messages.length,
@@ -619,6 +629,26 @@ function previewDownload(event: ElectronEvent, item: DownloadItem, contents: Web
   });
 }
 
+function awaitingSubmission(target: LiveSession): boolean {
+  return (
+    target.sentDocumentVersion === target.documentVersion &&
+    (hasActiveDelivery(target) ||
+      (target.lastSubmittedStart === target.sessionMessages.length - 1 &&
+        target.sessionMessages.at(-1)?.role === 'user' &&
+        Date.now() - target.sentAt < 10000))
+  );
+}
+
+function reportRequestIssue(target: LiveSession, issue: 'connection' | 'blocked'): void {
+  target.requestIssue = issue;
+  if (target.delivery) {
+    clearTimeout(target.delivery.timer);
+    target.delivery.missing = true;
+    target.sending = false;
+  }
+  publish();
+}
+
 function getSession(provider: ProviderConfig): Session {
   const partition = `persist:just-chat-${provider.id}`;
   const ses = session.fromPartition(partition, { cache: false });
@@ -629,6 +659,21 @@ function getSession(provider: ProviderConfig): Session {
     });
     ses.setPermissionCheckHandler(() => false);
     ses.on('will-download', previewDownload);
+    ses.webRequest.onCompleted(details => {
+      if (current?.record.provider === provider.id) current.sendRequests.delete(details.id);
+    });
+    ses.webRequest.onErrorOccurred(details => {
+      const target = current;
+      if (target?.record.provider !== provider.id || !target.sendRequests.delete(details.id))
+        return;
+      if (
+        /^net::ERR_(?:FAILED|INTERNET_DISCONNECTED|NETWORK_CHANGED|NETWORK_UNREACHABLE|CONNECTION_\w+|PROXY_CONNECTION_FAILED|TUNNEL_CONNECTION_FAILED|NAME_NOT_RESOLVED|TIMED_OUT|ADDRESS_UNREACHABLE)$/.test(
+          details.error,
+        )
+      ) {
+        reportRequestIssue(target, 'connection');
+      }
+    });
     ses.webRequest.onBeforeRequest(
       { urls: provider.hosts.map(host => `https://${host}/*`) },
       (details, callback) => {
@@ -661,6 +706,7 @@ function getSession(provider: ProviderConfig): Session {
                   target.nativeKey.startsWith('auth:') ||
                   target.signInNavigation)));
           const canSend = sameSession && (!target.baseline.length || target.contextReady);
+          const submission = canSend && awaitingSubmission(target) ? target.sentAt : null;
           let result = requestDecision(provider, details, canSend && target.verified, {
             signingIn,
           });
@@ -733,6 +779,16 @@ function getSession(provider: ProviderConfig): Session {
             }
           }
           callback({ cancel: result.cancel });
+          // A provider can make the same request while opening a chat or adding saved
+          // messages. Only associate it with the send that was active when it started.
+          const forSend =
+            target &&
+            current === target &&
+            submission === target.sentAt &&
+            awaitingSubmission(target);
+          if (forSend && !result.cancel && requestDecision(provider, details, false).cancel) {
+            target.sendRequests.add(details.id);
+          }
           if (
             result.reason &&
             !auth &&
@@ -740,7 +796,9 @@ function getSession(provider: ProviderConfig): Session {
             current &&
             details.webContentsId === current.contents.id
           ) {
-            if (current.delivery || Date.now() - current.sentAt < 10000) {
+            if (!requestDecision(provider, details, true).cancel) {
+              if (forSend) reportRequestIssue(target, 'blocked');
+            } else if (forSend) {
               current.deliveryIssue = result.reason;
               publish();
             } else {
@@ -855,7 +913,8 @@ function isSignInURL(provider: ProviderConfig, url: string): boolean {
 }
 
 function isCommittedProviderDocument(target: LiveSession): boolean {
-  if (target.contents.isDestroyed()) return false;
+  // Chromium keeps the requested URL on its error page, which has no provider preload.
+  if (target.contents.isDestroyed() || target.pageIssue === 'load') return false;
   const provider = providerFor(target.record.provider);
   const url = target.contents.getURL();
   return (
@@ -944,13 +1003,24 @@ async function confirmOrRejectUnsavedClose(
   );
 }
 
+function submittedPrompt(target: LiveSession): string {
+  return target.lastSubmittedStart === 0 && target.prefix
+    ? stripResumePrefix(target.submittedText, target.prefix)
+    : target.submittedText;
+}
+
 function pushStaleRouteTranscript(
   target: LiveSession,
   originRouteKey: string | null,
   transcript: readonly (readonly [string, string])[],
 ): void {
   if (!transcript.length) return;
-  target.staleRouteTranscripts.push({ originRouteKey, transcript });
+  const last = transcript.at(-1);
+  const endsInFailedPrompt =
+    target.requestIssue !== '' &&
+    last?.[0] === 'user' &&
+    isExactSubmittedMatch(last[1], submittedPrompt(target));
+  target.staleRouteTranscripts.push({ originRouteKey, transcript, endsInFailedPrompt });
   if (target.staleRouteTranscripts.length > MAX_STALE_ROUTE_TRANSCRIPTS) {
     target.staleRouteTranscripts.splice(
       0,
@@ -1140,7 +1210,11 @@ function matchingStaleRouteTurns(
         }
       }
     }
+    // A retry can return the prompt and its first reply together. Without a
+    // new send, that same pair is still a delayed update from the old chat.
+    const retry = entry.endsInFailedPrompt && firstUserMatchesPending && incoming.length === 2;
     if (
+      !retry &&
       !firstTurnOwnedByRoute &&
       !establishedOwnedAssistantIndices.has(incoming.length - 1) &&
       incoming.length >= 2 &&
@@ -1439,9 +1513,16 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
           ? stripResumePrefix(rawDeliveryText, target.prefix)
           : rawDeliveryText
         : '';
+    if (restarted && target.requestIssue && !preservedPrompt) {
+      // Reload may open an empty temporary chat even after the failed prompt
+      // appeared locally. Offer the prompt for editing without resending it.
+      preservedPrompt = submittedPrompt(target);
+    }
     target.lastRawSnapshotTranscript = null;
     target.reloadPending = false;
     target.lastSubmittedStart = -1;
+    target.requestIssue = '';
+    target.sendRequests.clear();
     target.pendingSnapshotBatch = null;
     if (!restarted) {
       target.accountChanged = false;
@@ -1502,11 +1583,13 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
     }
     target.submittedText = preservedPrompt;
     target.deliveryIssue = preservedPrompt
-      ? onSignInRoute
-        ? 'Sign in first, then send your message again.'
-        : authPromptRecovery
-          ? 'Your message wasn’t sent before sign-in. Choose Edit message to send it again.'
-          : 'Your message wasn’t confirmed before the chat changed. Choose Edit message to send it again.'
+      ? restarted
+        ? 'Reload opened a new chat with no previous messages. Edit your message to try again.'
+        : onSignInRoute
+          ? 'Sign in first, then send your message again.'
+          : authPromptRecovery
+            ? 'Your message wasn’t sent before sign-in. Choose Edit message to send it again.'
+            : 'Your message wasn’t confirmed before the chat changed. Choose Edit message to send it again.'
       : '';
     target.delivery = preservedPrompt
       ? {
@@ -2185,7 +2268,7 @@ async function runFlush(
       }
     }
   }
-  if (target.delivery?.missing) {
+  if (target.delivery?.missing && !target.requestIssue) {
     notify(
       'Your unsent message was not received by the provider; earlier saved messages are safe.',
     );
@@ -2389,9 +2472,15 @@ async function providerSession(provider: ProviderConfig): Promise<Session> {
     const { fixture } = await loadSmokeHarness();
     if (!fixtureSessions.has(provider.id)) {
       fixtureSessions.add(provider.id);
+      let failFirstLoad = true;
       // A test-only protocol handler prevents every provider network request.
       ses.protocol.handle('https', request => {
         const url = new URL(request.url);
+        if (failFirstLoad && url.searchParams.has('fail-first-load')) {
+          failFirstLoad = false;
+          return Response.error();
+        }
+        if (url.pathname === '/messages/offline') return Response.error();
         if (
           auth?.provider !== provider.id &&
           (url.pathname === '/new' || url.pathname.startsWith('/chat/')) &&
@@ -2678,6 +2767,9 @@ async function openProvider(
     pendingNavigation: false,
     signInNavigation: false,
     crashed: false,
+    pageIssue: '',
+    requestIssue: '',
+    sendRequests: new Set(),
     evidence: 'Waiting for the provider',
     loading: true,
     savedAt: null,
@@ -2768,6 +2860,7 @@ async function openProvider(
     if (!inPlace) {
       target.pendingNavigation = true;
       target.documentVersion++;
+      target.sendRequests.clear();
       target.resultStyle = null;
       target.usageLimit = '';
       target.controls = [];
@@ -2780,10 +2873,19 @@ async function openProvider(
     target.evidence = 'Checking native private mode';
     publish();
   });
+  const updateAccess = (url: string): void => {
+    target.pageIssue =
+      URL.parse(url)?.hostname === 'consent.google.com'
+        ? 'consent'
+        : isSignInURL(provider, url) || isProviderAuthStepURL(provider, url)
+          ? 'sign-in'
+          : '';
+  };
   contents.on('did-navigate', (_event, url) => {
     if (current !== target) return;
     target.pendingNavigation = false;
     target.signInNavigation = false;
+    updateAccess(url);
     syncConversationRoute(target, url);
     publish();
   });
@@ -2792,6 +2894,7 @@ async function openProvider(
     const navUrl = url || contents.getURL();
     if (!target.pendingNavigation) {
       target.signInNavigation = false;
+      updateAccess(navUrl);
     }
     syncConversationRoute(target, navUrl);
     if (!target.pendingNavigation && !target.signInNavigation) {
@@ -2854,9 +2957,19 @@ async function openProvider(
     }
     publish();
   };
-  contents.on('did-fail-load', (_event, _code, _desc, _url, isMainFrame) => {
-    if (!isMainFrame) return;
-    recoverAfterCancelledNavigation();
+  const loadFailed = (): void => {
+    target.loading = false;
+    target.pendingNavigation = false;
+    target.signInNavigation = false;
+    target.verified = false;
+    target.overlay = null;
+    target.pageIssue = 'load';
+    publish();
+  };
+  contents.on('did-fail-load', (_event, code, _desc, _url, isMainFrame) => {
+    if (current !== target || !isMainFrame) return;
+    if (code === -3) recoverAfterCancelledNavigation();
+    else loadFailed();
   });
   contents.on('did-stop-loading', () => {
     if (current !== target || target.contents.isLoading()) return;
@@ -2895,21 +3008,10 @@ async function openProvider(
       ),
     );
   });
-  contents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
-    if (current !== target || code === -3 || !isMainFrame) return;
-    target.loading = false;
-    target.verified = false;
-    target.overlay = null;
-    fail(
-      new Error(
-        `Could not load ${provider.name}: ${description}. Check your connection or reload the provider.`,
-      ),
-    );
-  });
   // Match a standard browser UA without weakening web security or certificates.
   const ua = providerUserAgent(contents);
   void contents.loadURL(provider.url, { userAgent: ua }).catch((error: unknown) => {
-    if (current === target && errorCode(error) !== 'ERR_ABORTED') fail(error);
+    if (current === target && errorCode(error) !== 'ERR_ABORTED') loadFailed();
   });
   return publicState();
 }
@@ -3411,7 +3513,18 @@ ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
     return;
   }
   const value = parsed.data;
-  if (current.signInNavigation || current.pendingNavigation) return;
+  if (
+    current.signInNavigation ||
+    current.pendingNavigation ||
+    current.pageIssue === 'load' ||
+    current.crashed
+  )
+    return;
+  if (value.pageIssue !== undefined) {
+    current.pageIssue =
+      value.pageIssue ||
+      (!value.verified && current.nativeKey.startsWith('auth:') ? 'sign-in' : '');
+  }
   if (
     current.reloadPending &&
     value.verified &&
@@ -3456,7 +3569,10 @@ ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
   }
   if (
     (!current.verified && current.resultKey && !current.fileOpening && current.panel !== 'file') ||
-    (current.verified && current.composerReady && current.panel === 'recovery')
+    (current.verified &&
+      current.composerReady &&
+      !current.pageIssue &&
+      current.panel === 'recovery')
   ) {
     closePanel(current);
     setVisible();
@@ -3657,6 +3773,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         !acceptedKey.includes('/user/') &&
         target.submittedEchoes.get(acceptedKey) === target.submittedText;
       const firstUserMatchesPending = Boolean(
+        !target.requestIssue &&
         firstValidated?.role === 'user' &&
         (matchesSubmittedText(firstValidated.content, pendingDraft) ||
           (replacingEcho &&
@@ -3904,6 +4021,10 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
     }
     target.sessionMessages = nextSessionMessages;
     target.record.messages = merged;
+    if (target.sessionMessages[target.lastSubmittedStart + 1]?.role === 'assistant') {
+      target.requestIssue = '';
+      target.sendRequests.clear();
+    }
     const retryAnswered =
       delivery?.retry && target.sessionMessages[delivery.retry.index + 1]?.role === 'assistant';
     const deliveryEchoed = Boolean(
@@ -4286,7 +4407,7 @@ const actionHandlers: ActionHandlers = {
     }
     if (
       screen !== 'provider' ||
-      !target?.verified ||
+      !providerReady(target) ||
       target.record.id !== payload.id ||
       target.sending ||
       target.generating ||
@@ -4299,7 +4420,7 @@ const actionHandlers: ActionHandlers = {
     const failed = target.sessionMessages[last];
     const failedTurnKey = target.turnKeys[last];
     const retry =
-      target.accountChanged &&
+      (target.accountChanged || target.requestIssue) &&
       target.submittedText === payload.text &&
       target.lastSubmittedStart === last &&
       failed?.role === 'user' &&
@@ -4346,6 +4467,8 @@ const actionHandlers: ActionHandlers = {
     };
     target.lastSubmittedStart = sessionIndex;
     target.delivery = delivery;
+    target.requestIssue = '';
+    target.sendRequests.clear();
     target.sentAt = Date.now();
     target.sentDocumentVersion = target.documentVersion;
     target.submittedText = payload.text;
@@ -4374,7 +4497,7 @@ const actionHandlers: ActionHandlers = {
     }
     const isCurrentDelivery = (session: LiveSession): boolean => session.delivery === delivery;
     const isSessionGenerating = (session: LiveSession): boolean => session.generating;
-    if (isCurrentDelivery(target)) {
+    if (isCurrentDelivery(target) && !delivery.missing) {
       if (target.usageLimit && !isSessionGenerating(target)) {
         delivery.missing = true;
         target.sending = false;
@@ -4419,7 +4542,7 @@ const actionHandlers: ActionHandlers = {
     const target = current;
     if (
       screen !== 'provider' ||
-      !target?.verified ||
+      !providerReady(target) ||
       target.record.id !== payload.id ||
       target.generating ||
       target.sending
@@ -4433,7 +4556,7 @@ const actionHandlers: ActionHandlers = {
     const target = current;
     if (
       screen !== 'provider' ||
-      !target?.verified ||
+      !providerReady(target) ||
       target.record.id !== payload.id ||
       target.generating ||
       target.sending
@@ -4464,7 +4587,8 @@ const actionHandlers: ActionHandlers = {
     const expectedDocumentVersion = target.documentVersion;
     const isProviderScreen = (): boolean => screen === 'provider';
     const isVerified = (session: LiveSession): boolean => session.verified;
-    const isComposerReady = (session: LiveSession): boolean => session.composerReady;
+    const isComposerReady = (session: LiveSession): boolean =>
+      session.composerReady && !session.pageIssue;
     const isSameSessionDocument = (session: LiveSession): boolean =>
       current === session &&
       isProviderScreen() &&
@@ -4558,6 +4682,9 @@ const actionHandlers: ActionHandlers = {
       await flushCurrent();
       current.overflows.clear();
       current.crashed = false;
+      current.pageIssue = '';
+      if (current.requestIssue === 'connection') current.requestIssue = 'retry';
+      current.sendRequests.clear();
       current.reloadPending = current.sessionMessages.length > 0;
       current.everVerified = false;
       current.verified = false;
@@ -4570,8 +4697,8 @@ const actionHandlers: ActionHandlers = {
     return publicState();
   },
   prepare: () => {
-    if (!current?.verified || !current.prefix) {
-      throw new Error('Turn on private mode before adding your saved messages to the draft.');
+    if (!providerReady(current) || !current.prefix) {
+      throw new Error('Wait for the private chat to open before adding your saved messages.');
     }
     if (current.contextReady) throw new Error('Your saved messages are already in the draft.');
     current.contextReady = true;

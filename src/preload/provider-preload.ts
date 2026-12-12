@@ -789,6 +789,7 @@ if (
         baseState.verified && (activity ?? isGenerating) ? adapter.currentActivity(activity) : '';
       const state: ProviderStatePayload = {
         ...baseState,
+        pageIssue: navigator.onLine ? adapter.pageIssue() : 'offline',
         generating: isGenerating,
         ...(activityLabel ? { activity: activityLabel } : {}),
         accountChanged: baseState.verified && adapter.accountChanged(),
@@ -1118,6 +1119,8 @@ if (
   });
 
   window.addEventListener('DOMContentLoaded', () => {
+    window.addEventListener('offline', () => report(false));
+    window.addEventListener('online', () => report(false));
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
       if (resultNode?.isConnected) {
         layoutSignature = undefined;

@@ -7,6 +7,7 @@ import {
   type ComposerControl,
   type ComposerControlKind,
   type ComposerControlOption,
+  type PageIssue,
   type ProviderOverlay,
   type SnapshotAssistantMessage,
   type SnapshotMessage,
@@ -73,6 +74,7 @@ interface CapturedSnapshot {
 
 export interface ProviderDomAdapter {
   privateState(): PrivateStateInfo;
+  pageIssue(): PageIssue;
   enablePrivate(): boolean;
   deferAnnouncement(): void;
   dismissSidebar(force?: boolean): boolean;
@@ -458,6 +460,47 @@ export function createAdapter(
       }
     }
     return { verified: false, evidence: 'Waiting for a native private-mode indicator' };
+  }
+
+  function pageIssue(): PageIssue {
+    if (
+      all('[role="alert"], [role="status"]').some(
+        node =>
+          chrome(node) &&
+          /^(?:you[’']re offline|no internet connection|connection lost)\b/i.test(text(node)),
+      )
+    )
+      return 'offline';
+    const controls = all('button, a, [role="button"]').filter(chrome);
+    const label = (node: Element): string =>
+      firstNonEmpty(node.getAttribute('aria-label'), text(node)).trim();
+    if (
+      all('h1, h2, [role="heading"], legend').some(
+        node =>
+          chrome(node) &&
+          /\b(?:terms of (?:use|service)|terms and conditions|consent|before you continue)\b/i.test(
+            text(node),
+          ),
+      ) &&
+      controls.some(node =>
+        /^(?:i agree|accept(?: all)?|agree(?: and continue)?|reject all|continue)$/i.test(
+          label(node),
+        ),
+      )
+    )
+      return 'consent';
+    if (
+      controls.some(node =>
+        /^(?:log in|sign in|anmelden|einloggen|se connecter|iniciar sesión)(?: or sign up)?$/i.test(
+          label(node),
+        ),
+      ) ||
+      all(
+        'form input[type="password"], form input[autocomplete="username"], form input[type="email"]',
+      ).some(chrome)
+    )
+      return 'sign-in';
+    return '';
   }
 
   function enablePrivate(): boolean {
@@ -2919,6 +2962,7 @@ export function createAdapter(
 
   return {
     privateState,
+    pageIssue,
     enablePrivate,
     deferAnnouncement,
     dismissSidebar,
