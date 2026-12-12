@@ -200,7 +200,11 @@ export function fixture(provider: ProviderId, signingIn = false): string {
           const line = document.createElement('p');
           line.className = 'query-text-line';
           if (window.fixtureQueryLines) line.style.whiteSpace = window.fixtureQueryLines;
-          line.textContent = value;
+          if (window.fixtureQueryLines === 'normal') {
+            const span = document.createElement('span');
+            span.textContent = value;
+            line.append(span);
+          } else line.textContent = value;
           body.append(line);
         }
         user.append(body);

@@ -1757,6 +1757,25 @@ export function createAdapter(
     }
   }
 
+  function geminiQueryLine(line: Element): string {
+    const rendered = text(line);
+    // A plain query span keeps the submitted indentation even when Chromium
+    // displays just one space. Never substitute hidden text or other markup.
+    const span = line.firstChild;
+    if (
+      !rendered.startsWith('>') ||
+      line.localName !== 'p' ||
+      !isElement(span) ||
+      span.localName !== 'span' ||
+      span.nextSibling ||
+      !visible(span)
+    )
+      return rendered;
+    const leaf = span.firstChild;
+    if (!isTextNode(leaf) || leaf.nextSibling || !leaf.data.startsWith('> ')) return rendered;
+    return leaf.data.replace(/[ \t]+/g, ' ').trimEnd() === rendered ? leaf.data : rendered;
+  }
+
   function snapshot(withKeys = false): CapturedSnapshot {
     const routeKey = updateRouteKey();
     const nodes = messageNodes();
@@ -1821,7 +1840,7 @@ export function createAdapter(
         if (provider === GEMINI_ID) {
           const queryLines = [...node.querySelectorAll('.query-text-line')]
             .filter(visible)
-            .map(text)
+            .map(geminiQueryLine)
             .filter(Boolean);
           if (queryLines.length) {
             content = queryLines.join('\n');

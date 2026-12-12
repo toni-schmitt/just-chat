@@ -74,9 +74,13 @@ export async function checkListContinuation(
   );
   assert.equal(await evalString(session.contents, 'window.received[0]'), preview + question);
   assert.equal(
-    session.lastRawSnapshotTranscript?.[0]?.[1],
-    preview.replace('> \n', '>\n').replace('>    - Yellow', '> - Yellow') + question,
+    await evalString(
+      session.contents,
+      "document.querySelectorAll('.query-text-line')[5].innerText",
+    ),
+    '> - Yellow',
   );
+  assert.equal(session.lastRawSnapshotTranscript?.[0]?.[1], preview + question);
   assert.equal(state().current?.missingMessage, '');
   assert.equal(state().current?.deliveryIssue, '');
   await session.pending;
