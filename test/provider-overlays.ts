@@ -133,10 +133,8 @@ export async function checkProviderOverlay(
     assert.ok(await evalBool(guest, 'window.choice === undefined'));
   };
   await openOriginal();
-  if (spreadsheet) {
-    await clickElement(shell, unified);
-    await openOriginal();
-  }
+  await clickElement(shell, unified);
+  await openOriginal();
 
   await clickElement(
     guest,
