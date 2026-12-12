@@ -80,6 +80,8 @@ void test('History matches every saved message and keeps summaries short', async
     'railway',
     'oslo',
     'stockholm',
+    'what about stockholm',
+    'What   about\tStockholm',
     ' ARCHIPELAGO ',
   ]) {
     const matches = await historySearch(archive, term)(records, signal);
