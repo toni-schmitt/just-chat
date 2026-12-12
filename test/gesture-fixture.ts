@@ -110,7 +110,20 @@ export async function checkGestureFixture(context: SmokeContext, until: UntilFn)
     checkGesture(context, 600),
     /present but could not be clicked or read.*"hit":false/,
   );
-  await evalVoid(shell, 'cover.remove(); delete window.cover');
+  await evalVoid(
+    shell,
+    `window.vanishing = document.querySelector('.inline-result[data-live] .widget-content').shadowRoot.querySelector('button:nth-of-type(2)');
+    vanishing.scrollIntoView = () => { vanishing.style.display = 'none'; }; void 0`,
+  );
+  await assert.rejects(
+    checkGesture(context, 1000),
+    /controls disappeared. Last seen: .*"hit":false/,
+  );
+  await evalVoid(
+    shell,
+    `vanishing.style.removeProperty('display'); delete vanishing.scrollIntoView;
+    delete window.vanishing; cover.remove(); delete window.cover`,
+  );
   await evalVoid(
     shell,
     `window.gestureHost = document.querySelector('.inline-result[data-live] .widget-content');

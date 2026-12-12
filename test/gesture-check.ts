@@ -114,9 +114,11 @@ async function stable<T>(
 
 async function locateButton(shell: WebContents, timeout: number, returning = false) {
   let last: z.infer<typeof buttonSchema> | undefined;
+  let present = false;
   return stable(
     async () => {
       const sample = await evalSchema(shell, buttonScript, buttonSchema.nullable());
+      present = sample !== null;
       if (sample) last = sample;
       if (sample && !sample.hit) {
         await evalVoid(
@@ -133,12 +135,13 @@ async function locateButton(shell: WebContents, timeout: number, returning = fal
         return returning
           ? 'The gesture controls did not return to the chat.'
           : 'The guide did not finish loading both gesture controls in the transcript.';
+      if (!present) return `The gesture controls disappeared. Last seen: ${JSON.stringify(last)}`;
       const reason = !last.hit
         ? 'Right edge was present but could not be clicked or read.'
         : returning && (!last.selected || last.initial)
           ? 'The widget lost its selection on return to the chat.'
           : 'The gesture controls did not settle.';
-      return `${reason} Last control sample: ${JSON.stringify(last)}`;
+      return `${reason} Current control sample: ${JSON.stringify(last)}`;
     },
     timeout,
   );
