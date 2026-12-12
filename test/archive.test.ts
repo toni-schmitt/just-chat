@@ -709,6 +709,9 @@ void test('rendered prompts keep their submitted text through a reply and a redr
     ['Run **`npm test`** now.', 'Run npm test now.'],
     ['Run **`npm test`** now.', 'Run **npm test** now.'],
     ['*run `x` now*', 'run x now'],
+    ['Keep ***this***.', 'Keep this.'],
+    ['Read **a *short* note**.', 'Read a short note.'],
+    ['Keep ***`my_var_name`***.', 'Keep my_var_name.'],
     ['**bold**text and in*line*word', 'boldtext and inlineword'],
     ['**`my_var_name`**next to `__name__`', 'my_var_namenext to __name__'],
     ['*`**literal**` and `a*b*c`*', '**literal** and a*b*c'],
@@ -748,6 +751,7 @@ void test('a different literal or identifier cannot confirm a formatted prompt',
   for (const [draft, echo] of [
     ['Read `[sample](https://example.org)`', 'Read sample'],
     ['Print `**name**`', 'Print name'],
+    ['Print ***`**name**`***', 'Print name'],
     ['Use `x` for my_var_name', 'Use x for myvarname'],
     ['Try 2 * 3 * 4', 'Try 2 3 4'],
   ] as const) {

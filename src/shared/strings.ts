@@ -44,10 +44,18 @@ export function matchesRenderedPrompt(echo: string, draft: string): boolean {
     text.replace(/`(\d+)`/g, (match: string, index: string) => spans[Number(index)] ?? match);
   if (spans.length && isExactSubmittedMatch(echo, restoreCode(masked))) return true;
   // Asterisks can touch a word. Underscores inside identifiers are literal.
-  const inline = masked
-    .replace(/(\*\*?|~~)(?!\s)([^*~\n]+)(?<!\s)\1/g, '$2')
-    .replace(/(?<![\p{L}\p{N}_])(__?)(?!\s)([^_\n]+)(?<!\s)\1(?![\p{L}\p{N}_])/gu, '$2');
-  if (inline !== masked && isExactSubmittedMatch(echo, restoreCode(inline))) return true;
-  const rendered = inline.replace(/\[([^[\]\n]+)\]\(https?:\/\/[^\s)]+\)/g, '$1');
-  return rendered !== inline && isExactSubmittedMatch(echo, restoreCode(rendered));
+  // Two passes cover bold and italic nested together, including ***text***,
+  // without repeatedly scanning long runs of punctuation.
+  let inline = masked;
+  for (let pass = 0; pass < 2; pass++) {
+    const plain = inline
+      .replace(/(\*\*?|~~)(?!\s)([^*~\n]+)(?<!\s)\1/g, '$2')
+      .replace(/(?<![\p{L}\p{N}_])(__?)(?!\s)([^_\n]+)(?<!\s)\1(?![\p{L}\p{N}_])/gu, '$2');
+    if (plain !== inline && isExactSubmittedMatch(echo, restoreCode(plain))) return true;
+    const rendered = plain.replace(/\[([^[\]\n]+)\]\(https?:\/\/[^\s)]+\)/g, '$1');
+    if (rendered !== plain && isExactSubmittedMatch(echo, restoreCode(rendered))) return true;
+    if (plain === inline) break;
+    inline = plain;
+  }
+  return false;
 }
