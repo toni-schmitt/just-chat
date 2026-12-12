@@ -1488,7 +1488,7 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
         (message, index) => message.role === (index % 2 === 0 ? 'user' : 'assistant'),
       )
     ) {
-      target.claudeReload = { record: target.record, turnKeys: target.turnKeys };
+      target.claudeReload = { url, record: target.record, turnKeys: target.turnKeys };
     }
     // Retain persistent route associations in this guest so returning to A through an empty B
     // or /new reattaches to A's existing local archive instead of creating a duplicate copy.
@@ -2908,7 +2908,8 @@ async function openProvider(
   });
   contents.on('did-start-navigation', (_event, url, inPlace, isMainFrame) => {
     if (current !== target || !isMainFrame) return;
-    target.claudeReload = null;
+    // Claude may replace history state at the same address before its rows return.
+    if (!inPlace || url !== target.claudeReload?.url) target.claudeReload = null;
     if (isSignInURL(provider, url) || isProviderAuthStepURL(provider, url)) {
       target.signInNavigation = true;
     } else if (!inPlace) {

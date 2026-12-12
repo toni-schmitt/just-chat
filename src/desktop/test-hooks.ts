@@ -108,6 +108,7 @@ export interface LiveSession {
   routeVerified: boolean;
   reloadPending: boolean;
   claudeReload: {
+    readonly url: string;
     readonly record: ConversationRecord;
     readonly turnKeys: readonly (string | null)[];
   } | null;

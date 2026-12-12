@@ -144,6 +144,10 @@ export function fixture(provider: ProviderId, signingIn = false): string {
       }).catch(() => {});
     }
     const box = document.querySelector('textarea,[contenteditable]');
+    if (sessionStorage.getItem('replaceHistory')) {
+      sessionStorage.removeItem('replaceHistory');
+      history.replaceState({}, '', location.href);
+    }
     if (sessionStorage.getItem('busyOnReload')) {
       sessionStorage.removeItem('busyOnReload');
       const stop = document.createElement('button');
@@ -1550,7 +1554,7 @@ async function checkLateClaudeReload({
 }: SmokeContext): Promise<void> {
   const question = 'Name the first month.';
   const second = 'Name the second month.';
-  const reload = async (count: 1 | 2) => {
+  const reload = async (count: 1 | 2, historyUpdate?: 'before' | 'after') => {
     const before = (await archive.list()).length;
     await dispatch('new', { provider: CLAUDE_ID });
     const session = current();
@@ -1583,6 +1587,20 @@ async function checkLateClaudeReload({
       keys[0]?.endsWith('/user/turn/first-user') &&
         keys[1]?.endsWith('/assistant/turn/first-assistant'),
     );
+    // Claude may update browser history on either side of the first ready,
+    // empty snapshot without changing the address or replacing the document.
+    const updates: string[] = [];
+    if (historyUpdate) {
+      const url = contents.getURL();
+      contents.on('did-start-navigation', (_event, destination, inPlace, mainFrame) => {
+        if (mainFrame && inPlace && destination === url) {
+          updates.push(session.record.id === id ? 'before' : 'after');
+        }
+      });
+    }
+    if (historyUpdate === 'before') {
+      await evalVoid(contents, "sessionStorage.setItem('replaceHistory', '1')");
+    }
     await dispatch('reload');
     await until(
       () => ready() && session.record.id !== id,
@@ -1590,6 +1608,11 @@ async function checkLateClaudeReload({
     );
     assert.equal(session.nativeKey, 'new');
     assert.deepEqual(session.record.messages, []);
+    if (historyUpdate === 'after') {
+      await evalVoid(contents, "history.replaceState({}, '', location.href)");
+      await until(() => updates.length > 0 && ready(), 'Claude rechecks the same page');
+    }
+    if (historyUpdate) assert.deepEqual(updates, [historyUpdate]);
     const saved = await archive.get(id);
     assert.deepEqual(
       saved.messages.map(m => m.content),
@@ -1612,18 +1635,22 @@ async function checkLateClaudeReload({
         'Claude reports the exchange in the new document',
       );
     };
-    return { before, session, contents, id, saved, keys, expected, firstPair, markup, show };
+    return { before, session, contents, id, saved, keys, expected, firstPair, markup, show, ready };
   };
 
-  for (const [action, count] of [
+  for (const [action, count, historyUpdate] of [
     ['resume', 1],
     ['switch', 1],
     ['follow-up', 1],
-    ['resume', 2],
-    ['switch', 2],
-    ['follow-up', 2],
+    ['resume', 2, 'before'],
+    ['resume', 2, 'after'],
+    ['switch', 2, 'after'],
+    ['follow-up', 2, 'after'],
   ] as const) {
-    const { before, session, contents, id, saved, keys, expected, show } = await reload(count);
+    const { before, session, contents, id, saved, keys, expected, show } = await reload(
+      count,
+      historyUpdate,
+    );
     if (action === 'follow-up') {
       await evalVoid(
         shellContents,
@@ -1709,6 +1736,32 @@ async function checkLateClaudeReload({
     assert.notEqual(rows, markup);
     await show(rows);
     assert.equal(session.record.id, freshId);
+    assert.deepEqual(session.record.messages, []);
+    await assert.rejects(dispatch('resume', { id }), /still updating/);
+    assert.deepEqual((await archive.get(id)).messages, saved.messages);
+    await evalVoid(contents, "document.querySelector('#messages').replaceChildren()");
+  }
+
+  for (const change of ['query', 'route', 'document']) {
+    const { session, contents, id, saved, show, ready } = await reload(2);
+    const version = session.documentVersion;
+    if (change === 'document') {
+      await dispatch('reload');
+      await until(
+        () => ready() && session.documentVersion !== version,
+        'Claude replaces the document',
+      );
+    } else {
+      const url = new URL(contents.getURL());
+      if (change === 'query') url.searchParams.set('other', '1');
+      else url.pathname = '/chat/11111111-1111-4111-8111-111111111111';
+      await evalVoid(contents, `history.replaceState({}, '', ${JSON.stringify(url.href)})`);
+      await until(() => ready() && contents.getURL() === url.href, 'Claude changes the address');
+      assert.equal(session.documentVersion, version);
+      assert.equal(session.nativeKey === 'new', change === 'query');
+    }
+    await show();
+    assert.notEqual(session.record.id, id);
     assert.deepEqual(session.record.messages, []);
     await assert.rejects(dispatch('resume', { id }), /still updating/);
     assert.deepEqual((await archive.get(id)).messages, saved.messages);
