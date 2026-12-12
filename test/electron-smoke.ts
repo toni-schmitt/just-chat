@@ -51,6 +51,7 @@ import {
   evalVoid,
 } from './eval-helpers.ts';
 import { editInlineResult, readInlineResult } from './inline-result.ts';
+import { checkComposerCycle } from './keyboard-check.ts';
 import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
 import { checkProviderOverlay } from './provider-overlays.ts';
 import { checkFileAndDiagram } from './provider-ui.ts';
@@ -4305,6 +4306,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     assert.equal(await evalString(contents, 'typeof window.justChat'), 'undefined');
     const marker = `Local-only smoke test ${provider}`;
     assert.equal(await providerOnscreen(), false);
+    await checkComposerCycle(shellContents, until, `${provider} plain chat`);
     const [initialModel, changedModel] =
       provider === CLAUDE_ID
         ? ['Opus 5.5 Extra', 'Sonnet 5.5 Medium']
@@ -4745,6 +4747,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         '!document.querySelector(".chat-scroll").hidden && !document.querySelector(".send-chat").disabled && !document.querySelector(".answer-by")',
       ),
     );
+    await checkComposerCycle(shellContents, until, `${provider} interactive result`);
     const widget = `document.querySelector('[data-just-chat-result] iframe').contentDocument.querySelector('#gesture')`;
     await until(
       () =>
@@ -4788,14 +4791,6 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       await click('#session-status');
       await until(async () => !(await providerOnscreen()), 'widget under session options');
       await click('#session-status');
-      await evalVoid(
-        shellContents,
-        'document.querySelector("#chat-draft").focus(); document.dispatchEvent(new KeyboardEvent("keydown", { key: "F6", bubbles: true }))',
-      );
-      await until(
-        () => evalBool(shellContents, 'document.activeElement.id === "history-toggle"'),
-        'F6 from composer to toolbar',
-      );
       if (!hiddenCheck) {
         win.focus();
         contents.focus();

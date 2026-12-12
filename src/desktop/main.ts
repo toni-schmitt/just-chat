@@ -543,8 +543,11 @@ ipcMain.on(IPC_CHANNELS.appProviderBounds, (event, rawId: unknown, rawBounds: un
 ipcMain.on(IPC_CHANNELS.appFocusProvider, event => {
   const target = auth ?? current?.filePreview ?? null;
   if (!isLocalSender(event)) return;
-  if (target?.view.getVisible()) target.view.webContents.focus();
-  else if (screen === 'provider' && current?.panel) current.contents.focus();
+  if (target) {
+    if (target.view.getVisible()) target.view.webContents.focus();
+  } else if (screen === 'provider' && current && isSeparatePanel(current.panel)) {
+    current.contents.focus();
+  }
 });
 
 ipcMain.on(IPC_CHANNELS.appHistoryToggle, (event, rawOpen: unknown, rawAnchor: unknown) => {
