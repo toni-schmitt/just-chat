@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Reply } from '../src/desktop/reply.ts';
+import { savedContext } from '../src/shared/continuation.ts';
 import { CHATGPT_ID, CLAUDE_ID, GEMINI_ID, MISTRAL_ID, PROVIDER_IDS } from '../src/shared/ids.ts';
 import { type ChatMessage } from '../src/shared/models.ts';
 
@@ -9,20 +10,25 @@ const writing = { ...idle, generating: true, stopKey: 'stop' };
 const question = { role: 'user', content: 'First question' } as const;
 const answer = (content: string): ChatMessage => ({ role: 'assistant', content });
 
-void test('an accepted retry can finish an existing prompt without its saved context', t => {
+void test('an accepted retry matches the full echo but recovers only the typed question', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const notifications: boolean[] = [];
   const reply = new Reply(CLAUDE_ID, notify => {
     notifications.push(notify);
   });
-  reply.begin('Saved conversation\n\n' + question.content);
+  const saved = [question, answer('Earlier answer')];
+  const initial = { ...question, content: savedContext(saved, 2) + question.content };
+  const retried = { ...question, content: savedContext(saved, 1) + question.content };
+  reply.begin(question.content);
   reply.observe(writing);
-  reply.snapshot([question], [question, answer('New reply')], 0);
+  reply.snapshot([initial], [retried, answer('New reply')], 0);
   reply.observe(idle);
   t.mock.timers.tick(5000);
   assert.equal(reply.status, 'complete');
   assert.equal(reply.recovery, '');
   assert.deepEqual(notifications, [true]);
+  reply.observe({ ...idle, interruption: 'reply' });
+  assert.equal(reply.recovery, question.content);
 });
 
 void test('reloading a stopped page keeps the prompt until its answer arrives', t => {

@@ -622,7 +622,12 @@ export function createAdapter(
   const documentKey = win.crypto?.randomUUID?.() ?? String(Math.random());
   function observeSend(): void {
     const input = composer();
-    const text = input && readInputValue(input);
+    if (!input) return;
+    // A native send can contain formatting. Its visible text helps identify
+    // repeated turns, but never authorizes a click from the unified composer.
+    const text = isHTMLTextAreaElement(input)
+      ? input.value
+      : (readInputValue(input) ?? getElementInnerText(input)).trim();
     if (!text || generating()) return;
     const nodes = messageNodes();
     // Only the next delivery window can belong to this gesture.
@@ -1829,7 +1834,10 @@ export function createAdapter(
             node.querySelector(
               '[data-testid="message-content"], .whitespace-pre-wrap, .rich-text-editor[contenteditable="false"], .query-text, [data-test-id="user-query-content"]',
             ) ?? node;
-          content = text(contentNode);
+          // Claude can put each paragraph of a single prompt in its own block.
+          const paragraphs =
+            provider === CLAUDE_ID ? [...node.querySelectorAll('.whitespace-pre-wrap')] : [];
+          content = paragraphs.length > 1 ? paragraphs.map(text).join('\n\n') : text(contentNode);
         }
         if (!content) continue;
         result.push(withKeys ? { role, content, turnKey: turnKey(node, role) } : { role, content });
@@ -2977,9 +2985,113 @@ export function createAdapter(
     return { generating: busy, stopKey: button ? nodeKey(button) : '' };
   }
 
-  function readInputValue(input: Element): string {
-    return isHTMLTextAreaElement(input) ? input.value : text(input);
+  function editorBlock(node: Node, selector: string): node is Element {
+    if (!isElement(node) || !node.matches(selector)) return false;
+    if (node.matches('[hidden], [inert], [aria-hidden="true" i], [contenteditable]')) return false;
+    const style = win.getComputedStyle?.(node);
+    return (
+      style?.display !== 'none' &&
+      style?.visibility !== 'hidden' &&
+      style?.visibility !== 'collapse' &&
+      style?.contentVisibility !== 'hidden' &&
+      style?.opacity !== '0'
+    );
   }
+
+  function claudeParagraphText(paragraph: Element): string | null {
+    const first = paragraph.firstChild;
+    if (!first) return null;
+    const rest = first.nextSibling;
+    if (!rest) {
+      if (isTextNode(first)) return first.data;
+      return editorBlock(first, 'br') ? '' : null;
+    }
+
+    // Claude wraps the leading > of a quoted line in its own inline marker.
+    if (
+      !isElement(first) ||
+      !first.matches('span[data-quote-mark]') ||
+      first.attributes.length !== 1 ||
+      first.childNodes.length !== 1 ||
+      !isTextNode(first.firstChild) ||
+      first.firstChild.data !== '>' ||
+      !isTextNode(rest) ||
+      rest.nextSibling
+    )
+      return null;
+    const style = win.getComputedStyle?.(first);
+    if (
+      style?.display !== 'inline' ||
+      style.visibility !== 'visible' ||
+      style.contentVisibility !== 'visible' ||
+      style.opacity !== '1'
+    )
+      return null;
+    return first.firstChild.data + rest.data;
+  }
+
+  // Claude can leave whole groups of paragraphs out of innerText when they
+  // scroll out of view. Each paragraph must still account for exactly one line.
+  function claudeEditorText(input: Element): string | null {
+    if (
+      !input.matches(
+        'div.tiptap.ProseMirror[data-composer-editor][data-text-editor][contenteditable="true"]',
+      )
+    )
+      return null;
+    const lines: string[] = [];
+    for (const group of input.childNodes) {
+      if (!editorBlock(group, 'div[data-stretch]') || !group.hasChildNodes()) return null;
+      for (const paragraph of group.childNodes) {
+        if (!editorBlock(paragraph, 'p[data-line]')) return null;
+        const line = claudeParagraphText(paragraph);
+        if (line === null || /[\r\n]/.test(line)) return null;
+        lines.push(line);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  function hasClaudeGroups(input: Element): boolean {
+    if (provider !== CLAUDE_ID) return false;
+    if (input.querySelector('[data-stretch]')) return true;
+    // A mix of plain blocks and paragraphs must never fall back to innerText.
+    return (
+      Boolean(input.querySelector('p')) &&
+      ![...input.childNodes].every(node => isElement(node) && node.localName === 'p')
+    );
+  }
+
+  function readInputValue(input: Element): string | null {
+    if (isHTMLTextAreaElement(input)) return input.value;
+    return hasClaudeGroups(input) ? claudeEditorText(input) : getElementInnerText(input);
+  }
+
+  function editorMatches(input: Element, value: string): boolean {
+    if (isHTMLTextAreaElement(input)) return input.value === value;
+    if (hasClaudeGroups(input)) return claudeEditorText(input) === value;
+    // A paragraph margin can look like an extra blank line in innerText.
+    // Count the blocks first so a dropped blank paragraph cannot pass the check.
+    const blocks = [...input.childNodes];
+    const rendered =
+      blocks.length && blocks.every(node => isElement(node) && node.localName === 'p')
+        ? [...input.children]
+            .map(block => {
+              if (!block.firstElementChild) return block.textContent;
+              if (block.childNodes.length === 1 && block.firstElementChild.localName === 'br')
+                return '';
+              return getElementInnerText(block);
+            })
+            .join('\n')
+        : getElementInnerText(input);
+    // Chromium uses nonbreaking spaces to preserve runs in contenteditable.
+    return rendered === value || rendered.replace(/\u00a0/g, ' ') === value.replace(/\u00a0/g, ' ');
+  }
+
+  const editorRefusal =
+    'The editor couldn’t take the full message. Try fewer lines or send it in parts.';
+  const unreadableDraft =
+    'Just Chat can’t read Claude’s draft. Open Original view, copy what you need, then clear the message box and try again.';
 
   async function send(value: string, expiresAt: number, expectedRouteKey?: string): Promise<void> {
     const startRoute = firstNonEmpty(
@@ -2998,7 +3110,47 @@ export function createAdapter(
     if (!privateState().verified) throw new Error('Private mode is not verified.');
     const initialLimit = usageLimit();
     if (initialLimit) throw new Error(initialLimit);
-    fill(value);
+    const original = composer();
+    if (!original) throw new Error('Just Chat couldn’t find the message box.');
+    const previous = readInputValue(original);
+    if (previous === null) throw new Error(unreadableDraft);
+    const editorState = (): string => {
+      if (isHTMLTextAreaElement(original)) return original.value;
+      // Claude can hide changes above the rendered tail. Compare the markup
+      // only to detect later edits, never to reconstruct the message.
+      return provider === CLAUDE_ID ? original.innerHTML : text(original);
+    };
+    let inserted = '';
+    const checkDeadline = (): void => {
+      if (Date.now() >= expiresAt)
+        throw new Error('The editor took too long. Try fewer lines or send your message in parts.');
+    };
+    checkDeadline();
+    let button: Element;
+    try {
+      fill(value);
+      inserted = editorState();
+      button = await readyToSend(value, routeStillMatches, checkDeadline);
+    } catch (error: unknown) {
+      // Undo only the text we inserted, never a later edit in Original view.
+      if (routeStillMatches() && privateState().verified && original === composer()) {
+        const current = editorState();
+        if (current && current === inserted) fill(previous);
+        else if (readInputValue(original) === null)
+          throw new Error(unreadableDraft, { cause: error });
+      }
+      throw error;
+    }
+    allowedFirstPromptOnRoute = { routeKey: startRoute, text: value };
+    clickElement(button);
+  }
+
+  async function readyToSend(
+    value: string,
+    routeStillMatches: () => boolean,
+    checkDeadline: () => void,
+  ): Promise<Element> {
+    checkDeadline();
     if (!routeStillMatches()) {
       throw new Error('The conversation changed before your message was sent.');
     }
@@ -3007,7 +3159,6 @@ export function createAdapter(
     }
     // Allow controlled editors to commit the input and replace their voice/send controls.
     await new Promise(resolve => setTimeout(resolve, 50));
-    const normalized = (str: string): string => str.replace(/\s+/g, ' ').trim();
     const controls = (): Element[] =>
       all('button').filter(
         button =>
@@ -3019,6 +3170,7 @@ export function createAdapter(
     let button: Element | undefined;
     let input: Element | undefined;
     for (let attempt = 0; attempt < 20; attempt++) {
+      checkDeadline();
       if (!routeStillMatches()) {
         throw new Error('The conversation changed before your message was sent.');
       }
@@ -3037,7 +3189,7 @@ export function createAdapter(
               ?.contains(candidate),
           ),
         ) ?? (candidates.length === 1 ? candidates[0] : undefined);
-      if (button && input && normalized(readInputValue(input)) === normalized(value)) break;
+      if (button && input && editorMatches(input, value)) break;
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     if (!routeStillMatches()) {
@@ -3048,19 +3200,14 @@ export function createAdapter(
     }
     const finalLimit = usageLimit();
     if (finalLimit) throw new Error(finalLimit);
-    if (
-      !button ||
-      !privateState().verified ||
-      generating() ||
-      !input ||
-      input !== composer() ||
-      normalized(readInputValue(input)) !== normalized(value)
-    ) {
+    if (!privateState().verified || generating() || !input || input !== composer()) {
       throw new Error('The private chat isn’t ready. Try sending again.');
     }
-    if (Date.now() >= expiresAt) throw new Error('The message wasn’t sent. Try again.');
-    allowedFirstPromptOnRoute = { routeKey: startRoute, text: value };
-    clickElement(button);
+    if (!editorMatches(input, value)) throw new Error(editorRefusal);
+    if (!button)
+      throw new Error('Send is unavailable. Try a shorter message or check Original view.');
+    checkDeadline();
+    return button;
   }
 
   function fill(value: string): boolean {
@@ -3084,7 +3231,7 @@ export function createAdapter(
       selection?.removeAllRanges();
       selection?.addRange(range);
       if (!tryInsertTextCommand(doc, value)) {
-        throw new Error('The provider could not accept this draft.');
+        throw new Error(editorRefusal);
       }
     }
     return true;

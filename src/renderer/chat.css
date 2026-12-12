@@ -773,3 +773,69 @@ button.chat-link:not(.chat-copy):hover {
   width: var(--inline-width);
   height: var(--source-height);
 }
+
+.saved-copy,
+.chat-boundary,
+.saved-context,
+#draft-limit {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.saved-copy {
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.saved-copy > summary,
+.chat-boundary,
+#context-note {
+  color: var(--muted);
+}
+.saved-copy > summary,
+.chat-boundary > summary,
+.saved-context summary {
+  cursor: pointer;
+}
+.saved-copy[open] > summary {
+  margin-bottom: 20px;
+}
+.chat-boundary {
+  border-top: 1px solid var(--border);
+  margin: 22px 0;
+  padding-top: 12px;
+}
+.saved-context {
+  margin-bottom: 10px;
+}
+.saved-context select {
+  margin-left: 4px;
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--field-border);
+  border-radius: 7px;
+  padding: 4px 8px;
+}
+#context-note {
+  display: block;
+  margin-block: 4px;
+}
+.saved-preview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  user-select: text;
+  max-height: min(18vh, 160px);
+  margin: 6px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--still-wash);
+  font: inherit;
+}
+#draft-limit {
+  margin: 0 0 8px;
+  color: var(--warning);
+}
+#draft-limit:empty {
+  margin: 0;
+}
