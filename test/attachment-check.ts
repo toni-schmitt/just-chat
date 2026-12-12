@@ -22,7 +22,9 @@ export async function checkBlockedDownload(
     pane.id = 'export';
     pane.innerHTML = '<span data-viewer-header-overflow-action="download"><button aria-label="Download">Download</button></span>';
     document.body.prepend(pane);
-    if (pane.showModal) {
+    if (pane.showModal && document.querySelector('[data-just-chat-file]')) {
+      pane.showModal();
+    } else if (pane.showModal) {
       const menu = document.createElement('button');
       menu.id = 'export-menu';
       menu.setAttribute('aria-haspopup', 'dialog');
@@ -40,7 +42,7 @@ export async function checkBlockedDownload(
       `!document.querySelector('#shell-notice').hidden &&
     document.querySelector('#notice-text').textContent.includes('can’t save downloads')`,
     );
-  if (provider === CLAUDE_ID) {
+  if (await evalBool(guest, "Boolean(document.querySelector('#export-menu'))")) {
     await clickElement(guest, "document.querySelector('#export-menu')");
     await until(
       () => evalBool(guest, "document.querySelector('#export').open"),
@@ -211,7 +213,6 @@ export async function checkAttachments(
       ready.onclick = () => window.downloadAttachment('html', window.htmlAttachment);
       const save = document.createElement('button');
       save.id = 'save-file'; save.textContent = 'Download file';
-      save.onclick = () => window.downloadAttachment('csv', 'Side,Action');
       response.append(save);
     };
   })()`,
@@ -229,17 +230,41 @@ export async function checkAttachments(
   await until(ready, 'both links, both cards and the ready button are actionable');
   for (const id of ['link-csv', 'card-csv', 'ready-file']) await checkPreview(id);
 
-  await clickElement(shell, `${root}.querySelector('#save-file')`);
+  const checkSaveNotice = async (label: string): Promise<void> => {
+    await clickElement(shell, `${root}.querySelector('#save-file')`);
+    await until(
+      () =>
+        evalBool(
+          shell,
+          `!document.querySelector('#shell-notice').hidden &&
+    document.querySelector('#notice-text').textContent.includes('can’t save downloads')`,
+        ),
+      label,
+    );
+    assert.equal(session.filePreview, null);
+    await evalVoid(shell, "document.querySelector('#dismiss-notice').click()");
+  };
+  await checkSaveNotice('Unified view explains when Download file starts nothing');
+  await evalVoid(
+    guest,
+    `document.querySelector('#save-file').onclick = () => window.downloadAttachment('csv', 'Side,Action'); void 0`,
+  );
+  await checkSaveNotice('Unified view explains a blocked download');
+
+  await evalVoid(guest, "document.querySelector('#ready-file').onclick = null");
+  await clickElement(shell, `${root}.querySelector('#ready-file')`);
+  await until(() => Boolean(session.fileOpening), 'the preview is pending');
   await until(
     () =>
+      !session.fileOpening &&
       evalBool(
         shell,
         `!document.querySelector('#shell-notice').hidden &&
-    document.querySelector('#notice-text').textContent.includes('can’t save downloads')`,
+      document.querySelector('#notice-text').textContent.includes('Couldn’t open that file. Try again.')`,
       ),
-    'Unified view explains a blocked download',
+    'a missing file times out and unlocks the card',
+    12000,
   );
-  assert.equal(session.filePreview, null);
   await evalVoid(shell, "document.querySelector('#dismiss-notice').click()");
 
   // A file of a different type must not open or leave the card locked.

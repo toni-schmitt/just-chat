@@ -9,6 +9,7 @@ import {
   MISTRAL_ID,
   type ProviderId,
 } from '../src/shared/ids.ts';
+import { checkBlockedDownload } from './attachment-check.ts';
 import { clickAt, COMPOSER_PROGRESS_SCRIPT, composerProgressSchema } from './claude-sailfish.ts';
 import {
   errorMessage,
@@ -190,6 +191,8 @@ export async function checkFileAndDiagram(
       'pointer input reaches the visible cross-origin file preview',
       2500,
     );
+    await checkBlockedDownload(provider, guest, shell, until);
+    assert.equal(current()?.panel, 'file', 'the export notice keeps the Claude preview open');
     const prevVersion = await evalNumber(
       shell,
       "document.querySelector('.inline-result .widget-content')?.layoutPacket?.version ?? -1",
