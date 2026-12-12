@@ -3961,7 +3961,8 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         evalBool(
           shellContents,
           `document.querySelector('#status-label').textContent === 'Offline' &&
-           document.querySelector('.send-chat').disabled && document.querySelector('.typing-row').hidden`,
+           document.querySelector('.send-chat').disabled && document.querySelector('.typing-row').hidden &&
+           document.querySelector('.reply-timer').textContent === ''`,
         ),
       `${provider} shows the offline status during the held reply`,
     );
@@ -3980,7 +3981,13 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     );
     await evalVoid(contents, "document.querySelector('#offline').remove()");
     await until(
-      () => activeSession.generating && evalBool(shellContents, lockedReply(changedModel)),
+      () =>
+        activeSession.generating &&
+        evalBool(
+          shellContents,
+          `${lockedReply(changedModel)} && document.querySelector('#reply-state').textContent === 'Writing a reply' &&
+           !document.querySelector('.typing-row').hidden && document.querySelector('.reply-timer').textContent !== ''`,
+        ),
       `${provider} resumes the reply with the same model button focused and locked`,
     );
     await evalVoid(
@@ -4007,7 +4014,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       () =>
         evalBool(
           shellContents,
-          '!document.querySelector(".chat-thread.writing") && document.querySelector(".answer-body")?.textContent.includes("Select a gesture.")',
+          '!document.querySelector(".chat-thread.writing") && document.querySelector("#reply-state").textContent === "Reply complete" && document.querySelector(".answer-body")?.textContent.includes("Select a gesture.")',
         ),
       'finished rich answer',
     );

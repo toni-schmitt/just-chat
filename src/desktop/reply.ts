@@ -3,9 +3,9 @@ import { type ProviderStatePayload } from '../shared/ipc.ts';
 import { type ChatMessage, type ReplyStatus } from '../shared/models.ts';
 
 // The provider reports activity before sending the corresponding transcript.
-// Only accepted changes to the current answer can finish or resume it.
+// Only accepted changes to the current answer can confirm that more text arrived.
 export class Reply {
-  status: ReplyStatus = '';
+  private outcome: ReplyStatus | 'offline' = '';
   stopKey = '';
   private prompt = '';
   private awaitingPrompt = false;
@@ -22,6 +22,13 @@ export class Reply {
     // Providers can drop the busy indicator before a notice or the last lines arrive.
     this.delay = provider === GEMINI_ID ? 2000 : 1800;
     this.changed = changed;
+  }
+
+  get status(): ReplyStatus {
+    if (this.outcome !== 'offline') return this.outcome;
+    // On reconnect the provider may still be writing. Show progress, but keep
+    // the interruption if generation ends without another line.
+    return this.active && !this.interrupted ? '' : 'interrupted';
   }
 
   get writing(): boolean {
@@ -47,7 +54,7 @@ export class Reply {
     this.cancel();
     this.prompt = prompt;
     this.awaitingPrompt = Boolean(prompt);
-    this.status = status;
+    this.outcome = status;
     this.hasAnswer = false;
     this.active = false;
     this.sawGeneration = false;
@@ -58,7 +65,7 @@ export class Reply {
 
   pageStopped(): void {
     if (!this.status && (this.prompt || this.writing)) {
-      this.status = this.awaitingPrompt ? 'unconfirmed' : 'interrupted';
+      this.outcome = this.awaitingPrompt ? 'unconfirmed' : 'interrupted';
     }
     this.active = false;
     this.stopRequested = false;
@@ -76,7 +83,7 @@ export class Reply {
     this.sawGeneration ||= this.active;
     if (this.stopRequested && !this.active) {
       this.cancel();
-      this.status = 'stopped';
+      this.outcome = 'stopped';
       this.stopRequested = false;
     } else if (
       // A page-wide connection problem says nothing about an answer already received.
@@ -84,10 +91,15 @@ export class Reply {
       (this.interrupted && (this.writing || wasActive || (this.prompt && !this.status)))
     ) {
       this.cancel();
-      this.status = 'interrupted';
+      this.outcome =
+        state.interruption === 'page' &&
+        state.pageIssue === 'offline' &&
+        this.outcome !== 'interrupted'
+          ? 'offline'
+          : 'interrupted';
     } else if (this.active && !wasActive && !this.interrupted) {
       this.cancel();
-      this.status = '';
+      this.outcome = '';
     } else if (
       !this.active &&
       !this.status &&
@@ -124,7 +136,7 @@ export class Reply {
       if (!this.awaitingPrompt) {
         this.cancel();
         this.prompt = prompt.content;
-        if (!this.interrupted) this.status = '';
+        if (!this.interrupted) this.outcome = '';
       }
       this.awaitingPrompt = false;
       this.hasAnswer = false;
@@ -142,7 +154,7 @@ export class Reply {
     if (last.role !== 'assistant') return;
     this.hasAnswer = true;
     if (this.interrupted || this.status === 'stopped') return;
-    this.status = '';
+    this.outcome = '';
     if (!this.active) this.settle();
   }
 
@@ -155,7 +167,7 @@ export class Reply {
     this.cancel();
     this.settling = setTimeout(() => {
       this.settling = undefined;
-      this.status = this.hasAnswer ? 'complete' : this.prompt ? 'empty' : '';
+      this.outcome = this.hasAnswer ? 'complete' : this.prompt ? 'empty' : '';
       this.changed(this.sawGeneration && this.status === 'complete');
       this.sawGeneration = false;
     }, this.delay);

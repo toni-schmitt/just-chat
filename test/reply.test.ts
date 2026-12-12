@@ -109,6 +109,46 @@ void test('going offline still interrupts an active reply', () => {
   assert.equal(reply.recovery, question.content);
 });
 
+void test('reconnecting with Stop still visible resumes progress but needs new text to finish', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const provider of PROVIDER_IDS) {
+    const notifications: boolean[] = [];
+    const reply = new Reply(provider, notify => {
+      notifications.push(notify);
+    });
+    const partial = [question, answer('First')];
+    reply.begin(question.content);
+    reply.observe(writing);
+    reply.snapshot([], partial);
+    reply.observe({ ...writing, interruption: 'page', pageIssue: 'offline' });
+    assert.equal(reply.status, 'interrupted', provider);
+    assert.equal(reply.writing, false, provider);
+    reply.observe(writing);
+    assert.equal(reply.writing, true, provider);
+    assert.equal(reply.recovery, '', provider);
+    reply.observe(idle);
+    t.mock.timers.tick(5000);
+    assert.equal(reply.status, 'interrupted', provider);
+    assert.equal(reply.recovery, question.content, provider);
+    assert.deepEqual(notifications, [], provider);
+    reply.snapshot(partial, [question, answer('First and last')]);
+    t.mock.timers.tick(5000);
+    assert.equal(reply.status, 'complete', provider);
+    assert.deepEqual(notifications, [true], provider);
+  }
+});
+
+void test('a reply-specific interruption survives a page reconnect while Stop stays visible', () => {
+  const reply = new Reply(CHATGPT_ID, () => assert.fail('Unexpected completion'));
+  reply.begin(question.content);
+  reply.observe(writing);
+  reply.observe({ ...writing, interruption: 'reply' });
+  reply.observe({ ...writing, interruption: 'page', pageIssue: 'offline' });
+  reply.observe(writing);
+  assert.equal(reply.status, 'interrupted');
+  assert.equal(reply.recovery, question.content);
+});
+
 void test('an interruption cancels completion even if the banner fades or text arrives late', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const notifications: boolean[] = [];
