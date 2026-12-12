@@ -431,18 +431,25 @@ async function checkReload(
       );
       if (expected.length === 1) {
         // A late answer to the old number question must not fill this word request.
-        const staleCount = session.staleTurnKeys.size;
-        await evalVoid(
-          contents,
-          `document.querySelector('#messages').insertAdjacentHTML(
-          'beforeend', '<div data-message-author-role="assistant">37</div>')`,
-        );
-        await until(
-          () => session.staleTurnKeys.size > staleCount || turns().length > expected.length,
-          `${provider} processes the delayed number`,
-        );
-        assert.deepEqual(turns(), expected);
-        await evalVoid(contents, "document.querySelector('#messages').lastElementChild.remove()");
+        const delayed = ['<div data-message-author-role="assistant">37</div>'];
+        if (provider === CHATGPT_ID) {
+          delayed.push(
+            '<div data-talvt-turn-state><div data-response-body><div class="markdown">37</div></div></div>',
+          );
+        }
+        for (const markup of delayed) {
+          const staleCount = session.staleTurnKeys.size;
+          await evalVoid(
+            contents,
+            `document.querySelector('#messages').insertAdjacentHTML('beforeend', ${JSON.stringify(markup)})`,
+          );
+          await until(
+            () => session.staleTurnKeys.size > staleCount || turns().length > expected.length,
+            `${provider} processes the delayed number`,
+          );
+          assert.deepEqual(turns(), expected);
+          await evalVoid(contents, "document.querySelector('#messages').lastElementChild.remove()");
+        }
       }
       if (provider === CHATGPT_ID) {
         // ChatGPT moves the prompt into a shared wrapper, briefly renders tool
