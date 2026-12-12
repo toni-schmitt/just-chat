@@ -65,7 +65,7 @@ the website’s own controls without losing your draft or your place in the chat
 
 ## Find a saved chat
 
-Open **History** with **⌘K** on Mac or **Ctrl+K** on Windows and Linux. It searches titles,
+Choose **Search History** or press **⌘K** on Mac or **Ctrl+K** on Windows and Linux. It searches titles,
 service names, and the start of your first message. Here, “Lisbon” finds both the poster
 colors from Claude and a photo walk from ChatGPT.
 
@@ -86,7 +86,7 @@ Files, formatting and interactive controls stay out of the new message.
 <details>
 <summary>Why can’t I send a message?</summary>
 
-Choose **Open provider setup**. Check that you’re signed in and that **Incognito** or
+Choose **Open website**. Check that you’re signed in and that **Incognito** or
 **Temporary** is on. For Gemini, use a personal Google Account. Changes to a service’s website
 can also stop Just Chat from recognizing private mode.
 
@@ -95,8 +95,9 @@ can also stop Just Chat from recognizing private mode.
 <details>
 <summary>What happens to my chats if I sign out or uninstall?</summary>
 
-Choose **History → Open saved chats folder** to see the JSON files. Signing out under
-**Settings → Accounts** clears that service’s sign-in and keeps your saved chats.
+Choose **Search History → Open saved chats folder** to see the JSON files. In **Settings → Accounts**,
+choose **Sign out** and confirm. This clears the sign-in for that service in Just Chat and
+keeps your saved chats.
 
 A Homebrew upgrade closes Just Chat and keeps your files. Back up your chats before running
 `brew uninstall --zap just-chat`, which **deletes your saved chats** along with the app.

@@ -479,7 +479,7 @@ void test('Gemini RPC network guard blocks unverified sends and non-temporary pa
       true,
     );
     assert.equal(decision.cancel, true, JSON.stringify(savedPayload));
-    assert.match(decision.reason ?? '', /saved conversation/i);
+    assert.match(decision.reason ?? '', /save this chat to your Gemini history/i);
   }
 
   // batchexecute with explicit saved-history flag is also rejected even when verified

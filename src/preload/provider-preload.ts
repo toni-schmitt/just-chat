@@ -16,7 +16,12 @@ import {
 } from '../shared/ipc.ts';
 import { MAX_CONVERSATION_MESSAGES, type SnapshotMessage } from '../shared/models.ts';
 import { nativeConversationKey, providerFor } from '../shared/providers.ts';
-import { downloadNotice, firstNonEmpty } from '../shared/strings.ts';
+import {
+  blockedSaveNotice,
+  blockedSendNotice,
+  downloadNotice,
+  firstNonEmpty,
+} from '../shared/strings.ts';
 import { parseFrameLayout } from '../shared/widget-constants.ts';
 import { isWidgetDocument } from '../shared/widget-frames.ts';
 import { createAdapter, type FileCardInfo } from './dom-adapter.ts';
@@ -920,12 +925,13 @@ if (
             target: event.target,
           }
         : { type: event.type, target: event.target };
-    if (adapter.isSaveEvent(eventLike) || (adapter.isSendEvent(eventLike) && !state.verified)) {
+    const saving = adapter.isSaveEvent(eventLike);
+    if (saving || (adapter.isSendEvent(eventLike) && !state.verified)) {
       event.preventDefault();
       event.stopImmediatePropagation();
       ipcRenderer.send(
         IPC_CHANNELS.providerBlocked,
-        'Enable the provider’s native private mode before sending. Saving a chat to provider history is disabled in just-chat.',
+        saving ? blockedSaveNotice(providerFor(provider).name) : blockedSendNotice,
       );
     } else if (event.type === 'click' && state.verified && adapter.isStopEvent(event.target)) {
       // Capture the gesture before the provider removes its button in either view.

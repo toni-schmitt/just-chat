@@ -40,6 +40,25 @@ function adapter(provider: ProviderId, html: string, pathname = '/'): ProviderDo
   return createAdapter(provider, document, adapterWindow(window, pathname));
 }
 
+void test('Settings links to each service’s private chat guidance', () => {
+  assert.equal(
+    providerFor(CLAUDE_ID).policy,
+    'https://support.claude.com/en/articles/12260368-use-incognito-chats',
+  );
+  assert.equal(
+    providerFor(CHATGPT_ID).policy,
+    'https://help.openai.com/en/articles/8914046-temporary-chat-in-chatgpt',
+  );
+  assert.equal(
+    providerFor(GEMINI_ID).policy,
+    'https://support.google.com/gemini/answer/13594961#retention',
+  );
+  assert.equal(
+    providerFor(MISTRAL_ID).policy,
+    'https://docs.mistral.ai/vibe#how-vibe-works:~:text=Temporary%20Chat%20starts%20a%20conversation',
+  );
+});
+
 void test('a private launch URL or an inactive toggle does not unlock sending', () => {
   assert.equal(
     adapter(
@@ -664,9 +683,12 @@ void test('network guard rejects unverified chat requests and explicitly saved h
             },
           ]
         : [{ bytes: Buffer.from('{"is_temporary":false}') }];
-    assert.equal(
-      requestDecision(providerFor(id), { url, method: 'POST', uploadData: saved }, true).cancel,
-      true,
+    assert.deepEqual(
+      requestDecision(providerFor(id), { url, method: 'POST', uploadData: saved }, true),
+      {
+        cancel: true,
+        reason: `Just Chat can’t save this chat to your ${providerFor(id).name} history.`,
+      },
     );
   }
 });

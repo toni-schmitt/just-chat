@@ -189,7 +189,7 @@ export async function checkProviderOverlay(
   );
   await returnToChat();
   await waitForUI(
-    `${recover}.checkVisibility() && ${recover}.textContent === 'Open provider setup' &&
+    `${recover}.checkVisibility() && ${recover}.textContent === 'Open website' &&
      document.querySelector('.send-chat').disabled && ${model}?.checkVisibility() && ${model}.disabled`,
     'closing alone does not unlock sending or model choices',
   );

@@ -90,6 +90,7 @@ import {
 } from '../shared/providers.ts';
 import { draftLimit, savedContext } from '../shared/continuation.ts';
 import {
+  blockedSendNotice,
   downloadNotice,
   firstNonEmpty,
   matchesRenderedPrompt,
@@ -794,7 +795,7 @@ function getSession(provider: ProviderConfig): Session {
               ) {
                 result = {
                   cancel: true,
-                  reason: 'Sending is blocked until native private mode is verified.',
+                  reason: blockedSendNotice,
                 };
               }
             } catch {
@@ -808,7 +809,7 @@ function getSession(provider: ProviderConfig): Session {
               }
               result = {
                 cancel: true,
-                reason: 'Sending is blocked until native private mode is verified.',
+                reason: blockedSendNotice,
               };
             }
           }
@@ -1055,6 +1056,9 @@ function canPromptMessageBox(): boolean {
   return true;
 }
 
+const CHAT_UPDATING_NOTICE = 'The chat was still updating and could not be saved.';
+const CHAT_STOPPED_NOTICE =
+  'The website stopped responding. Your saved messages are in History, but the latest ones may be missing.';
 const ARCHIVE_LIMIT_NOTICE = 'A saved chat can hold up to 2,000 messages or 2,000,000 characters.';
 
 async function confirmOrRejectUnsavedClose(
@@ -1074,12 +1078,7 @@ async function confirmOrRejectUnsavedClose(
     });
     if (answer.response === 1) return;
   }
-  throw new Error(
-    reason ??
-      (archiveFull
-        ? ARCHIVE_LIMIT_NOTICE
-        : 'The conversation was still updating and could not be saved.'),
-  );
+  throw new Error(reason ?? (archiveFull ? ARCHIVE_LIMIT_NOTICE : CHAT_UPDATING_NOTICE));
 }
 
 function pushStaleRouteTranscript(
@@ -2111,8 +2110,7 @@ async function runSingleFlushAttempt(
           (hadVerifiedSession || target.verified || target.everVerified || target.routeVerified)
         ) {
           flushState.routeTransition = true;
-          flushState.snapshotError ??=
-            'The conversation was still updating and could not be saved.';
+          flushState.snapshotError ??= CHAT_UPDATING_NOTICE;
         }
         done();
       }
@@ -2134,8 +2132,7 @@ async function runSingleFlushAttempt(
             (hadVerifiedSession || target.verified || target.everVerified || target.routeVerified)
           ) {
             flushState.routeTransition = true;
-            flushState.snapshotError ??=
-              'The conversation was still updating and could not be saved.';
+            flushState.snapshotError ??= CHAT_UPDATING_NOTICE;
           }
           done();
         }
@@ -2154,7 +2151,7 @@ async function runSingleFlushAttempt(
           !flushState.routeTransition &&
           !flushState.archiveLimit
         ) {
-          flushState.snapshotError ??= 'The final conversation snapshot could not be saved.';
+          flushState.snapshotError ??= 'The latest messages could not be saved.';
         }
         done();
       }
@@ -2268,9 +2265,7 @@ async function runFlush(
   }
   const rendererGone = target.crashed || target.contents.isCrashed();
   if (rendererGone) {
-    notify(
-      'The provider view stopped, so a final capture was unavailable. Earlier saved messages were kept.',
-    );
+    notify(CHAT_STOPPED_NOTICE);
   } else if (
     allowPendingCheck &&
     initialHadVerified &&
@@ -2283,7 +2278,7 @@ async function runFlush(
     const guard = buildUnsavedCloseGuard(drainedRecord);
     target.unsavedCloseGuard = guard;
     target.lastUnsavedCloseGuard = guard;
-    flushError = 'The conversation was still updating and could not be saved.';
+    flushError = CHAT_UPDATING_NOTICE;
   } else if (
     allowPendingCheck &&
     initialHadVerified &&
@@ -2292,7 +2287,7 @@ async function runFlush(
     isCommittedProviderDocument(target)
   ) {
     if (restoredWhileSaving()) return runFlush(target, mode);
-    flushError = 'The conversation was still updating and could not be saved.';
+    flushError = CHAT_UPDATING_NOTICE;
   } else if (
     (scopedRecordId === undefined || target.record.id === scopedRecordId) &&
     !isDeletionBlocked(target.record.id) &&
@@ -2308,7 +2303,7 @@ async function runFlush(
       if (!canFlushDocument()) {
         if (allowPendingCheck && unsavedOriginGuard !== null) {
           target.unsavedCloseGuard = unsavedOriginGuard;
-          flushError = 'The conversation was still updating and could not be saved.';
+          flushError = CHAT_UPDATING_NOTICE;
         }
         break;
       }
@@ -2319,7 +2314,7 @@ async function runFlush(
       if (!canFlushDocument()) {
         if (allowPendingCheck && unsavedOriginGuard !== null) {
           target.unsavedCloseGuard = unsavedOriginGuard;
-          flushError = 'The conversation was still updating and could not be saved.';
+          flushError = CHAT_UPDATING_NOTICE;
         }
         break;
       }
@@ -2327,16 +2322,14 @@ async function runFlush(
         (unsavedOriginGuard !== null && target.record.id !== unsavedOriginGuard.recordId) ||
         (allowPendingCheck && initialHadVerified && target.record.id !== initialRecordId)
       ) {
-        flushError = 'The conversation was still updating and could not be saved.';
+        flushError = CHAT_UPDATING_NOTICE;
         break;
       }
       const attemptRecord = target.record;
       const checkOnly = allowPendingCheck && (target.pendingNavigation || target.signInNavigation);
       const outcome = await runSingleFlushAttempt(target, checkOnly, allowPendingCheck);
       if (outcome.crashed) {
-        notify(
-          'The provider view stopped, so a final capture was unavailable. Earlier saved messages were kept.',
-        );
+        notify(CHAT_STOPPED_NOTICE);
         flushError = null;
         unverifiedDirtyFailure = false;
         break;
@@ -2352,7 +2345,7 @@ async function runFlush(
           const guard = unsavedOriginGuard ?? buildUnsavedCloseGuard(attemptRecord);
           target.unsavedCloseGuard = guard;
           target.lastUnsavedCloseGuard = guard;
-          flushError = 'The conversation was still updating and could not be saved.';
+          flushError = CHAT_UPDATING_NOTICE;
         }
         break;
       }
@@ -2361,7 +2354,7 @@ async function runFlush(
         (allowPendingCheck && initialHadVerified && target.record.id !== initialRecordId)
       ) {
         if (!unsavedOriginGuard && restoredWhileSaving()) return runFlush(target, mode);
-        flushError = 'The conversation was still updating and could not be saved.';
+        flushError = CHAT_UPDATING_NOTICE;
         break;
       }
       if (outcome.sentSnapshot && outcome.snapshotAccepted) break;
@@ -2431,10 +2424,10 @@ async function runFlush(
             : outcome.routeTransition ||
                 outcome.authInterrupted ||
                 outcome.skippedReason === 'stale-route'
-              ? 'The conversation was still updating and could not be saved.'
+              ? CHAT_UPDATING_NOTICE
               : target.pendingNavigation || target.signInNavigation
-                ? 'The conversation was still updating and could not be saved.'
-                : 'Private mode could not be verified for the final snapshot.';
+                ? CHAT_UPDATING_NOTICE
+                : 'Just Chat couldn’t confirm private mode to save the latest messages.';
       }
     }
   }
@@ -2463,9 +2456,7 @@ async function runFlush(
       allowPendingCheck,
     );
     if (reassessment.crashed) {
-      notify(
-        'The provider view stopped, so a final capture was unavailable. Earlier saved messages were kept.',
-      );
+      notify(CHAT_STOPPED_NOTICE);
       flushError = null;
     } else if (scopedRecordId !== undefined && target.record.id !== scopedRecordId) {
       flushError = null;
@@ -2478,7 +2469,7 @@ async function runFlush(
         const guard = unsavedOriginGuard ?? buildUnsavedCloseGuard(reassessmentRecord);
         target.unsavedCloseGuard = guard;
         target.lastUnsavedCloseGuard = guard;
-        flushError = 'The conversation was still updating and could not be saved.';
+        flushError = CHAT_UPDATING_NOTICE;
       } else {
         flushError = null;
       }
@@ -2518,10 +2509,10 @@ async function runFlush(
               : reassessment.routeTransition ||
                   reassessment.authInterrupted ||
                   reassessment.skippedReason === 'stale-route'
-                ? 'The conversation was still updating and could not be saved.'
+                ? CHAT_UPDATING_NOTICE
                 : target.pendingNavigation || target.signInNavigation
-                  ? 'The conversation was still updating and could not be saved.'
-                  : 'Private mode could not be verified for the final snapshot.';
+                  ? CHAT_UPDATING_NOTICE
+                  : 'Just Chat couldn’t confirm private mode to save the latest messages.';
         }
       }
     }
@@ -2831,9 +2822,7 @@ function configureNavigation(
         },
       };
     }
-    notify(
-      'External links are disabled inside the provider view. You can copy the link to your browser.',
-    );
+    notify('To open an external link, copy it into your browser.');
     return { action: 'deny' };
   });
   contents.on('did-create-window', popup => {
@@ -3056,7 +3045,7 @@ async function openProvider(
     target.generating = false;
     target.verified = false;
     target.overlay = null;
-    target.evidence = 'Checking native private mode';
+    target.evidence = 'Checking private mode';
     publish();
   });
   const updateAccess = (url: string): void => {
@@ -3194,7 +3183,7 @@ async function openProvider(
     target.generating = false;
     fail(
       new Error(
-        'The provider view stopped. Your saved transcript is safe. Reload or start a new private session to continue.',
+        'The website stopped responding. Your saved chats are safe. Choose Reload provider or New chat.',
       ),
     );
   });
@@ -4500,7 +4489,7 @@ const actionHandlers: ActionHandlers = {
   },
   'setup-connect': async payload => {
     if (screen === 'setup' && setup.step !== 'connect') {
-      throw new Error('Open provider sign-in first.');
+      throw new Error('Choose Set up accounts first.');
     }
     await openAuth(payload.provider);
     setVisible();
@@ -4522,7 +4511,7 @@ const actionHandlers: ActionHandlers = {
   },
   'setup-link': payload => {
     if (auth?.id !== payload.id || auth.provider !== CLAUDE_ID) {
-      throw new Error('Open Claude sign-in first.');
+      throw new Error('Choose Sign in next to Claude first.');
     }
     const url = claudeSignInURL(payload.url);
     const contents = auth.view.webContents;
@@ -4547,7 +4536,7 @@ const actionHandlers: ActionHandlers = {
       .catch(() => false);
     if (confirmed !== true || url !== contents.getURL()) {
       throw new Error(
-        `Finish signing in to ${provider.name}. Open your profile menu, then click “I’ve signed in” again.`,
+        `Finish signing in to ${provider.name}. Open your account menu, then click “I’ve signed in” again.`,
       );
     }
     contents.session.flushStorageData();
@@ -4563,7 +4552,7 @@ const actionHandlers: ActionHandlers = {
   },
   'setup-finish': async () => {
     if (screen !== 'setup' || auth || setup.step !== 'connect' || !setup.confirmed.length) {
-      throw new Error('Sign in to at least one provider first.');
+      throw new Error('Sign in to at least one account first.');
     }
     await updateSetup({ step: 'complete', confirmed: setup.confirmed });
     screen = 'home';
@@ -4580,14 +4569,14 @@ const actionHandlers: ActionHandlers = {
   },
   new: payload => {
     if (!liveCheck && !setup.confirmed.includes(payload.provider)) {
-      throw new Error('Add this provider in Settings first.');
+      throw new Error(`Sign in to ${providerFor(payload.provider).name} in Settings first.`);
     }
     return openProvider(payload.provider);
   },
   resume: async payload => {
     const record = await archive.get(payload.id);
     if (!setup.confirmed.includes(record.provider)) {
-      throw new Error('Sign in to this provider in Settings first.');
+      throw new Error(`Sign in to ${providerFor(record.provider).name} in Settings first.`);
     }
     return openProvider(record.provider, record.id);
   },
@@ -4604,8 +4593,18 @@ const actionHandlers: ActionHandlers = {
     return publicState();
   },
   'provider-sign-out': async payload => {
-    if (screen !== 'privacy' || auth) throw new Error('Open provider settings first.');
+    if (screen !== 'privacy' || auth) throw new Error('Open Settings first.');
     const provider = providerFor(payload.provider);
+    const closesChat = current?.record.provider === provider.id;
+    const answer = await dialog.showMessageBox(requireWindow(), {
+      type: 'question',
+      buttons: ['Cancel', 'Sign out'],
+      defaultId: 0,
+      cancelId: 0,
+      message: `Sign out of ${provider.name} in Just Chat?`,
+      detail: `This clears your ${provider.name} sign-in from Just Chat on this computer.${closesChat ? ' It also closes your open chat and discards any draft.' : ''} Your saved chats stay in History.`,
+    });
+    if (answer.response !== 1) return publicState();
     if (current?.record.provider === provider.id) await closeView();
     const ses = getSession(provider);
     await ses.clearStorageData();
@@ -4645,7 +4644,7 @@ const actionHandlers: ActionHandlers = {
     } catch {
       // Electron navigation errors can contain the entire one-time URL.
       throw new Error(
-        'Could not open the link. Check your connection and try a fresh Claude email link.',
+        'Could not open the link. Check your connection and try a new Claude sign-in link.',
       );
     }
     return publicState();
@@ -4944,7 +4943,7 @@ const actionHandlers: ActionHandlers = {
   rename: async payload => {
     await flushRecordForRead(payload.id);
     const title = payload.title.trim().slice(0, 160);
-    if (!title) throw new Error('Please enter a conversation title.');
+    if (!title) throw new Error('Please enter a chat title.');
     const applyRename = async (): Promise<ConversationRecord> => {
       let saved: ConversationRecord;
       try {
@@ -4987,7 +4986,7 @@ const actionHandlers: ActionHandlers = {
     const deletingOpenChat = current?.record.id === record.id;
     const answer = await dialog.showMessageBox(requireWindow(), {
       type: 'question',
-      buttons: ['Keep conversation', 'Delete local copy'],
+      buttons: ['Cancel', 'Delete saved chat'],
       defaultId: 0,
       cancelId: 0,
       message: 'Delete this saved chat?',
@@ -5071,7 +5070,7 @@ const actionHandlers: ActionHandlers = {
   export: async payload => {
     await flushRecordForRead(payload.id);
     const record = await archive.get(payload.id);
-    const filename = `${record.title.replace(/[^\p{L}\p{N} -]/gu, '').slice(0, 60) || 'conversation'}.md`;
+    const filename = `${record.title.replace(/[^\p{L}\p{N} -]/gu, '').slice(0, 60) || 'chat'}.md`;
     let defaultPath = filename;
     if (developmentRoot) {
       const exportRoot = path.join(developmentRoot, 'exports');
@@ -5079,13 +5078,13 @@ const actionHandlers: ActionHandlers = {
       defaultPath = path.join(exportRoot, filename);
     }
     const answer = await dialog.showSaveDialog(requireWindow(), {
-      title: 'Export local transcript',
+      title: 'Export Markdown',
       defaultPath,
-      filters: [{ name: 'Markdown transcript', extensions: ['md'] }],
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
     });
     if (!answer.canceled && answer.filePath) {
       await writeFile(answer.filePath, markdown(record), { mode: 0o600 });
-      notify('Transcript exported.');
+      notify('Chat exported as Markdown.');
     }
     return publicState();
   },
@@ -5105,7 +5104,7 @@ function assertActionAllowed(action: ActionName): void {
       throw new Error('Open Accounts in Settings first.');
     }
   } else if (screen === 'setup' && action !== 'state' && action !== 'appearance') {
-    throw new Error('Finish provider setup before opening chats.');
+    throw new Error('Finish account setup before opening chats.');
   }
 }
 
@@ -5383,14 +5382,14 @@ app
           label: 'View',
           submenu: [
             {
-              label: 'New conversation',
+              label: 'New chat',
               accelerator: 'CmdOrCtrl+N',
               click: () => {
                 shellShortcut('new');
               },
             },
             {
-              label: 'Search history',
+              label: 'Search History',
               accelerator: 'CmdOrCtrl+K',
               click: () => {
                 shellShortcut('search');

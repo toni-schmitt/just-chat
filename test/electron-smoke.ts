@@ -37,6 +37,7 @@ import {
   type ConversationRecord,
   type PublicState,
 } from '../src/shared/models.ts';
+import { checkAccountControls } from './account-controls.ts';
 import { formattedReply, poem, program } from './answer-fixture.ts';
 import { checkAttachments, checkBlockedDownload } from './attachment-check.ts';
 import { COMPOSER_PROGRESS_SCRIPT, composerProgressSchema } from './claude-sailfish.ts';
@@ -2403,7 +2404,7 @@ async function checkReadiness(
     `${provider} loses verification during submission`,
   );
   await until(
-    () => status('check private mode', 'Open provider setup'),
+    () => status('check private mode', 'Open website'),
     `${provider} ends pending progress when verification stays unavailable`,
   );
   assert.equal(session.verified, false);
@@ -3341,7 +3342,7 @@ async function checkSaveRecovery({
       () =>
         evalBool(
           shellContents,
-          "document.querySelector('#chat-status')?.textContent === 'No reply yet.'",
+          "document.querySelector('#chat-status')?.textContent === 'No reply yet. Check Original view.'",
         ),
       'the delayed number leaves the color question unanswered',
     );
@@ -4157,8 +4158,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   for (const provider of PROVIDER_IDS) {
     if (!connected(provider)) await confirmProvider(provider);
   }
-  await click('[data-action="provider-sign-out"][data-provider="chatgpt"]');
-  await until(() => !connected(CHATGPT_ID), 'signed out in provider settings');
+  await checkAccountControls(context, until);
   assert.equal(state().records.length, before);
   await until(
     () =>
@@ -4169,6 +4169,12 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     'sign-out returns focus to the provider row',
   );
   await click('#settings-providers [data-action="setup-connect"][data-provider="chatgpt"]');
+  await until(() => Boolean(authView() && !state().auth?.loading), 'sign-in page after sign-out');
+  const signedOut = authView();
+  assert.ok(signedOut);
+  assert.ok(
+    await evalBool(signedOut.webContents, "localStorage.getItem('fixture.session') === null"),
+  );
   await setupClick('setup-close');
   await until(
     () =>

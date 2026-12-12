@@ -1,3 +1,9 @@
+export function blockedSaveNotice(name: string): string {
+  return `Just Chat can’t save this chat to your ${name} history.`;
+}
+
+export const blockedSendNotice = 'Check that private mode is on before sending a message.';
+
 export const downloadNotice =
   'Just Chat can’t save downloads. Ask for the file contents in the chat to copy them.';
 export const previewError = 'Couldn’t open that file. Try again.';

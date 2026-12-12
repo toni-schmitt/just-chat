@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { CHATGPT_ID, GEMINI_ID } from '../shared/ids.ts';
 import { isProviderURL, type ProviderConfig } from '../shared/providers.ts';
+import { blockedSaveNotice, blockedSendNotice } from '../shared/strings.ts';
 
 interface UploadDataPart {
   readonly bytes?: Buffer;
@@ -297,7 +298,7 @@ export function requestDecision(
     const allRpcIds = new Set([...queryRpcIds, ...inspected.rpcIds]);
     const hasWriteRpc = [...allRpcIds].some(id => GEMINI_WRITE_RPC_IDS.test(id));
     if (inspected.explicitSaved) {
-      return { cancel: true, reason: 'The provider requested a saved conversation.' };
+      return { cancel: true, reason: blockedSaveNotice(provider.name) };
     }
     const isChatOrWrite =
       geminiStreamRoute ||
@@ -306,9 +307,7 @@ export function requestDecision(
       (geminiBatchRoute && (inspected.opaque || inspected.malformed));
     if (signingIn) return { cancel: isChatOrWrite };
     if (!isChatOrWrite) return { cancel: false };
-    return verified
-      ? { cancel: false }
-      : { cancel: true, reason: 'Sending is blocked until native private mode is verified.' };
+    return verified ? { cancel: false } : { cancel: true, reason: blockedSendNotice };
   }
   const chatRoute =
     /chat_conversations|\/completion|\/conversations?(?:\/|$)|\/messages(?:\/|$)|\/chat(?:\/|$)/i.test(
@@ -348,7 +347,7 @@ export function requestDecision(
     /"(?:history_and_training_disabled)"\s*:\s*false/.test(body) ||
     /"(?:save_to_history|is_saved)"\s*:\s*true/.test(body);
   if (explicitSaved) {
-    return { cancel: true, reason: 'The provider requested a saved conversation.' };
+    return { cancel: true, reason: blockedSaveNotice(provider.name) };
   }
   if (provider.id === CHATGPT_ID && method === 'POST' && /\/conversation\/?$/.test(url.pathname)) {
     const parsed = chatgptBodySchema.safeParse(parsedBody);
@@ -359,11 +358,9 @@ export function requestDecision(
       return {
         cancel: true,
         reason:
-          'ChatGPT did not confirm Temporary Chat on the outgoing message. Sending was blocked.',
+          'ChatGPT did not confirm Temporary chat on the outgoing message. Sending was blocked.',
       };
     }
   }
-  return verified
-    ? { cancel: false }
-    : { cancel: true, reason: 'Sending is blocked until native private mode is verified.' };
+  return verified ? { cancel: false } : { cancel: true, reason: blockedSendNotice };
 }
