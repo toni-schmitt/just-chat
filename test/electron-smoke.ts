@@ -708,7 +708,13 @@ async function checkInterruptedReplies(
     if (holdFollowUp) {
       assert.ok(
         await shell(
-          "Array.from(document.querySelectorAll('.current-task')).at(-2)?.textContent === 'Reply stopped'",
+          `(() => {
+            const prompts = Array.from(document.querySelectorAll('.chat-turn.user'));
+            const previous = prompts.at(-2)?.nextElementSibling;
+            const current = prompts.at(-1)?.nextElementSibling;
+            return previous?.querySelector('.current-task')?.textContent === 'Reply stopped' &&
+              current?.matches('.reply-activity.active') && current.querySelector('.current-task').textContent !== 'Reply stopped';
+          })()`,
         ),
         `${provider} gives the next reply its own activity row`,
       );
