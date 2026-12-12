@@ -110,6 +110,17 @@ export function fixture(provider: ProviderId, signingIn = false): string {
   return `<!doctype html><html><head><title>Provider fixture — not a live account</title></head><body>${headerHTML}${mainBody}<script>
     const isGemini = ${JSON.stringify(provider === GEMINI_ID)};
     const isChatGPT = ${JSON.stringify(provider === CHATGPT_ID)};
+    function hideIndicators() {
+      const indicators = [...document.querySelectorAll('#private-label:not([hidden]), #temp-off-wrap, #sidebar-temp')];
+      for (const node of indicators) node.hidden = true;
+      window.restoreIndicators = () => {
+        for (const node of indicators) node.hidden = false;
+      };
+    }
+    if (sessionStorage.getItem('delayIndicators')) {
+      sessionStorage.removeItem('delayIndicators');
+      hideIndicators();
+    }
     if (isGemini) {
       let sidebarExpanded = true;
       const closeBtn = document.querySelector('#close-sidebar');
@@ -593,9 +604,25 @@ async function checkReadiness(
       document.querySelector('.send-chat').disabled && document.querySelector('.typing-row').hidden;
   })()`,
     );
-  const reload = async (): Promise<void> => {
+  const reload = async (probeRequest = false): Promise<void> => {
     const version = session.documentVersion;
+    if (probeRequest) await evalVoid(contents, "sessionStorage.setItem('delayIndicators', '1')");
     await evalVoid(shell, "document.querySelector('#recover-chat').click()");
+    if (probeRequest) {
+      await until(
+        () => session.documentVersion > version && !session.loading && !session.verified,
+        `${provider} opens the replacement page before verification`,
+      );
+      assert.ok(
+        await evalBool(
+          contents,
+          "fetch('/messages', { method: 'POST' }).then(() => false, () => true)",
+        ),
+      );
+      assert.equal(state().notice, '');
+      assert.match(state().current?.deliveryIssue ?? '', /Check whether your message arrived/);
+      await evalVoid(contents, 'window.restoreIndicators()');
+    }
     await until(
       () => session.documentVersion > version && ready(),
       `${provider} verifies the reloaded page`,
@@ -698,12 +725,15 @@ async function checkReadiness(
     `${provider} reports a failed message request`,
   );
   await evalVoid(shell, "document.querySelector('#edit-missing').click()");
-  await reload();
+  await reload(true);
+  assert.equal(state().notice, '');
+  assert.match(state().current?.deliveryIssue ?? '', /Check whether your message arrived/);
   await until(
     () =>
       evalBool(
         shell,
-        `document.querySelector('#chat-draft').value === 'Retry this message' &&
+        `document.querySelector('#shell-notice').hidden &&
+    document.querySelector('#chat-draft').value === 'Retry this message' &&
     !document.querySelector('.send-chat').disabled`,
       ),
     `${provider} keeps the failed message for retry`,
@@ -714,13 +744,10 @@ async function checkReadiness(
     `(() => {
     const send = document.querySelector('[aria-label="Send message"]');
     const original = send.onclick;
-    const indicators = [...document.querySelectorAll('#private-label:not([hidden]), #temp-off-wrap, #sidebar-temp')];
-    send.onclick = () => {
-      for (const node of indicators) node.hidden = true;
-    };
+    send.onclick = hideIndicators;
     window.restoreSend = () => {
       send.onclick = original;
-      for (const node of indicators) node.hidden = false;
+      window.restoreIndicators();
     };
   })()`,
   );
