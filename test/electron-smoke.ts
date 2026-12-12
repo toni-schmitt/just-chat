@@ -3422,7 +3422,7 @@ async function checkSaveRecovery({
           evalBool(
             shellContents,
             `window.noticeCount >= ${String(expected)} &&
-            document.querySelector('#shell-notice:not(.error):not([hidden]) #notice-text')?.textContent.includes('External links')`,
+            document.querySelector('#shell-notice:not(.error):not([hidden]) #notice-text')?.textContent === 'To open an external link, copy it into your browser.'`,
           ),
         `blocked link ${String(attempt)} shows a new notice`,
       );
