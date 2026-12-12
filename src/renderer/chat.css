@@ -135,6 +135,7 @@
 .chat-table table {
   border-collapse: collapse;
   width: 100%;
+  overflow-wrap: normal;
   font-size: 14px;
   line-height: 1.5;
 }

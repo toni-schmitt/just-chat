@@ -211,6 +211,7 @@ export function paintWidget(
   }
 
   const actions = new Map<Element, number>();
+  const links = new Set<Element>();
   // Styles are shared among many nodes in one snapshot. Keep their signatures
   // on the local elements so a streamed text change doesn't rewrite every box.
   const styles = layout.styles.map(values => ({ values, signature: JSON.stringify(values) }));
@@ -469,6 +470,7 @@ export function paintWidget(
       el.setAttribute('href', item.href);
     }
     if (el instanceof HTMLAnchorElement) {
+      if (item.href) links.add(el);
       const url = !item.file ? sourceURL(item.href) : undefined;
       if (url) {
         el.href = url;
@@ -626,6 +628,9 @@ export function paintWidget(
   }
   function action(event: Event): void {
     const path = event.composedPath();
+    // Links can also have tabindex or sit inside a button. Only the local
+    // link handler may open them, even when it rejects the destination.
+    if (path.some(node => node instanceof Element && links.has(node))) return;
     const largePhoto = (node: Element | undefined): HTMLImageElement | null => {
       if (!node || node.closest('a[href], dialog')) return null;
       const imgs: HTMLImageElement[] =

@@ -617,7 +617,10 @@ export const providerFileReadyArgsSchema = z.tuple([
 export const providerFileEndedPayloadSchema = z.string();
 export const providerWidgetLayoutArgsSchema = z.tuple([z.string(), z.string().max(1_600_000)]);
 export const providerResultHeightArgsSchema = z.tuple([z.string(), z.number()]);
-const providerReplyDataSchema = z.object({ options: z.array(z.unknown()).optional() });
+const providerReplyDataSchema = z.object({
+  options: z.array(z.unknown()).optional(),
+  showSources: z.literal(true).optional(),
+});
 export type ProviderReplyData = z.infer<typeof providerReplyDataSchema>;
 export const providerReplyArgsSchema = z.tuple([
   z.string(),

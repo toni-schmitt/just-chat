@@ -1027,7 +1027,17 @@ if (
                 ipcRenderer.send(IPC_CHANNELS.providerReply, request.id, '');
                 return;
               }
+              // Mistral opens its source list outside the projected reply.
+              const showSources =
+                provider === MISTRAL_ID &&
+                handle.matches('button[type="button"]:not([aria-controls],[aria-expanded])') &&
+                !handle.closest('pre,code,table,.markdown-container-style') &&
+                /^sources$/i.test(getElementInnerText(handle).trim());
               activateWidgetControl(handle, value);
+              if (showSources) {
+                ipcRenderer.send(IPC_CHANNELS.providerReply, request.id, '', { showSources });
+                return;
+              }
             }
             nextLayoutAt = 0;
             scheduleLayout();

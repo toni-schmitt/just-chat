@@ -1,0 +1,229 @@
+import assert from 'node:assert/strict';
+import { shell } from 'electron';
+import { type LiveSession, type SmokeContext } from '../src/desktop/test-hooks.ts';
+import { GEMINI_ID, MISTRAL_ID, PROVIDER_IDS } from '../src/shared/ids.ts';
+import { evalBool, evalNumber, evalVoid } from './eval-helpers.ts';
+import { type UntilFn } from './inline-result.ts';
+
+const widget = "document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot";
+const unified = "document.querySelector('#view-toggle [data-mode=unified]').click()";
+const reference = 'https://example.org/orders';
+const orders = `<table>
+  <thead><tr><th>Date</th><th>Customer</th><th>Product</th><th>Quantity</th><th>Unit price</th><th>Discount</th><th>Tax</th><th>Total</th><th>Status</th><th>Notes</th></tr></thead>
+  <tbody><tr><td>12/11/2026</td><td>Woodbridge</td><td>Headphones</td><td>4</td><td>$350.00</td><td>10%</td><td>$63.00</td><td>$1,323.00</td><td>Dispatched</td><td>The customer requested delivery on Monday.</td></tr></tbody>
+</table>`;
+
+export async function checkReplySources(
+  { dispatch, current, shellContents }: SmokeContext,
+  until: UntilFn,
+): Promise<void> {
+  const open = Object.getOwnPropertyDescriptor(shell, 'openExternal');
+  assert.ok(open);
+  const opened: string[] = [];
+  try {
+    shell.openExternal = url => {
+      opened.push(url);
+      return Promise.resolve();
+    };
+    for (const provider of PROVIDER_IDS) {
+      await dispatch('new', { provider });
+      const session = current();
+      assert.ok(session);
+      const { contents } = session;
+      await until(() => session.verified && session.composerReady, `${provider} opens`);
+      const citation = `<cite><a href="${reference}">Orders</a></cite>`;
+      const table =
+        provider === GEMINI_ID
+          ? `<div class="table-block-component"><response-element><table-block><div class="table-block new-table-style compact-tables"><div class="table-content-wrapper"><div class="table-content">${orders}</div></div></div></table-block></response-element></div>`
+          : orders;
+      const body = `<div class="markdown">${table}${citation}</div>`;
+      const answer =
+        provider === GEMINI_ID
+          ? `<model-response><message-content>${body}</message-content></model-response>`
+          : `<div data-message-author-role="assistant">${body}</div>`;
+      const question =
+        provider === GEMINI_ID
+          ? '<user-query><p class="query-text-line">List orders with sources.</p></user-query>'
+          : '<div data-message-author-role="user">List orders with sources.</div>';
+      await evalVoid(
+        contents,
+        `document.querySelector('#messages').innerHTML = ${JSON.stringify(question + answer)}`,
+      );
+      await until(
+        () =>
+          evalBool(
+            shellContents,
+            "document.querySelector('.chat-thread .chat-table')?.checkVisibility()",
+          ),
+        `${provider} shows the orders`,
+      );
+      assert.ok(
+        await evalBool(
+          shellContents,
+          `(() => {
+        const wrap = document.querySelector('.chat-thread .chat-table');
+        wrap.scrollLeft = 100;
+        const intact = selector => {
+          const range = document.createRange();
+          range.selectNodeContents(wrap.querySelector(selector));
+          return range.getClientRects().length === 1;
+        };
+        return wrap.scrollLeft > 0 && intact('th:nth-child(4)') && intact('td:nth-child(5)')
+          && wrap.parentElement.scrollWidth <= wrap.parentElement.clientWidth;
+      })()`,
+        ),
+        `${provider} scrolls inside the table and keeps Quantity and $350.00 intact`,
+      );
+      opened.length = 0;
+      await evalVoid(
+        shellContents,
+        "document.querySelector('.chat-thread .chat-citation').click()",
+      );
+      await until(() => opened.length > 0, `${provider} opens a citation`);
+      assert.deepEqual(opened, [reference]);
+      if (provider === MISTRAL_ID) {
+        await checkMistralSources(session, shellContents, until);
+        assert.deepEqual(opened, [reference]);
+      }
+      if (provider === GEMINI_ID) {
+        await checkGeminiEditor(session, shellContents, dispatch, until);
+        await checkSourceLinks(session, shellContents, until, opened);
+      }
+    }
+  } finally {
+    Object.defineProperty(shell, 'openExternal', open);
+  }
+}
+
+async function checkMistralSources(
+  session: LiveSession,
+  shellContents: SmokeContext['shellContents'],
+  until: UntilFn,
+): Promise<void> {
+  const { contents } = session;
+  await evalVoid(
+    contents,
+    `(() => {
+    const answer = document.querySelector('[data-message-author-role=assistant]');
+    answer.innerHTML = '<div><div><div class="markdown-container-style"><p>Orders <a class="markdown-link" href="${reference}">Order totals</a></p></div><button type="button" aria-controls="list" aria-expanded="false">Sources</button><div id="list" hidden></div><button type="button" id="sources">Sources</button></div></div>';
+    const details = document.createElement('p');
+    details.textContent = 'Orders are grouped by delivery address. '.repeat(400);
+    answer.querySelector('p').before(details);
+    answer.querySelector('[aria-controls]').onclick = () => {
+      answer.querySelector('#list').hidden = false;
+    };
+    answer.querySelector('#sources').onclick = () => {
+      const panel = document.createElement('div');
+      panel.style.cssText = 'position:fixed;top:10px;right:10px';
+      panel.innerHTML = '<a id="source-entry" href="${reference}">Order totals</a>';
+      document.body.append(panel);
+    };
+  })()`,
+  );
+  await until(
+    () => evalBool(shellContents, `${widget}?.querySelector('#sources')?.checkVisibility()`),
+    'Mistral shows Sources',
+  );
+  await evalVoid(
+    shellContents,
+    `${widget}.querySelector('#sources').scrollIntoView({ block: 'center' })`,
+  );
+  await evalVoid(shellContents, `${widget}.querySelector('[aria-controls]').click()`);
+  await until(
+    () => evalBool(contents, "!document.querySelector('#list').hidden"),
+    'inline accordion opens',
+  );
+  assert.equal(session.panel, 'inline');
+  const position = await evalNumber(
+    shellContents,
+    "document.querySelector('.chat-scroll').scrollTop",
+  );
+  assert.ok(position > 0);
+  await evalVoid(shellContents, `${widget}.querySelector('#sources').click()`);
+  await until(
+    () =>
+      session.panel === 'original' &&
+      evalBool(contents, "document.querySelector('#source-entry')?.checkVisibility()"),
+    'Mistral shows the source list outside the reply',
+  );
+  await evalVoid(shellContents, unified);
+  await until(() => session.panel === 'inline', 'back to the Mistral conversation');
+  assert.equal(
+    await evalNumber(shellContents, "document.querySelector('.chat-scroll').scrollTop"),
+    position,
+  );
+}
+
+async function checkGeminiEditor(
+  session: LiveSession,
+  shellContents: SmokeContext['shellContents'],
+  dispatch: SmokeContext['dispatch'],
+  until: UntilFn,
+): Promise<void> {
+  const { contents } = session;
+  const { id } = session.record;
+  await evalVoid(
+    shellContents,
+    "document.querySelector('#view-toggle [data-mode=original]').click()",
+  );
+  await until(() => session.panel === 'original', 'edit the first Gemini question');
+  await evalVoid(
+    contents,
+    `
+    document.querySelector('#messages').firstElementChild.innerHTML =
+      '<div contenteditable="true">List orders with sources.</div><button>Cancel</button><button>Update</button>';
+    window.fixtureDelay = 0;
+    window.fixtureReply = 'Second answer';
+  `,
+  );
+  await evalVoid(shellContents, unified);
+  await until(() => session.panel === '' && session.composerReady, 'return to the Gemini composer');
+  await dispatch('send', { id, text: 'Which arrived first?' });
+  await until(
+    () => session.record.messages.at(-1)?.content === 'Second answer',
+    'Gemini answers the follow-up',
+  );
+  const saved = await dispatch('read', { id });
+  assert.equal(saved.messages.length, 4);
+  assert.equal(saved.messages[0]?.content, 'List orders with sources.');
+  assert.equal(saved.messages[2]?.content, 'Which arrived first?');
+}
+
+async function checkSourceLinks(
+  session: LiveSession,
+  shellContents: SmokeContext['shellContents'],
+  until: UntilFn,
+  opened: string[],
+): Promise<void> {
+  const { contents } = session;
+  const url = 'https://example.org/delivery';
+  await evalVoid(
+    contents,
+    `(() => {
+    const answer = document.querySelector('#messages').lastElementChild;
+    answer.innerHTML = '<message-content><p>Delivery dates</p><cite><a href="${url}" tabindex="0"><span>Schedule</span></a><a href="https://user@example.org/" tabindex="0">Unsupported</a></cite><button>Show details</button></message-content>';
+    window.forwarded = 0;
+    for (const a of answer.querySelectorAll('a')) a.onclick = e => { e.preventDefault(); window.forwarded++; };
+    answer.querySelector('button').onclick = () => { window.details = true; };
+  })()`,
+  );
+  await until(
+    () => evalBool(shellContents, `${widget}?.querySelector('a span')?.checkVisibility()`),
+    'Gemini shows the citation alongside live controls',
+  );
+  opened.length = 0;
+  await evalVoid(
+    shellContents,
+    `
+    ${widget}.querySelector('a span').click();
+    ${widget}.querySelector('a:nth-of-type(2)').click();
+    ${widget}.querySelector('button').click();
+  `,
+  );
+  await until(
+    () => evalBool(contents, 'window.details'),
+    'ordinary controls still reach the provider',
+  );
+  assert.deepEqual(opened, [url]);
+  assert.equal(await evalNumber(contents, 'window.forwarded'), 0);
+}

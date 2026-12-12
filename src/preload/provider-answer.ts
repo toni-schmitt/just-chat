@@ -87,7 +87,7 @@ export function readAnswer(
     if (['canvas', 'svg', 'img', 'input', 'select', 'textarea', 'annotation'].includes(tag)) {
       return [];
     }
-    if (node.matches('button,[role="button"]')) {
+    if (node.matches('button,[role="button"]:not(a[href])')) {
       // Table headers can be sorting controls. Their labels belong to the
       // answer, as do the visible labels of citation and artifact controls.
       const buttonLabel = firstNonEmpty(node.getAttribute('aria-label'), node.textContent).trim();
