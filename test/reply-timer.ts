@@ -136,6 +136,6 @@ export async function checkReplyTimer(
     await refresh();
   } finally {
     Object.defineProperty(dialog, 'showMessageBox', original);
-    await evalVoid(shell, 'window.restoreIntervals()');
+    await evalVoid(shell, 'window.restoreIntervals?.()');
   }
 }
