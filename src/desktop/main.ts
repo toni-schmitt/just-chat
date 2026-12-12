@@ -3947,7 +3947,10 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       clearTimeout(delivery.timer);
       delivery.onEcho?.();
       target.delivery = null;
-      target.deliveryIssue = '';
+      // An optimistic echo can appear even when the request was blocked.
+      if (delivery.routeRecovery || target.deliveryIssue === target.usageLimit) {
+        target.deliveryIssue = '';
+      }
       target.sending = false;
     } else if (target.delivery?.authRecovery) {
       const authRecovery = target.delivery;

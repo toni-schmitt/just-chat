@@ -1106,6 +1106,29 @@ async function checkFormattedDelivery(
   const sample = 'Run **`npm test`** now. Keep **bold**text.';
   await send(sample);
   await check();
+  if (provider === CHATGPT_ID) {
+    // The page can show a local copy of the prompt even if the request was blocked.
+    const prompt = 'Check the request.';
+    await evalVoid(contents, 'window.holdSend = true');
+    await dispatch('send', { id: record.id, text: prompt });
+    assert.ok(
+      await evalBool(
+        contents,
+        `fetch('/backend-api/conversation', { method: 'POST', body: '{}' }).then(() => false, () => true)`,
+      ),
+    );
+    const reason = state().current?.deliveryIssue;
+    assert.ok(reason?.includes('Sending was blocked'));
+    await evalVoid(
+      contents,
+      "window.finishSend(); document.querySelector('#messages').lastElementChild.remove()",
+    );
+    await until(
+      () => session.record.messages.at(-1)?.content === prompt,
+      'ChatGPT displays the local copy',
+    );
+    assert.equal(state().current?.deliveryIssue, reason);
+  }
   if (provider === CLAUDE_ID) {
     await send('Rename `my_var_name`. Read the [guide](https://example.org).');
     await check();
