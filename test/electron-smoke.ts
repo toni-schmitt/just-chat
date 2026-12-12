@@ -587,10 +587,21 @@ async function checkEditorChanges(
     document.querySelector('textarea,[contenteditable]').replaceWith(box);
     box.oninput = () => {
       box.textContent = box.innerText.includes('](') ? box.innerText.replace('](', ']( ') : '';
+      getSelection().collapse(box, box.childNodes.length);
     };
+    // Controlled editors apply paste to their last observed selection.
+    let selected;
+    document.addEventListener('selectionchange', () => {
+      const selection = getSelection();
+      if (selection.rangeCount && box.contains(selection.anchorNode)) {
+        selected = selection.getRangeAt(0).cloneRange();
+      }
+    });
     box.onpaste = event => {
       event.preventDefault();
-      box.textContent = window.acceptPaste ? event.clipboardData.getData('text/plain') : '';
+      if (!window.acceptPaste || !selected) return;
+      selected.deleteContents();
+      selected.insertNode(document.createTextNode(event.clipboardData.getData('text/plain')));
     };
     window.sent = [];
     document.querySelector('[aria-label="Send message"]').onclick = () => {

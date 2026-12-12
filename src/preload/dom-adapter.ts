@@ -2751,6 +2751,9 @@ export function createAdapter(
       selection?.removeAllRanges();
       selection?.addRange(range);
       if (paste) {
+        // The editor needs the new selection before its paste handler runs.
+        const EventCtor = win.Event ?? Event;
+        doc.dispatchEvent(new EventCtor('selectionchange'));
         const clipboardData = new DataTransfer();
         clipboardData.setData('text/plain', value);
         return !input.dispatchEvent(
