@@ -13,7 +13,7 @@ import {
 import { type ProviderConfig } from '../shared/providers.ts';
 
 function replyIssue(chat: CurrentSessionState): string {
-  if (chat.crashed) return 'The provider page stopped. Reload it to continue.';
+  if (chat.crashed) return 'The website stopped responding. Choose Reload website to continue.';
   switch (chat.replyStatus) {
     case 'stopped':
       return 'Reply stopped.';
@@ -27,7 +27,7 @@ function replyIssue(chat: CurrentSessionState): string {
       if (chat.generating)
         return chat.stopKey
           ? 'Reply interrupted. You can wait or stop the reply.'
-          : 'Reply interrupted. You can wait or reload the provider.';
+          : 'Reply interrupted. You can wait or choose Reload website.';
       return chat.count === chat.baselineCount
         ? 'Reply interrupted. You can edit your message and send it again.'
         : 'Reply interrupted. Check the chat before sending again.';
@@ -1327,7 +1327,7 @@ export function createChat(
           ? 'reload'
           : problem?.action;
       if (action === 'reload') {
-        recoverEl.textContent = 'Reload provider';
+        recoverEl.textContent = 'Reload website';
         recoverEl.dataset['action'] = 'reload';
         recoverEl.onclick = null;
       } else {

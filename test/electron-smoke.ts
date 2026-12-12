@@ -504,7 +504,7 @@ async function checkInterruptedReplies(
       document.querySelector('#stop-reply').hidden`;
   const interrupted = 'Reply interrupted. Check the chat before sending again.';
   const restarted = 'Reply interrupted. You can edit your message and send it again.';
-  const crashed = 'The provider page stopped. Reload it to continue.';
+  const crashed = 'The website stopped responding. Choose Reload website to continue.';
   const problem = async (message: string, prompt: string): Promise<void> => {
     await until(
       () =>
@@ -973,7 +973,7 @@ async function checkInterruptedReplies(
     await problem(crashed, prompt);
     assert.ok(
       await shell(`!document.querySelector('#recover-chat').hidden &&
-        document.querySelector('#recover-chat').textContent === 'Reload provider'`),
+        document.querySelector('#recover-chat').textContent === 'Reload website'`),
     );
     await click('#recover-chat');
     await until(loaded, `${provider} reloads without sending`);
@@ -1020,9 +1020,9 @@ async function checkInterruptedReplies(
   await until(
     () =>
       shell(`${idle} && document.querySelector('#edit-missing').hidden &&
-    document.querySelector('#chat-status').textContent === 'Reply interrupted. You can wait or reload the provider.' &&
+    document.querySelector('#chat-status').textContent === 'Reply interrupted. You can wait or choose Reload website.' &&
     document.querySelector('#recover-chat').checkVisibility() &&
-    document.querySelector('#recover-chat').textContent === 'Reload provider'`),
+    document.querySelector('#recover-chat').textContent === 'Reload website'`),
     `${provider} offers reload when it cannot stop an interrupted reply`,
   );
   await click('#recover-chat');
@@ -2163,12 +2163,12 @@ async function checkReadiness(
   url.searchParams.set('fail-first-load', '1');
   await contents.loadURL(url.href).catch(() => undefined);
   await until(
-    () => status('Check your connection', 'Reload provider'),
+    () => status('Check your connection', 'Reload website'),
     `${provider} offers reload after load failure`,
   );
   await dispatch('check');
   assert.equal(state().error, '');
-  assert.ok(await status('Check your connection', 'Reload provider'));
+  assert.ok(await status('Check your connection', 'Reload website'));
   await assert.rejects(dispatch('send', { id: session.record.id, text: 'Not ready' }));
   await reload();
   assert.equal(state().notice, '');
@@ -2314,7 +2314,7 @@ async function checkReadiness(
   );
   await evalVoid(contents, "fetch('/messages/offline', { method: 'POST' }).catch(() => {})");
   await until(
-    () => status('Reloading may open a new chat', 'Reload provider'),
+    () => status('Reloading may open a new chat', 'Reload website'),
     `${provider} reports a failed request after displaying the first message`,
   );
   await evalVoid(
@@ -2330,7 +2330,7 @@ async function checkReadiness(
     () =>
       session.reply.status === 'interrupted' &&
       state().current?.missingMessage === 'Retry this message' &&
-      status('Reloading may open a new chat', 'Reload provider'),
+      status('Reloading may open a new chat', 'Reload website'),
     `${provider} keeps the failed request actionable after reconnecting`,
   );
   await reloadEmpty('Retry this message');
@@ -2368,7 +2368,7 @@ async function checkReadiness(
   await failMessage();
   await evalVoid(shell, "document.querySelector('.send-chat').click()");
   await until(
-    () => status('Check your connection', 'Reload provider'),
+    () => status('Check your connection', 'Reload website'),
     `${provider} reports a failed message request`,
   );
   await evalVoid(shell, "document.querySelector('#edit-missing').click()");
@@ -2482,7 +2482,7 @@ async function checkReadiness(
   );
   await evalVoid(contents, "fetch('/messages/offline', { method: 'POST' }).catch(() => {})");
   await until(
-    () => status('try again', 'Reload provider'),
+    () => status('try again', 'Reload website'),
     `${provider} offers another attempt in the same chat`,
   );
   await evalVoid(shell, "document.querySelector('#edit-missing').click()");
@@ -2536,7 +2536,7 @@ async function checkReadiness(
   await failMessage();
   await sendFollowUp('Follow-up');
   await until(
-    () => status('Reloading may open a new chat', 'Reload provider'),
+    () => status('Reloading may open a new chat', 'Reload website'),
     `${provider} loses connection after an exchange`,
   );
   await reloadEmpty('Follow-up');
@@ -2574,7 +2574,7 @@ async function checkReadiness(
       "fetch('/messages/offline', { method: 'POST' }).catch(() => {})",
     );
     await until(
-      () => status('Reloading may open a new chat', 'Reload provider'),
+      () => status('Reloading may open a new chat', 'Reload website'),
       `${provider} reports a failed request in a resumed chat`,
     );
     assert.equal(state().current?.missingMessage, prompt);

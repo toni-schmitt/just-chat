@@ -3183,7 +3183,7 @@ async function openProvider(
     target.generating = false;
     fail(
       new Error(
-        'The website stopped responding. Your saved chats are safe. Choose Reload provider or New chat.',
+        'The website stopped responding. Your saved chats are safe. Choose Reload website or New chat.',
       ),
     );
   });
@@ -3463,7 +3463,7 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
       else resolve(data);
     }
     function onGone(): void {
-      finish('The provider page stopped.');
+      finish('The website stopped responding.');
     }
     function onReply(
       event: IpcMainEvent,
