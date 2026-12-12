@@ -189,7 +189,7 @@ export function answerBody(message: ChatMessage, invoke: JustChatInvoke): HTMLDi
 }
 
 // Measure the full text even when the preview clips it or the window changes width.
-function foldPrompt(turn: HTMLElement, body: HTMLElement): void {
+function foldPrompt(turn: HTMLElement, body: HTMLElement): () => void {
   const preview = createEl('div', 'prompt-preview');
   const lines = 8;
   const toggle = createEl('button', 'chat-link');
@@ -208,12 +208,15 @@ function foldPrompt(turn: HTMLElement, body: HTMLElement): void {
   };
   body.replaceWith(preview);
   preview.append(body);
-  new ResizeObserver(([entry]) => {
-    if (!entry?.contentRect.height) return;
+  function measure(): void {
+    const height = body.getBoundingClientRect().height;
+    if (!height) return;
     const limit = lines * Number.parseFloat(getComputedStyle(body).lineHeight);
-    if (entry.contentRect.height <= limit) toggle.remove();
+    if (height <= limit) toggle.remove();
     else if (!turn.contains(toggle)) turn.append(toggle);
-  }).observe(body);
+  }
+  new ResizeObserver(measure).observe(body);
+  return measure;
 }
 
 // Keep the streamed paragraph, selection and disclosure controls in place.
@@ -1110,7 +1113,7 @@ export function createChat(
 
     const previousCount = rendered.length;
     const atBottom = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 2;
-    let newestPrompt: HTMLElement | undefined;
+    const newest: { prompt?: HTMLElement; measure?: () => void } = {};
     let contentChanged = false;
     const didContentChange = (): boolean => contentChanged;
     const turns = [...thread.querySelectorAll<HTMLElement>('.chat-turn')];
@@ -1262,7 +1265,13 @@ export function createChat(
             previous.replaceChildren(...turn.childNodes);
           }
         } else {
-          if (message.role === 'user') foldPrompt(turn, body);
+          if (message.role === 'user') {
+            const measure = foldPrompt(turn, body);
+            if (i >= Math.max(previousCount, activeChat.baselineCount)) {
+              newest.prompt = turn;
+              newest.measure = measure;
+            }
+          }
           if (previous) previous.replaceWith(turn);
           else if (saved && i < activeChat.baselineCount) {
             if (message.role === 'user' && message.includedMessages !== undefined) {
@@ -1272,8 +1281,6 @@ export function createChat(
           } else thread.append(turn);
           turns[i] = turn;
         }
-        if (i >= Math.max(previousCount, activeChat.baselineCount) && message.role === 'user')
-          newestPrompt = turns[i];
         rendered[i] = signature;
       });
       for (const turn of turns.splice(displayed.length)) turn.remove();
@@ -1472,9 +1479,11 @@ export function createChat(
       savedScroll = null;
     }
     wasSeparate = separate;
-    if (newestPrompt && !separate && !root.closest('[hidden]')) {
+    if (newest.prompt && !separate && !root.closest('[hidden]')) {
+      // Include the disclosure before scrolling. Later resizes must not move the reader.
+      newest.measure?.();
       const distance =
-        (activity ?? newestPrompt).getBoundingClientRect().bottom -
+        (activity ?? newest.prompt).getBoundingClientRect().bottom -
         scroll.getBoundingClientRect().bottom;
       if (distance > 0) scroll.scrollTop += distance + 16;
     } else if (

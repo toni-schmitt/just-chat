@@ -215,6 +215,23 @@ export async function checkChatLayout(
         () => check(`${toggle}?.getAttribute('aria-expanded') === 'false'`),
         'ninth line folds',
       );
+      show([eight, { role: 'assistant', content: long }, { role: 'user', content: long }], {
+        ...noSteps,
+        generating: true,
+        activity: 'Checking',
+      });
+      await until(
+        () =>
+          check(
+            "Boolean(document.querySelector('.reply-activity.active')) && Boolean(document.querySelector('.user:last-of-type button'))",
+          ),
+        'new long prompt',
+      );
+      assert.ok(
+        await check(`document.querySelector('.reply-activity.active').getBoundingClientRect().bottom <=
+          document.querySelector('.chat-scroll').getBoundingClientRect().bottom`),
+        'the new prompt and its steps fit together',
+      );
     }
   } finally {
     shell.send(IPC_CHANNELS.appState, initial);
