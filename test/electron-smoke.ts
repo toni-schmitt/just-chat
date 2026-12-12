@@ -701,6 +701,17 @@ async function checkChatGPTProgress({
     'the reply streams',
   );
   await session.pending;
+  // These blocks have no status marker. Keep them until a final body
+  // arrives because they can also be separate paragraphs of the answer.
+  const streamed = ['List two colors.', 'Reviewed the list', 'Counted colors', 'Red and blue.'];
+  assert.deepEqual(
+    session.record.messages.map(m => m.content),
+    streamed,
+  );
+  assert.deepEqual(
+    (await archive.get(id)).messages.map(m => m.content),
+    streamed,
+  );
   // The next prompt arrives in the same redraw as the final body. ChatGPT
   // leaves the earlier blocks beside it until the next response finishes.
   await evalVoid(
