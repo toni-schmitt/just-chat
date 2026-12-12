@@ -460,6 +460,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       return;
     }
     const grouped = options.some(option => option.kind === 'effort');
+    if (grouped) menu.setAttribute('aria-label', 'Choose model and thinking effort');
     let section = menu;
     let group: ComposerControlKind | undefined;
     for (const option of options) {
