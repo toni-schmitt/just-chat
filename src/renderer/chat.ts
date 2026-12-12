@@ -1241,7 +1241,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       preview.length,
     );
     const warning = mounted.querySelector('#draft-limit');
-    if (warning) warning.textContent = issue;
+    if (warning && warning.textContent !== issue) warning.textContent = issue;
     const sendBtn = mounted.querySelector('.send-chat');
     if (sendBtn instanceof HTMLButtonElement) {
       sendBtn.disabled =

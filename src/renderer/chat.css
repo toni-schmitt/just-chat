@@ -834,5 +834,5 @@ button.chat-link:not(.chat-copy):hover {
   color: var(--warning);
 }
 #draft-limit:empty {
-  display: none;
+  margin: 0;
 }
