@@ -33,6 +33,7 @@ import {
   isTextNode,
   tryClickElement,
 } from './dom-guards.ts';
+import { createWidgetLabelReader, isWidgetArtwork } from './provider-theme.ts';
 
 interface CachedRaster {
   readonly src: string;
@@ -41,6 +42,8 @@ interface CachedRaster {
   readonly budget: number;
   readonly data: string | undefined;
 }
+
+type GlyphPart = 'before' | 'after' | 'text';
 
 interface CachedGlyph {
   readonly key: string;
@@ -64,7 +67,7 @@ export interface EmbeddedFrameState {
   unavailable?: boolean;
   layout?: WidgetLayout | null;
   controls?: Map<number, WidgetControlHandle>;
-  observer?: MutationObserver;
+  observer?: ReturnType<typeof watchWidgetLayout>;
   resize?: ResizeObserver;
   retry?: ReturnType<typeof setTimeout> | null;
   reload?: () => void;
@@ -74,7 +77,7 @@ export interface WidgetIdRegistry {
   readonly nodeIds: WeakMap<Element, number>;
   next: number;
   readonly images: WeakMap<Element, CachedRaster>;
-  readonly glyphs: WeakMap<Element, CachedGlyph>;
+  readonly glyphs: WeakMap<Element, Partial<Record<GlyphPart, CachedGlyph>>>;
   omit?: Set<Element> | null;
   watchImage?: (node: HTMLImageElement) => void;
   watchShadow?: (root: ShadowRoot) => void;
@@ -113,6 +116,7 @@ export function collectWidget(
     return { pending: true };
   }
   const unsupported = 'video,audio,object,embed,[contenteditable=true]';
+  const usesThemeInk = createWidgetLabelReader(root);
   const styles: string[][] = [];
   const seen = new Map<string, number>();
   const controls = new Map<number, WidgetControlHandle>();
@@ -389,21 +393,30 @@ export function collectWidget(
     }
   }
 
-  function glyphImage(node: Element, css: CSSStyleDeclaration): string | undefined {
-    const first = node.firstChild;
-    if (
-      node.childNodes.length !== 1 ||
-      !isTextNode(first) ||
-      !/^[\uE000-\uF8FF\u{F0000}-\u{FFFFD}]$/u.test(node.textContent.trim())
-    ) {
-      return undefined;
+  function storeStyle(values: string[]): number {
+    const signature = JSON.stringify(values);
+    let styleIndex = seen.get(signature);
+    if (styleIndex === undefined) {
+      styleIndex = styles.length;
+      seen.set(signature, styleIndex);
+      styles.push(values);
     }
-    // These glyphs exist only in the provider's icon font. Paint the glyph in
-    // the document that owns the font, keeping its button and label local.
-    const glyphText = node.textContent.trim();
+    return styleIndex;
+  }
+
+  function glyphImage(
+    node: Element,
+    css: CSSStyleDeclaration,
+    glyphText: string,
+    part: GlyphPart,
+  ): string | undefined {
+    if (!/^[\uE000-\uF8FF\u{F0000}-\u{FFFFD}]$/u.test(glyphText)) return undefined;
+    // Paint private icon fonts in the document that owns them.
     const font = [css.fontStyle, css.fontWeight, css.fontSize, css.fontFamily].join(' ');
     const key = [glyphText, font, css.color].join('|');
-    const previous = ids.glyphs.get(node);
+    if (!node.ownerDocument.fonts.check(font, glyphText)) return undefined;
+    const glyphs = ids.glyphs.get(node) ?? {};
+    const previous = glyphs[part];
     if (previous?.key === key) return previous.data;
     const canvas = node.ownerDocument.createElement('canvas');
     const size = Math.ceil(parseFloat(css.fontSize) * 2);
@@ -431,8 +444,40 @@ export function collectWidget(
     }
     if (!inked) return undefined;
     const data = canvas.toDataURL('image/png');
-    ids.glyphs.set(node, { key, data });
+    glyphs[part] = { key, data };
+    ids.glyphs.set(node, glyphs);
     return data;
+  }
+
+  // Generated content is absent from childNodes. Keep small text icons
+  // and empty decorative boxes as passive spans using the same style list.
+  function decoration(
+    node: Element,
+    view: Window,
+    side: 'before' | 'after',
+    depth: number,
+  ): WidgetTreeElement | null {
+    const css = view.getComputedStyle(node, `::${side}`);
+    const text = /^"([^"\\]{0,8})"$/u.exec(css.content)?.[1];
+    if (
+      text === undefined ||
+      css.display === 'none' ||
+      css.visibility === 'hidden' ||
+      css.maskImage !== 'none'
+    )
+      return null;
+    count += text ? 2 : 1;
+    if (count > MAX_WIDGET_NODES || depth + (text ? 2 : 1) > MAX_WIDGET_DEPTH)
+      throw new RangeError();
+    return {
+      tag: 'span',
+      attrs: { 'aria-hidden': 'true' },
+      control: 0,
+      input: null,
+      style: storeStyle(widgetStyles.map(key => css.getPropertyValue(key))),
+      glyph: glyphImage(node, css, text, side),
+      children: text ? [text] : [],
+    };
   }
 
   function readAutoHeight(node: Element): boolean {
@@ -619,6 +664,7 @@ export function collectWidget(
         : widgetHTML.includes(outputTag) || outputTag === 'input'
           ? outputTag
           : 'div';
+    const plainLabel = isHTMLElement(node) && usesThemeInk(node, css);
     const values = widgetStyles.map(k => css.getPropertyValue(k));
     const missingBefore = missingFrames;
     const paintedBefore = paintedFrames;
@@ -626,6 +672,18 @@ export function collectWidget(
     for (const childNode of editor ? [] : contentNodes) {
       const visited = visit(childNode, depth + 1);
       if (visited !== null) children.push(visited);
+    }
+    if (
+      isWidgetArtwork(root, node) &&
+      node.namespaceURI === 'http://www.w3.org/1999/xhtml' &&
+      !editor &&
+      !fileInfo &&
+      !['img', 'canvas', 'input', 'textarea', 'select', 'br', 'hr'].includes(name)
+    ) {
+      const before = decoration(node, view, 'before', depth);
+      const after = decoration(node, view, 'after', depth);
+      if (before) children.unshift(before);
+      if (after) children.push(after);
     }
     if (missingFrames > missingBefore && paintedFrames === paintedBefore) {
       // A preview wrapper can have an explicit height even after its frame is omitted.
@@ -662,13 +720,7 @@ export function collectWidget(
         if (idx >= 0) values[idx] = '';
       }
     }
-    const signature = JSON.stringify(values);
-    let styleIndex = seen.get(signature);
-    if (styleIndex === undefined) {
-      styleIndex = styles.length;
-      seen.set(signature, styleIndex);
-      styles.push(values);
-    }
+    const styleIndex = storeStyle(values);
     const attrs: Record<string, string> = {};
     for (const attribute of widgetAttributes) {
       const attrVal = node.getAttribute(attribute);
@@ -757,14 +809,16 @@ export function collectWidget(
     if (isHTMLElement(node)) {
       const jcPaper = node.dataset['jcPaper'];
       if (jcPaper) item.jcPaper = jcPaper;
-      const jcText = node.dataset['jcText'];
+      const jcText = plainLabel ? 'ink' : node.dataset['jcText'];
       if (jcText) item.jcText = jcText;
     }
     if (node.hasAttribute('data-jc-border')) item.jcBorder = true;
     if (node.hasAttribute('data-jc-control-default')) item.jcDefaultControl = true;
     if (ids.standardProse?.(node)) item.standardProse = true;
-    const glyph = glyphImage(node, css);
-    if (glyph) item.glyph = glyph;
+    if (node.childNodes.length === 1 && isTextNode(node.firstChild)) {
+      const glyph = glyphImage(node, css, node.firstChild.data.trim(), 'text');
+      if (glyph) item.glyph = glyph;
+    }
     if (isHTMLOptionElement(node)) item.selected = node.selected;
     if (rasterData) item.raster = rasterData;
     return item;
@@ -820,6 +874,40 @@ export function serializeWidgetLayout(layout: WidgetLayout | null | undefined): 
   }
   const smaller = JSON.stringify({ ...layout, partial: true, tree: prune(layout.tree) });
   return smaller.length <= limit ? smaller : null;
+}
+
+// A style-only transition can finish after the last mutation and resize.
+// Take one more snapshot through the usual throttled scheduler.
+export function watchWidgetLayout(
+  schedule: () => void,
+  ignore?: (records: MutationRecord[]) => boolean,
+): { observe: (root: Element | ShadowRoot) => void; disconnect: () => void } {
+  const events = new AbortController();
+  const watched = new WeakSet<Element | ShadowRoot>();
+  const mutations = new MutationObserver(records => {
+    if (!ignore?.(records)) schedule();
+  });
+  return {
+    observe(root) {
+      if (watched.has(root)) return;
+      watched.add(root);
+      mutations.observe(root, {
+        subtree: true,
+        attributes: true,
+        childList: true,
+        characterData: true,
+      });
+      const options = { capture: true, signal: events.signal };
+      for (const type of ['transitionend', 'transitioncancel', 'animationend', 'animationcancel']) {
+        root.addEventListener(type, schedule, options);
+      }
+      root.ownerDocument.fonts.addEventListener('loadingdone', schedule, options);
+    },
+    disconnect() {
+      events.abort();
+      mutations.disconnect();
+    },
+  };
 }
 
 export function watchWidgetImages(schedule: () => void): (node: HTMLImageElement) => void {

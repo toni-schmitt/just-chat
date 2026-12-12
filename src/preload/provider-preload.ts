@@ -44,6 +44,7 @@ import {
   createWidgetIdRegistry,
   serializeWidgetLayout,
   watchWidgetImages,
+  watchWidgetLayout,
   type EmbeddedFrameState,
   type WidgetControlHandle,
 } from './widget-layout.ts';
@@ -127,7 +128,7 @@ if (
   let observer: ResizeObserver | null = null;
   let lastHeight: number | undefined;
   let restoreColors: (() => void) | null = null;
-  let layoutWatch: MutationObserver | null = null;
+  let layoutWatch: ReturnType<typeof watchWidgetLayout> | null = null;
   let layoutTimer: ReturnType<typeof setTimeout> | null = null;
   let layoutSignature: string | undefined;
   let widgetControls: Map<number, WidgetControlHandle> | null = null;
@@ -278,14 +279,7 @@ if (
 
   widgetIds.watchImage = watchWidgetImages(scheduleLayout);
   const embeddedFrames = new Map<HTMLIFrameElement, EmbeddedFrameState>();
-  widgetIds.watchShadow = root => {
-    layoutWatch?.observe(root, {
-      subtree: true,
-      childList: true,
-      characterData: true,
-      attributes: true,
-    });
-  };
+  widgetIds.watchShadow = root => layoutWatch?.observe(root);
 
   function releaseFrame(entry: EmbeddedFrameState): void {
     entry.observer?.disconnect();
@@ -328,13 +322,8 @@ if (
     const body = node.contentDocument?.body;
     if (body) {
       if (!entry.observer) {
-        entry.observer = new MutationObserver(scheduleLayout);
-        entry.observer.observe(body, {
-          subtree: true,
-          attributes: true,
-          childList: true,
-          characterData: true,
-        });
+        entry.observer = watchWidgetLayout(scheduleLayout);
+        entry.observer.observe(body);
         entry.resize = new ResizeObserver(scheduleLayout);
         entry.resize.observe(body);
       }
@@ -1052,15 +1041,8 @@ if (
                 choiceStyles,
                 adapter.claudeStatusSelector,
               );
-              layoutWatch = new MutationObserver(records => {
-                if (!onlyClaudeStatus(records)) scheduleLayout();
-              });
-              layoutWatch.observe(node, {
-                subtree: true,
-                childList: true,
-                attributes: true,
-                characterData: true,
-              });
+              layoutWatch = watchWidgetLayout(scheduleLayout, onlyClaudeStatus);
+              layoutWatch.observe(node);
               observer = new ResizeObserver(() => {
                 reportHeight();
                 scheduleLayout();
