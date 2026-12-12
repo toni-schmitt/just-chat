@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   alignSessionMessages,
   Archive,
+  chatGPTReplyRows,
   markdown,
   matchesSubmittedText,
   mergeSessionMessages,
@@ -70,6 +71,39 @@ void test('DOM virtualization retains captured history and streaming replaces th
   assert.equal(mergeSessionMessages(result, result).length, 4);
   assert.deepEqual(mergeSessionMessages(result, result.slice(0, 2)), result);
   assert.deepEqual(mergeSessionMessages(previous, visible.slice(1)), result);
+});
+
+void test('a finished ChatGPT body replaces its own fragments when the next question arrives', () => {
+  const prompt = { role: 'user', content: 'First', turnKey: 'doc/user/1' } as const;
+  const previous: SnapshotMessage[] = [
+    prompt,
+    { role: 'assistant', content: 'Progress', turnKey: 'doc/assistant/step' },
+    { role: 'assistant', content: 'OK', turnKey: 'doc/assistant/text' },
+  ];
+  const keys = previous.map(m => m.turnKey ?? null);
+  for (const id of ['step', 'text', 'final']) {
+    const incoming: SnapshotMessage[] = [
+      prompt,
+      { role: 'assistant', content: 'OK', turnKey: 'doc/assistant/' + id, completeTurn: true },
+      { role: 'user', content: 'Second', turnKey: 'doc/user/2' },
+      { role: 'assistant', content: 'OK', turnKey: 'doc/assistant/repeat', completeTurn: true },
+    ];
+    const aligned = alignSessionMessages(previous, incoming);
+    const { rows, removed } = chatGPTReplyRows(aligned, previous, keys, incoming);
+    assert.deepEqual(removed, [id === 'step' ? 2 : 1]);
+    assert.deepEqual(
+      rows,
+      incoming.map((_, source) => ({ source })),
+      id,
+    );
+    assert.deepEqual(mergeSessionMessages(previous, incoming, rows), validateMessages(incoming));
+  }
+  const finished = [prompt, { role: 'assistant', content: 'OK', completeTurn: true }] as const;
+  const anchored = alignSessionMessages(previous, finished, keys, [prompt.turnKey, null], 0);
+  assert.deepEqual(chatGPTReplyRows(anchored, previous, keys, finished, 0), {
+    rows: [{ source: 0 }, { source: 1 }],
+    removed: [2],
+  });
 });
 
 void test('fresh DOM nodes can redisplay an exchange without adding a second copy', () => {
