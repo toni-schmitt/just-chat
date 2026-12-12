@@ -1002,3 +1002,16 @@ void test('ChatGPT recognizes ready file buttons and sandbox CSV links without t
   assert.equal(adapter.fileCard(mustSelect(document, '#external')), undefined);
   assert.equal(adapter.fileCard(mustSelect(document, '#ordinary')), undefined);
 });
+
+void test('a CSV filename alone does not turn a hosted result into a download', () => {
+  for (const provider of [CLAUDE_ID, GEMINI_ID]) {
+    const { document, adapter } = create(
+      provider,
+      `
+      <button id="hosted">guide.csv</button>
+      <a id="download" download="guide.csv" href="blob:null/1">Download</a>`,
+    );
+    assert.equal(adapter.fileCardInfo(mustSelect(document, '#hosted')), null);
+    assert.equal(adapter.fileCardInfo(mustSelect(document, '#download'))?.csv, true);
+  }
+});

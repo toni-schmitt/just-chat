@@ -882,7 +882,7 @@ export function createAdapter(
           '[data-testid*="file"],[data-testid*="artifact"],[data-test-id*="file"],[data-test-id*="artifact"]',
         )) &&
         metadata.length < 450 &&
-        /\b(?:code|interactive|artifact|canvas)\s*[·•]?\s*(?:html|svg|react|jsx|tsx)\b|\.(?:html?|svg|csv)\b/i.test(
+        /\b(?:code|interactive|artifact|canvas)\s*[·•]?\s*(?:html|svg|react|jsx|tsx)\b|\.(?:html?|svg)\b/i.test(
           metadata,
         )) ||
       geminiCanvas;
@@ -911,7 +911,10 @@ export function createAdapter(
       .trim()
       .slice(0, 180);
     if (!title) return null;
-    if (/\.csv\b/i.test(metadata) || (sandboxFile && /\.csv(?:[?#]|$)/i.test(rawHref))) {
+    if (
+      (downloadLink && /\.csv\b/i.test(metadata)) ||
+      (sandboxFile && /\.csv(?:[?#]|$)/i.test(rawHref))
+    ) {
       return { title, subtitle: 'CSV preview', csv: true };
     }
     const subtitle = /\breact|jsx|tsx\b/i.test(metadata)
