@@ -429,6 +429,49 @@ void test('a new generation identifies a repeat even before the composer clears 
   }
 });
 
+void test('Original view keeps both exchanges when a repeat appears before generation starts', () => {
+  for (const answer of ['Same answer', 'Different answer']) {
+    const { page, first, thread, startReply } = repeatedQuestion();
+    page.observeSend();
+    thread.innerHTML = '<user-query>Same question</user-query>';
+    const waiting = page.messages(true);
+    assert.equal(waiting.length, 1);
+    assert.match(waiting[0]?.turnKey ?? '', /\/node\//);
+    assert.deepEqual(page.messages(true), waiting);
+    const saved = mergeSessionMessages(first, waiting);
+    assert.deepEqual(
+      saved.map(m => m.content),
+      ['Same question', 'Same answer'],
+    );
+    const before = [waiting[0]?.turnKey ?? null, first[1]?.turnKey ?? null];
+
+    const stop = startReply();
+    thread.insertAdjacentHTML(
+      'beforeend',
+      `<model-response><message-content>${answer}</message-content></model-response>`,
+    );
+    const repeated = page.messages(true);
+    const keys = repeated.map(m => m.turnKey ?? null);
+    const offset = turnOffset(before, keys, saved, repeated);
+    assert.deepEqual(
+      mergeSessionMessages(saved, repeated, offset).map(m => m.content),
+      ['Same question', 'Same answer', 'Same question', answer],
+    );
+    stop.remove();
+    assert.deepEqual(page.messages(true), repeated);
+  }
+});
+
+void test('redrawing the old answer without generation cancels a possible repeat', () => {
+  const { page, first, thread, render, startReply } = repeatedQuestion();
+  page.observeSend();
+  thread.innerHTML = '<user-query>Same question</user-query>';
+  page.messages(true);
+  assert.equal(mergeSessionMessages(first, render()).length, 2);
+  startReply();
+  assert.equal(mergeSessionMessages(first, render()).length, 2);
+});
+
 void test('pressing Enter during an existing reply does not identify a new send', () => {
   const { page, first, input, render, startReply } = repeatedQuestion();
   startReply();
@@ -438,9 +481,11 @@ void test('pressing Enter during an existing reply does not identify a new send'
 });
 
 void test('a send gesture expires before an unrelated generation', t => {
-  const { page, first, render, startReply } = repeatedQuestion();
+  const { page, first, thread, render, startReply } = repeatedQuestion();
   const clock = t.mock.method(Date, 'now', () => 1000);
   page.observeSend();
+  thread.innerHTML = '<user-query>Same question</user-query>';
+  page.messages(true);
   clock.mock.mockImplementation(() => 14000);
   startReply();
   assert.equal(mergeSessionMessages(first, render()).length, 2);

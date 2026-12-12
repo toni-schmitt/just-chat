@@ -2226,15 +2226,18 @@ export function createAdapter(
         // a prompt after the old last row or a reply that just started.
         const last = submission.last;
         const appended = last && resultNodes.slice(0, index).includes(last);
-        if (
+        const matches =
           message.turnKey === keys.get(node) &&
-          matchesRenderedPrompt(message.content, submission.text) &&
-          (appended || generating())
-        ) {
+          matchesRenderedPrompt(message.content, submission.text);
+        if (matches && (appended || generating())) {
           message.turnKey = `${documentKey}/sent/${String(++sequence)}`;
           keys.set(node, message.turnKey);
+          submission = undefined;
+        } else if (!matches || !last || index !== result.length - 1) {
+          // A matching prompt can replace the old rows before generation starts.
+          // If the answer also returns without generation, treat it as a redraw.
+          submission = undefined;
         }
-        submission = undefined;
       }
     }
     if (withKeys) liveNodes = nextNodes;
