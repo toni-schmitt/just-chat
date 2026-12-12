@@ -1063,6 +1063,14 @@ async function checkFormattedDelivery(
       expected,
     );
   };
+  const blockChatGPTRequest = async (): Promise<void> => {
+    assert.ok(
+      await evalBool(
+        contents,
+        `fetch('/backend-api/conversation', { method: 'POST', body: '{}' }).then(() => false, () => true)`,
+      ),
+    );
+  };
   const delayed = async (text: string): Promise<void> => {
     await evalVoid(contents, 'window.holdSend = true');
     await send(text);
@@ -1101,8 +1109,19 @@ async function checkFormattedDelivery(
       session.record.messages.map(m => m.content),
       expected.slice(0, -2),
     );
+    const recoveryWarning = state().current?.deliveryIssue;
+    assert.ok(recoveryWarning);
+    if (provider === CHATGPT_ID && expected.length === 2) {
+      // A blocked request after returning is separate from the pending delivery.
+      await blockChatGPTRequest();
+      assert.match(state().notice, /Sending was blocked/);
+      assert.equal(state().current?.deliveryIssue, recoveryWarning);
+    }
     await evalVoid(contents, 'window.holdSend = false; window.finishSend()');
     await check();
+    if (provider === CHATGPT_ID && expected.length === 2) {
+      assert.match(state().notice, /Sending was blocked/);
+    }
   };
   const formatted = 'Run `npm test`.\n\nRead the [guide](https://example.org).';
   if (provider === MISTRAL_ID) {
@@ -3025,6 +3044,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         () => resumedSession.record.id === id && resumedSession.verified,
         'return to the resumed chat',
       );
+      assert.ok(state().current?.deliveryIssue);
       await evalVoid(resumedSession.contents, 'window.resumeSend()');
     } else {
       await appendTurns(resumedSession.contents, [
