@@ -1166,7 +1166,7 @@ async function checkComposerControlsAndLimits(
           item.innerHTML = name === promo ? promo : spec.angularMenu
             ? (selectedModel === name ? '<mat-icon fonticon="check" aria-hidden="true">check</mat-icon>' : '') + '<span class="mat-mdc-menu-item-text"><span>' + name + '</span><span>Fast private replies</span></span>'
             : '<div>' + name + '</div><div>Fast private replies</div>';
-          item.onclick = () => { if (name !== promo) { selectedModel = name; paintModel(); } closePop(); };
+          item.onclick = () => { if (name !== promo && !box.dataset.refuse) { selectedModel = name; paintModel(); } closePop(); };
           pop.append(item);
         }
         openPop = pop; document.body.append(pop);
@@ -1222,19 +1222,80 @@ async function checkComposerControlsAndLimits(
     `${provider} keeps send button first in composer form DOM`,
   );
 
-  // Open model menu, verify Upgrade is filtered out, and switch models
-  await evalVoid(
-    shell,
-    'document.querySelector(\'.composer-pill[data-control-kind="model"]\').click()',
+  const modelButton = `document.querySelector('.composer-pill[data-control-kind="model"]')`;
+  const openMenu = async () => {
+    await evalVoid(shell, `${modelButton}.click()`);
+    await until(
+      () =>
+        evalBool(
+          shell,
+          `document.querySelectorAll('.composer-option').length === ${String(spec.models.length)}`,
+        ),
+      `${provider} opens the model menu`,
+    );
+  };
+  await evalVoid(shell, `${modelButton}.click(); ${modelButton}.click()`);
+  await openMenu();
+  assert.ok(
+    await evalBool(
+      shell,
+      `(() => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    const item = document.activeElement;
+    const style = getComputedStyle(item);
+    const outlined = item.matches('.composer-option') && style.outlineStyle === 'solid' && parseFloat(style.outlineWidth) >= 2;
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    return outlined && document.querySelector('.composer-menu').hidden;
+  })()`,
+    ),
+    `${provider} outlines keyboard focus and closes on Tab`,
   );
+  await openMenu();
+  await evalVoid(shell, "document.querySelector('#chat-draft').focus()");
+  assert.ok(
+    await evalBool(shell, "document.querySelector('.composer-menu').hidden"),
+    `${provider} closes the menu when focus leaves`,
+  );
+  await openMenu();
+  await evalVoid(shell, "document.querySelector('#history-toggle').click()");
   await until(
     () =>
       evalBool(
         shell,
-        `!document.querySelector('.composer-menu').hidden && document.querySelectorAll('.composer-option').length === ${String(spec.models.length)}`,
+        `document.querySelector('#history-toggle').getAttribute('aria-expanded') === 'true' && document.querySelector('.composer-menu').hidden`,
       ),
-    `${provider} opens unified model menu without provider upgrade promos`,
+    `${provider} dismisses the menu behind History`,
   );
+  await evalVoid(shell, "document.querySelector('#history-toggle').click()");
+  await until(
+    () =>
+      evalBool(
+        shell,
+        `document.querySelector('#history-toggle').getAttribute('aria-expanded') === 'false'`,
+      ),
+    `${provider} closes History`,
+  );
+  await openMenu();
+  await evalVoid(shell, `document.querySelector('.composer-option[aria-checked="true"]').click()`);
+  assert.ok(
+    await evalBool(
+      shell,
+      "document.querySelector('#chat-status').textContent.includes('already selected')",
+    ),
+  );
+  await evalVoid(guest, "document.querySelector('#jc-controls-fixture').dataset.refuse = 'true'");
+  await openMenu();
+  await evalVoid(shell, `document.querySelector('.composer-option[aria-checked="false"]').click()`);
+  await until(
+    () =>
+      evalBool(
+        shell,
+        `document.querySelector('#chat-status').textContent.includes(${JSON.stringify(spec.models[1])}) && document.querySelector('#chat-status').textContent.includes('Original view')`,
+      ),
+    `${provider} names a refused choice and how to recover`,
+  );
+  await evalVoid(guest, "delete document.querySelector('#jc-controls-fixture').dataset.refuse");
+  await openMenu();
   if (provider === CHATGPT_ID) {
     await dispatch('appearance', { mode: 'dark' });
     await until(
@@ -1258,6 +1319,11 @@ async function checkComposerControlsAndLimits(
         `document.querySelector('.composer-pill[data-control-kind="model"] .composer-pill-label')?.textContent === ${JSON.stringify(spec.models[1])}`,
       ),
     `${provider} updates unified model pill after selection`,
+  );
+  assert.equal(
+    await evalString(shell, "document.querySelector('#chat-status').textContent"),
+    '',
+    `${provider} clears a refusal after a successful choice`,
   );
   assert.equal(
     await evalString(
@@ -1320,6 +1386,65 @@ async function checkComposerControlsAndLimits(
       await evalString(guest, "document.querySelector('#jc-fix-effort').textContent"),
       effortPick,
     );
+  }
+
+  if (provider === CHATGPT_ID) {
+    await evalVoid(
+      guest,
+      `(() => {
+      document.querySelector('#jc-fix-effort').remove();
+      const trigger = document.querySelector('#jc-fix-model');
+      trigger.textContent = '6 Medium';
+      trigger.onclick = () => {
+        const panel = document.createElement('div');
+        panel.setAttribute('role', 'menu');
+        panel.innerHTML = '<div role="menuitem" aria-label="Select model">6 Medium</div>' +
+          '<button role="menuitem">Reset to default</button>' +
+          '<div><span role="status">Medium, 2 of 4.</span><div role="menuitem" aria-label="Power" tabindex="-1"></div></div>' +
+          '<div hidden><div role="menuitemradio">Latest</div><div role="menuitemradio" data-model-selected="true">GPT-6</div></div>';
+        panel.querySelector('[aria-label="Select model"]').onclick = () => { panel.lastElementChild.hidden = false; };
+        panel.querySelector('button').onclick = () => { trigger.dataset.reset = 'true'; };
+        panel.querySelector('[aria-label="Power"]').onkeydown = event => {
+          if (event.key !== 'ArrowRight') return;
+          panel.querySelector('[role="status"]').textContent = 'High, 3 of 4.';
+          trigger.textContent = '6 High';
+        };
+        panel.onkeydown = event => { if (event.key === 'Escape') panel.remove(); };
+        document.body.append(panel);
+      };
+    })()`,
+    );
+    await until(
+      () => evalBool(shell, `${modelButton}.textContent === '6 Medium'`),
+      'the provider replaces separate controls with a combined picker',
+    );
+    await evalVoid(shell, `${modelButton}.click()`);
+    await until(
+      () =>
+        evalBool(
+          shell,
+          `document.querySelectorAll('.composer-option[data-control-kind="effort"]').length === 4`,
+        ),
+      'ChatGPT shows Power levels in the model menu',
+    );
+    assert.ok(
+      await evalBool(
+        shell,
+        `document.querySelector('.composer-menu').textContent.includes('future Temporary chats') &&
+      document.querySelectorAll('.composer-option[data-control-kind="model"]').length === 2 &&
+      document.querySelector('.composer-option[data-option-label="GPT-6"]').getAttribute('aria-checked') === 'true' &&
+      !document.querySelector('.composer-option[data-option-label="Reset to default"]')`,
+      ),
+    );
+    await evalVoid(
+      shell,
+      `document.querySelector('.composer-option[data-option-label="Level 3 of 4"]').click()`,
+    );
+    await until(
+      () => evalBool(shell, `${modelButton}.textContent === '6 High' && !${modelButton}.disabled`),
+      'the combined picker changes effort through the provider slider',
+    );
+    assert.ok(await evalBool(guest, "!document.querySelector('#jc-fix-model').dataset.reset"));
   }
 
   // Usage limit detection: banner shows immediately with warning tone, blocks send without clicking provider Send, and preserves draft
@@ -1385,7 +1510,7 @@ async function checkComposerControlsAndLimits(
     () =>
       evalBool(
         shell,
-        "document.querySelector('.composer-controls').hidden && document.querySelector('#chat-status').dataset.tone === ''",
+        "document.querySelector('.composer-pill')?.disabled && document.querySelector('.composer-pill-label').textContent === 'Model' && document.querySelector('#chat-status').dataset.tone === ''",
       ),
     `${provider} cleans up composer controls and usage limit fixture`,
   );

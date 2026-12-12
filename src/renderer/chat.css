@@ -381,6 +381,12 @@ button.chat-link:not(.chat-copy):hover {
 .composer-menu[hidden] {
   display: none;
 }
+.composer-menu-heading {
+  padding: 6px 10px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
 .composer-menu-empty {
   padding: 9px 11px;
   font-size: 12.5px;
@@ -401,10 +407,12 @@ button.chat-link:not(.chat-copy):hover {
   cursor: pointer;
   transition: background-color 90ms ease;
 }
-.composer-option:hover:not(:disabled),
-.composer-option:focus-visible {
+.composer-option:hover:not(:disabled) {
   background: var(--hover);
-  outline: none;
+}
+.composer-option:focus {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 .composer-option[aria-checked='true'] {
   background: var(--subtle);

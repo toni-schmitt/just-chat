@@ -3023,6 +3023,7 @@ function sanitizeControlOptions(list: unknown): ComposerControlOption[] {
     const label = typeof rec['label'] === 'string' ? rec['label'].trim().slice(0, 64) : '';
     if (!label) continue;
     out.push({
+      ...(rec['kind'] === 'effort' ? { kind: 'effort' as const } : {}),
       label,
       description:
         typeof rec['description'] === 'string' ? rec['description'].trim().slice(0, 90) : '',

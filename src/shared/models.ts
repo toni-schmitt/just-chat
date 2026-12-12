@@ -44,6 +44,8 @@ export type ComposerControl =
     };
 
 export interface ComposerControlOption {
+  /** Effort choices can share the provider's model menu. */
+  kind?: 'effort' | undefined;
   label: string;
   description: string;
   selected: boolean;
@@ -189,6 +191,7 @@ const composerControlSchema: z.ZodType<ComposerControl> = z.discriminatedUnion('
 ]);
 
 export const composerControlOptionSchema: z.ZodType<ComposerControlOption> = z.object({
+  kind: z.literal('effort').optional(),
   label: z.string(),
   description: z.string(),
   selected: z.boolean(),

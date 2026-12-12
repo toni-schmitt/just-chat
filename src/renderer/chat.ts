@@ -1,8 +1,9 @@
 import { answerTags, sourceURL, type AnswerFormatNode } from '../shared/answer-format.ts';
-import { CLAUDE_ID, type ConversationId } from '../shared/ids.ts';
+import { CHATGPT_ID, CLAUDE_ID, type ConversationId } from '../shared/ids.ts';
 import { type JustChatInvoke } from '../shared/ipc.ts';
 import {
   type ChatMessage,
+  type ComposerControl,
   type ComposerControlKind,
   type ComposerControlOption,
   type CurrentSessionState,
@@ -236,6 +237,7 @@ interface SlotRebindState {
 }
 
 export interface ChatController {
+  dismissMenu(): void;
   update(chatState: CurrentSessionState, currentProvider: ProviderConfig): void;
 }
 
@@ -272,7 +274,12 @@ export function createChat(invoke: JustChatInvoke): ChatController {
   let pendingControlFocus: ComposerControlKind | '' = '';
   let wasSeparate = false;
   let savedScroll: { readonly top: number; readonly atBottom: boolean } | null = null;
-  const optionsCache = new Map<ComposerControlKind, ComposerControlOption[]>();
+  let lastControls: ComposerControl[] = [];
+  let controlNotice = '';
+  let pendingRead: {
+    kind: ComposerControlKind;
+    options: Promise<{ options: ComposerControlOption[] }>;
+  } | null = null;
   const slotRebind = new WeakMap<HTMLElement, SlotRebindState>();
 
   function getSlotRebind(slot: HTMLElement): SlotRebindState {
@@ -440,27 +447,36 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     options: readonly ComposerControlOption[],
     loading = false,
   ): void {
-    const active = document.activeElement;
-    const activeEl =
-      active instanceof Element && menu.contains(active)
-        ? active.closest('.composer-option')
-        : null;
-    const focusedLabel =
-      activeEl instanceof HTMLElement ? (activeEl.dataset['optionLabel'] ?? '') : '';
     menu.replaceChildren();
-    if (loading && !options.length) {
-      menu.append(createEl('div', 'composer-menu-empty', 'Loading options…'));
-      return;
-    }
     if (!options.length) {
-      menu.append(createEl('div', 'composer-menu-empty', 'No other options available'));
+      menu.append(
+        createEl(
+          'div',
+          'composer-menu-empty',
+          loading ? 'Loading options…' : 'Couldn’t load options. Try again or use Original view.',
+        ),
+      );
       return;
     }
-    let restoreTarget: HTMLButtonElement | null = null;
+    const grouped = options.some(option => option.kind === 'effort');
+    let section = menu;
+    let group: ComposerControlKind | undefined;
     for (const option of options) {
+      const choiceKind = option.kind ?? kind;
+      if (grouped && group !== choiceKind) {
+        group = choiceKind;
+        const heading = group === 'model' ? 'Model' : 'Thinking effort';
+        section = createEl('div');
+        section.setAttribute('role', 'group');
+        section.setAttribute('aria-label', heading);
+        section.append(createEl('div', 'composer-menu-heading', heading));
+        menu.append(section);
+      }
       const btn = createEl('button', 'composer-option');
       btn.type = 'button';
       btn.dataset['optionLabel'] = option.label;
+      btn.dataset['controlKind'] = choiceKind;
+      btn.tabIndex = -1;
       btn.setAttribute('role', 'menuitemradio');
       btn.setAttribute('aria-checked', String(option.selected));
       btn.disabled = option.disabled;
@@ -476,49 +492,61 @@ export function createChat(invoke: JustChatInvoke): ChatController {
         btn.append(check);
       }
       btn.onclick = () => {
-        void chooseControl(kind, option.label, true);
+        if (option.selected) {
+          closeControlMenu(true);
+          controlNotice = `“${option.label}” is already selected.`;
+          if (chat && provider) update(chat, provider);
+          return;
+        }
+        void chooseControl(choiceKind, option.label, kind);
       };
-      if (focusedLabel && option.label === focusedLabel && !btn.disabled) restoreTarget = btn;
-      menu.append(btn);
+      section.append(btn);
     }
-    if (focusedLabel) {
-      const fallback = menu.querySelector('.composer-option:not(:disabled)');
-      if (restoreTarget) restoreTarget.focus();
-      else if (fallback instanceof HTMLElement) fallback.focus();
+    if (kind === 'model' && provider?.id === CHATGPT_ID) {
+      menu.append(
+        createEl(
+          'div',
+          'composer-menu-empty',
+          'To reset the default, use Original view. This can change the model for future Temporary chats.',
+        ),
+      );
     }
   }
 
   async function chooseControl(
     kind: ComposerControlKind,
     label: string,
-    restoreTriggerFocus = false,
+    restoreTriggerFocus?: ComposerControlKind,
   ): Promise<void> {
     const id = currentId;
     const session = sessionId;
     if (!id) return;
-    if (restoreTriggerFocus) pendingControlFocus = kind;
+    pendingControlFocus = restoreTriggerFocus ?? '';
+    controlNotice = '';
     closeControlMenu();
     controlBusy = true;
     controlsSig = '';
     if (mounted && chat && provider) {
       renderControls(mounted, isSeparatePanel(chat.panel));
+      syncSend();
     }
     try {
-      await invoke('control-select', { id, kind, label });
-      if (session === sessionId) optionsCache.clear();
+      await window.justChat.invoke('control-select', { id, kind, label });
     } catch {
-      // handled by invoke toast
+      if (session === sessionId)
+        controlNotice = `Couldn’t choose “${label}”. Try again or use Original view.`;
     } finally {
       if (session === sessionId) {
         controlBusy = false;
         controlsSig = '';
         if (chat && provider) update(chat, provider);
-        if (pendingControlFocus === kind) {
-          pendingControlFocus = '';
+        if (pendingControlFocus) {
           const trigger = mounted?.querySelector(
-            `.composer-pill[data-control-kind="${kind}"]:not(:disabled)`,
+            `.composer-pill[data-control-kind="${pendingControlFocus}"]:not(:disabled)`,
           );
-          if (trigger instanceof HTMLElement) trigger.focus();
+          pendingControlFocus = '';
+          if (trigger instanceof HTMLElement && document.activeElement === document.body)
+            trigger.focus();
         }
       }
     }
@@ -541,37 +569,53 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     openMenu = { kind, button, seq };
     button.setAttribute('aria-expanded', 'true');
     menu.setAttribute('aria-label', kind === 'model' ? 'Choose model' : 'Choose thinking effort');
-    const cached = optionsCache.get(kind) ?? [];
-    paintMenuOptions(menu, kind, cached, true);
+    button.focus({ preventScroll: true });
+    paintMenuOptions(menu, kind, [], true);
     menu.hidden = false;
     positionControlMenu(menu, button);
     const currentMenu = (): OpenControlMenu | null => openMenu;
+    // Reopening while the provider still has its popup open must not toggle it closed.
+    if (pendingRead?.kind !== kind) {
+      const previous = pendingRead;
+      const read = async () => {
+        if (previous) await previous.options.catch(() => undefined);
+        if (session !== sessionId || !button.isConnected || button.disabled) return { options: [] };
+        return window.justChat.invoke('control-options', { id, kind });
+      };
+      pendingRead = { kind, options: read() };
+    }
+    const request = pendingRead;
     try {
-      const result = await invoke('control-options', { id, kind });
+      const result = await request.options;
       if (session !== sessionId || currentMenu()?.seq !== seq) return;
-      const options = result.options;
-      optionsCache.set(kind, options);
-      paintMenuOptions(menu, kind, options, false);
+      paintMenuOptions(menu, kind, result.options);
       positionControlMenu(menu, button);
     } catch {
-      if (session === sessionId && currentMenu()?.seq === seq) closeControlMenu();
+      if (session === sessionId && currentMenu()?.seq === seq) paintMenuOptions(menu, kind, []);
+    } finally {
+      if (pendingRead === request) pendingRead = null;
     }
   }
 
   function renderControls(root: Element, separate: boolean): void {
     const host = root.querySelector('.composer-controls');
     if (!(host instanceof HTMLElement) || !chat) return;
-    const list = chat.verified && !separate ? chat.controls : [];
-    const locked =
-      pending ||
-      writing ||
-      chat.sending ||
-      chat.generating ||
-      !chat.verified ||
-      controlBusy ||
-      separate;
-    if (locked || !list.some(item => item.kind === openMenu?.kind)) closeControlMenu();
-    const sig = JSON.stringify([list, locked, openMenu?.kind ?? '', controlBusy]);
+    const replying =
+      pending || writing || chat.sending || chat.generating || chat.checkingAfterSend;
+    const list: ComposerControl[] =
+      separate || (!chat.verified && !chat.checkingAfterSend && !pending && !chat.sending)
+        ? []
+        : chat.controls.length
+          ? chat.controls
+          : replying && lastControls.length
+            ? lastControls
+            : chat.composerReady
+              ? [{ kind: 'model', label: 'Model', disabled: true, controlType: 'menu' }]
+              : [];
+    const locked = replying || !chat.verified || controlBusy || separate;
+    if (locked || !list.some(item => item.kind === openMenu?.kind && !item.disabled))
+      closeControlMenu();
+    const sig = JSON.stringify([list, locked, replying]);
     if (sig === controlsSig) return;
     controlsSig = sig;
     host.hidden = !list.length;
@@ -582,8 +626,14 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       btn.dataset['controlKind'] = control.kind;
       btn.disabled = locked || control.disabled;
       const labelPrefix = control.kind === 'model' ? 'Model' : 'Thinking';
-      btn.setAttribute('aria-label', `${labelPrefix}: ${control.label}`);
-      btn.title = `${labelPrefix}: ${control.label}`;
+      const name = control.label === labelPrefix ? labelPrefix : `${labelPrefix}: ${control.label}`;
+      const reason = replying
+        ? 'Wait for the reply to finish before changing this setting.'
+        : control.disabled
+          ? 'Unavailable. Check Original view.'
+          : '';
+      btn.title = reason ? `${name}. ${reason}` : name;
+      btn.setAttribute('aria-label', btn.title);
       if (control.kind === 'effort') {
         const ico = createEl('span', 'composer-pill-icon');
         ico.setAttribute('aria-hidden', 'true');
@@ -650,7 +700,9 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       restored = '';
       failedText = '';
       closeControlMenu();
-      optionsCache.clear();
+      pendingRead = null;
+      lastControls = [];
+      controlNotice = '';
       controlBusy = false;
       controlsSig = '';
       pendingControlFocus = '';
@@ -659,6 +711,13 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       stopReplyClock();
       stopActivity(false);
       activities.clear();
+    }
+    if (chat.verified && chat.controls.length) {
+      if (chat.controls.some((item, index) => item.label !== lastControls[index]?.label)) {
+        controlNotice = '';
+        closeControlMenu();
+      }
+      lastControls = chat.controls;
     }
     if (chat.preparedPrefix && !prepared) {
       draft = chat.preparedPrefix + draft;
@@ -682,8 +741,24 @@ export function createChat(invoke: JustChatInvoke): ChatController {
         }
         closeControlMenu();
       });
+      document.addEventListener('focusin', event => {
+        if (!openMenu || !(event.target instanceof Node)) return;
+        if (
+          event.target !== openMenu.button &&
+          !mounted?.querySelector('.composer-menu')?.contains(event.target)
+        ) {
+          closeControlMenu();
+        }
+      });
+      window.addEventListener('blur', () => {
+        closeControlMenu();
+      });
       document.addEventListener('keydown', event => {
         if (!openMenu || !mounted?.isConnected) return;
+        if (event.key === 'Tab') {
+          closeControlMenu(true);
+          return;
+        }
         const menu = mounted.querySelector('.composer-menu');
         if (event.key === 'Escape') {
           event.preventDefault();
@@ -736,6 +811,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
           return;
         }
         closeControlMenu();
+        controlNotice = '';
         const sent = draft;
         const id = currentId;
         const session = sessionId;
@@ -1088,7 +1164,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
                       : '');
     const statusEl = root.querySelector('#chat-status');
     if (statusEl instanceof HTMLElement) {
-      statusEl.textContent = statusText;
+      statusEl.textContent = statusText || controlNotice;
       statusEl.dataset['tone'] =
         chat.usageLimit && (statusText === chat.usageLimit || statusText === chat.deliveryIssue)
           ? 'limit'
@@ -1129,6 +1205,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     const sendBtn = mounted.querySelector('.send-chat');
     if (sendBtn instanceof HTMLButtonElement) {
       sendBtn.disabled =
+        controlBusy ||
         pending ||
         writing ||
         chat.sending ||
@@ -1141,5 +1218,5 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     }
   }
 
-  return { update };
+  return { update, dismissMenu: closeControlMenu };
 }

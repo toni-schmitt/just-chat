@@ -682,6 +682,7 @@ function render(next: PublicState): void {
   const changed = key !== lastScreenKey;
   if (signInDialog.open && (changed || (!currentAuth && active?.verified))) closeSignIn();
   if (state?.screen === 'provider' && next.screen !== 'provider' && state.current) {
+    chatUI.dismissMenu();
     returnPosition = { session: state.current.sessionId, top: chatScroll.scrollTop };
   }
   state = next;
@@ -823,6 +824,7 @@ function render(next: PublicState): void {
 }
 
 window.justChat.onHistoryVisibility(open => {
+  if (open) chatUI.dismissMenu();
   historyOpen = open;
   measureProvider();
   historyToggle.setAttribute('aria-expanded', String(open));

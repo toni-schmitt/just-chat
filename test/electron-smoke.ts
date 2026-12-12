@@ -1317,7 +1317,39 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     assert.equal(await evalString(contents, 'typeof window.justChat'), 'undefined');
     const marker = `Local-only smoke test ${provider}`;
     assert.equal(await providerOnscreen(), false);
-    await evalVoid(contents, 'window.fixtureDelay = 300; window.fixtureGenerateMs = 1700');
+    const [initialModel, changedModel] =
+      provider === CLAUDE_ID
+        ? ['Opus 5.5 Extra', 'Sonnet 5.5 Medium']
+        : provider === GEMINI_ID
+          ? ['Auto', 'Neon Medium']
+          : provider === CHATGPT_ID
+            ? ['6 Medium', '6 High']
+            : ['Fast', 'Think'];
+    const model = `document.querySelector('.composer-pill[data-control-kind="model"]')`;
+    await until(
+      () => evalBool(shellContents, `Boolean(${model})`),
+      `${provider} reserves space for the model when the composer is ready`,
+    );
+    await evalVoid(
+      contents,
+      `(() => {
+      window.fixtureDelay = 300; window.fixtureGenerateMs = 2300;
+      const button = document.createElement('button');
+      button.id = 'fixture-picker';
+      button.setAttribute('aria-label', 'Select model');
+      button.setAttribute('aria-haspopup', 'menu');
+      button.textContent = ${JSON.stringify(initialModel)};
+      document.body.append(button);
+    })()`,
+    );
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `${model}?.textContent === ${JSON.stringify(initialModel)} && !${model}.disabled`,
+        ),
+      `${provider} picks up the native model before sending`,
+    );
     const sendText = (text: string): Promise<void> =>
       evalVoid(
         shellContents,
@@ -1328,6 +1360,14 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         })()`,
       );
     await sendText(marker);
+    assert.ok(
+      await evalBool(
+        shellContents,
+        `${model}?.disabled && ${model}.title.includes('reply to finish')`,
+      ),
+      `${provider} explains the lock immediately on send`,
+    );
+    await evalVoid(contents, "document.querySelector('#fixture-picker').hidden = true");
     assert.equal(
       await evalString(shellContents, 'document.querySelector("#chat-draft").value'),
       '',
@@ -1359,6 +1399,29 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       }
       return false;
     }, `${provider} shows one animated logo and timer above the composer during generation`);
+    assert.ok(
+      await evalBool(
+        shellContents,
+        `${model}?.disabled && ${model}.textContent === ${JSON.stringify(initialModel)}`,
+      ),
+      `${provider} keeps the disabled model in place while the native control is missing`,
+    );
+    await evalVoid(
+      contents,
+      `(() => {
+      const button = document.querySelector('#fixture-picker');
+      button.hidden = false;
+      button.textContent = ${JSON.stringify(changedModel)};
+    })()`,
+    );
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `${model}?.disabled && ${model}.textContent === ${JSON.stringify(changedModel)} && ${model}.title.includes('reply to finish')`,
+        ),
+      `${provider} reflects a native change during generation`,
+    );
     await until(async () => {
       if (!state().current?.generating) return false;
       const { visible, elapsed } = await readProgress();
@@ -1382,7 +1445,17 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       false,
       `${provider} hides the shared indicator when the reply finishes`,
     );
-    await evalVoid(contents, 'delete window.fixtureDelay; delete window.fixtureGenerateMs');
+    assert.ok(
+      await evalBool(
+        shellContents,
+        `${model}?.textContent === ${JSON.stringify(changedModel)} && !${model}.disabled && !${model}.title.includes('reply to finish')`,
+      ),
+      `${provider} unlocks the current model after the reply`,
+    );
+    await evalVoid(
+      contents,
+      "document.querySelector('#fixture-picker').remove(); delete window.fixtureDelay; delete window.fixtureGenerateMs",
+    );
     assert.equal(
       await evalString(shellContents, 'document.querySelector("#chat-draft").value'),
       'Next draft',
