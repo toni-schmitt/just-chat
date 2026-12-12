@@ -327,7 +327,7 @@ button.chat-link:not(.chat-copy):hover {
     background-color 110ms ease,
     border-color 110ms ease;
 }
-.composer-pill:hover:not(:disabled),
+.composer-pill:hover:not(:disabled, [aria-disabled='true']),
 .composer-pill[aria-expanded='true'] {
   background: var(--hover);
   color: var(--text);
@@ -337,7 +337,8 @@ button.chat-link:not(.chat-copy):hover {
   color: var(--still-ink);
   border-color: color-mix(in srgb, var(--still-ink) 28%, transparent);
 }
-.composer-pill:disabled {
+.composer-pill:disabled,
+.composer-pill[aria-disabled='true'] {
   opacity: 0.5;
   cursor: default;
 }

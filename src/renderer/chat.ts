@@ -624,7 +624,8 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       const btn = createEl('button', 'composer-pill');
       btn.type = 'button';
       btn.dataset['controlKind'] = control.kind;
-      btn.disabled = locked || control.disabled;
+      if (replying) btn.setAttribute('aria-disabled', 'true');
+      else btn.disabled = locked || control.disabled;
       const labelPrefix = control.kind === 'model' ? 'Model' : 'Thinking';
       const name = control.label === labelPrefix ? labelPrefix : `${labelPrefix}: ${control.label}`;
       const reason = replying
@@ -644,7 +645,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       if (control.controlType === 'toggle') {
         btn.setAttribute('aria-pressed', String(control.active));
         btn.onclick = () => {
-          void chooseControl(control.kind, control.label);
+          if (!replying) void chooseControl(control.kind, control.label);
         };
       } else {
         btn.setAttribute('aria-haspopup', 'menu');
@@ -656,7 +657,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
         chev.innerHTML = chevronIconSVG;
         btn.append(chev);
         btn.onclick = () => {
-          void toggleControlMenu(control.kind, btn);
+          if (!replying) void toggleControlMenu(control.kind, btn);
         };
       }
       host.append(btn);

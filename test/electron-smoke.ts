@@ -1363,7 +1363,14 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     assert.ok(
       await evalBool(
         shellContents,
-        `${model}?.disabled && ${model}.title.includes('reply to finish')`,
+        `(() => {
+          const button = ${model};
+          button.focus();
+          button.click();
+          return document.activeElement === button && button.getAttribute('aria-disabled') === 'true' &&
+            button.getAttribute('aria-label').includes('reply to finish') &&
+            button.title.includes('reply to finish') && document.querySelector('.composer-menu').hidden;
+        })()`,
       ),
       `${provider} explains the lock immediately on send`,
     );
@@ -1402,7 +1409,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     assert.ok(
       await evalBool(
         shellContents,
-        `${model}?.disabled && ${model}.textContent === ${JSON.stringify(initialModel)}`,
+        `${model}?.getAttribute('aria-disabled') === 'true' && ${model}.textContent === ${JSON.stringify(initialModel)}`,
       ),
       `${provider} keeps the disabled model in place while the native control is missing`,
     );
@@ -1418,7 +1425,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       () =>
         evalBool(
           shellContents,
-          `${model}?.disabled && ${model}.textContent === ${JSON.stringify(changedModel)} && ${model}.title.includes('reply to finish')`,
+          `${model}?.getAttribute('aria-disabled') === 'true' && ${model}.textContent === ${JSON.stringify(changedModel)} && ${model}.title.includes('reply to finish')`,
         ),
       `${provider} reflects a native change during generation`,
     );
@@ -1448,7 +1455,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     assert.ok(
       await evalBool(
         shellContents,
-        `${model}?.textContent === ${JSON.stringify(changedModel)} && !${model}.disabled && !${model}.title.includes('reply to finish')`,
+        `${model}?.textContent === ${JSON.stringify(changedModel)} && !${model}.disabled && !${model}.hasAttribute('aria-disabled') && !${model}.title.includes('reply to finish')`,
       ),
       `${provider} unlocks the current model after the reply`,
     );
