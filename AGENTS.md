@@ -36,6 +36,8 @@ Never introduce any of the following in source or test files:
 
 Run targeted regression tests locally. For changes that affect a provider, also run the packaged app locally against that provider as described in [Unified Chat regression checks](#unified-chat-regression-checks).
 
+### Full suite on GitHub Actions
+
 [GitHub Actions](.github/workflows/ci.yml) runs the full suite on each pull request. Those runs satisfy the full verification requirement. You can push without repeating the full suite locally.
 
 1. `npm run check` — Runs `npm run build`, `tsc -b`, `eslint . --max-warnings 0`, `prettier --check .`, and `knip`.
