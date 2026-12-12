@@ -8,11 +8,15 @@ import {
   type CurrentSessionState,
   type PanelMode,
 } from '../shared/models.ts';
+import { type ProviderConfig } from '../shared/providers.ts';
 
 function isSeparatePanel(mode: PanelMode): boolean {
   return mode === 'recovery' || mode === 'result' || mode === 'file' || mode === 'original';
 }
-import { type ProviderConfig } from '../shared/providers.ts';
+
+function offerReload(chat: CurrentSessionState): boolean {
+  return chat.crashed || (chat.replyStatus === 'interrupted' && chat.generating && !chat.stopKey);
+}
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -204,12 +208,14 @@ export function chatPage(): string {
   return `<section class="unified-chat">
     <div class="chat-scroll"><div class="chat-thread"></div>
     <section class="live-panel" hidden><header><strong id="panel-title"></strong><button type="button" id="close-panel" class="shell-tool"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m5-5-5 5 5 5"/></svg>Back to conversation</button></header><div id="live-region"></div></section></div>
+    <div class="reply-progress">
     <div class="typing-row" hidden><span class="typing-mark" aria-hidden="true">
       <svg class="typing-orb" viewBox="0 0 80 64"><circle cx="40" cy="27" r="18"/></svg>
       <svg viewBox="0 0 80 64"><ellipse cx="40" cy="36" rx="33" ry="6"/><path d="M16 46q24 8 48 0M24 54q16 4 32 0"/></svg></span>
       <span>Writing a reply</span>
       <time class="reply-timer"></time>
-      <button type="button" class="chat-link" id="stop-reply" hidden>Stop</button>
+    </div>
+    <button type="button" class="chat-link" id="stop-reply" hidden>Stop</button>
     </div>
     <span class="chat-sr" id="reply-state" role="status"></span>
     <div class="chat-bottom"><p id="chat-status" role="status"></p><button type="button" class="chat-link" id="edit-missing" hidden>Edit message</button><button type="button" class="chat-link" id="recover-chat" hidden>Open provider setup</button>
@@ -821,7 +827,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       const recoverBtn = root.querySelector('#recover-chat');
       if (recoverBtn instanceof HTMLButtonElement) {
         recoverBtn.onclick = () => {
-          if (chat?.crashed) void invoke('reload').catch(() => undefined);
+          if (chat && offerReload(chat)) void invoke('reload').catch(() => undefined);
           else void panel('recovery');
         };
       }
@@ -1053,15 +1059,17 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     const composerLost = Boolean(composerMissingAt && now >= composerMissingAt + 1500);
     const recoverEl = root.querySelector('#recover-chat');
     if (recoverEl instanceof HTMLElement) {
+      const reload = offerReload(chat);
       recoverEl.hidden =
-        separate ||
-        (!chat.crashed && (chat.loading || checkingSend || (chat.verified && !composerLost)));
-      recoverEl.textContent = chat.crashed ? 'Reload provider' : 'Open provider setup';
+        separate || (!reload && (chat.loading || checkingSend || (chat.verified && !composerLost)));
+      recoverEl.textContent = reload ? 'Reload provider' : 'Open provider setup';
     }
     const typing = !separate && busy;
+    const interruptedWhileActive = chat.replyStatus === 'interrupted' && chat.generating;
     if (!busy) startedAt = 0;
     const stopEl = root.querySelector('#stop-reply');
-    if (stopEl instanceof HTMLElement) stopEl.hidden = !typing || !chat.stopKey;
+    if (stopEl instanceof HTMLElement)
+      stopEl.hidden = separate || !chat.stopKey || (!typing && !interruptedWhileActive);
     const activity = updateActivity(thread, turns, displayed, busy);
     const dots = root.querySelector('.typing-row');
     const announcement = root.querySelector('#reply-state');
@@ -1100,7 +1108,8 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     recoveryText = chat.missingMessage || (stalled && last?.role === 'user' ? last.content : '');
     const missing = Boolean(recoveryText && recoveryText !== editedMissing);
     const editMissingEl = root.querySelector('#edit-missing');
-    if (editMissingEl instanceof HTMLElement) editMissingEl.hidden = !missing && !failedText;
+    if (editMissingEl instanceof HTMLElement)
+      editMissingEl.hidden = interruptedWhileActive || (!missing && !failedText);
     const statusText =
       issue ||
       chat.deliveryIssue ||
@@ -1186,6 +1195,8 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       visible = false;
       clearTimeout(timer);
       stopReplyClock();
+      const stop = mounted?.querySelector('#stop-reply');
+      if (stop instanceof HTMLElement) stop.hidden = true;
       const row = mounted?.querySelector('.typing-row');
       if (row instanceof HTMLElement) {
         row.hidden = true;

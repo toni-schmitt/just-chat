@@ -477,8 +477,8 @@ async function checkInterruptedReplies(
       if (!window.thinkingOnly) answer.innerHTML = '<div class="markdown">First line</div>';
       document.querySelector('#messages').append(answer);
       window.chunk = value => answer.firstElementChild.textContent = value;
-      window.disconnect = () => {
-        stop.remove();
+      window.disconnect = (keepStop = false) => {
+        if (!keepStop) stop.remove();
         document.body.insertAdjacentHTML('beforeend', '<section id="notice">' + ${JSON.stringify(notice)} + '</section>');
       };
       window.reconnect = () => {
@@ -510,7 +510,20 @@ async function checkInterruptedReplies(
       async () => (await progress()).elapsed !== start.elapsed,
       `${provider} advances the timer`,
     );
-    await evalVoid(contents, 'window.disconnect()');
+    if (prompt === 'First question') {
+      await evalVoid(contents, 'window.disconnect(true)');
+      await until(
+        () =>
+          state().current?.replyStatus === 'interrupted' &&
+          shell(`document.querySelector('.typing-row').hidden &&
+            document.querySelector('.reply-timer').textContent === '' &&
+            document.querySelector('#stop-reply').checkVisibility() &&
+            document.querySelector('#edit-missing').hidden`),
+        `${provider} keeps Stop available while the interrupted reply is active`,
+      );
+      await assert.rejects(dispatch('stop', { id: session.record.id, key: 'stale' }), /stopped/);
+      await evalVoid(contents, "document.querySelector('#native-stop').remove()");
+    } else await evalVoid(contents, 'window.disconnect()');
     await problem('Reply interrupted.', prompt);
     await evalVoid(contents, "window.chunk('Buffered line')");
     await until(
