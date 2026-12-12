@@ -14,6 +14,8 @@ import {
   type WebContents,
 } from 'electron';
 import { z } from 'zod';
+import { newConversation } from '../src/desktop/archive.ts';
+import { savedContext } from '../src/shared/continuation.ts';
 import { readAppearance } from '../src/desktop/appearance.ts';
 import {
   type LiveCheckContext,
@@ -107,7 +109,7 @@ export function fixture(provider: ProviderId, signingIn = false): string {
     provider === GEMINI_ID
       ? `<bard-sidenav-content id="gemini-content"><main>${messagesContainer}${content}${sendButton}</main></bard-sidenav-content>`
       : `<main>${messagesContainer}${content}${sendButton}</main>`;
-  return `<!doctype html><html><head><title>Provider fixture — not a live account</title></head><body>${headerHTML}${mainBody}<script>
+  return `<!doctype html><html><head><title>Provider fixture — not a live account</title><style>[contenteditable] { white-space: pre-wrap }</style></head><body>${headerHTML}${mainBody}<script>
     const isGemini = ${JSON.stringify(provider === GEMINI_ID)};
     const isChatGPT = ${JSON.stringify(provider === CHATGPT_ID)};
     if (isGemini) {
@@ -153,6 +155,7 @@ export function fixture(provider: ProviderId, signingIn = false): string {
     document.querySelector('[aria-label="Send message"]').onclick = () => {
       const root = document.querySelector('#messages');
       const userText = box.value ?? box.innerText;
+      window.received?.push(userText);
       const sharedTurn = isChatGPT && window.fixtureReply && !window.legacyTurns;
       const user = document.createElement(isGemini ? 'user-query' : 'div');
       if (isGemini) {
@@ -174,6 +177,26 @@ export function fixture(provider: ProviderId, signingIn = false): string {
       } else {
         user.dataset.messageAuthorRole = 'user';
         user.textContent = userText;
+      }
+      if (window.received && !isGemini) {
+        user.replaceChildren();
+        if (${JSON.stringify(provider === CLAUDE_ID)}) {
+          for (const paragraph of userText.split('\\n')) {
+            const part = document.createElement('p');
+            part.className = 'whitespace-pre-wrap';
+            part.textContent = paragraph;
+            user.append(part);
+          }
+        } else {
+          const content = document.createElement('div');
+          content.className = 'whitespace-pre-wrap';
+          content.style.cssText = 'max-height: 48px; overflow: hidden; white-space: pre-wrap';
+          content.textContent = userText;
+          const expand = document.createElement('button');
+          expand.textContent = 'Show more';
+          expand.onclick = () => { content.style.maxHeight = ''; };
+          user.append(content, expand);
+        }
       }
       if (window.redrawOnSend) {
         // Keep the new elements in place when the pending question arrives.
@@ -1035,6 +1058,264 @@ async function checkSaveRecovery({
   }
 }
 
+async function checkDrafts(
+  provider: ProviderId,
+  { shellContents, archive, dispatch, current, historyView, refresh }: SmokeContext,
+): Promise<void> {
+  const record = newConversation(provider);
+  record.title = `Saved conversation for ${provider}`;
+  record.messages = Array.from({ length: 400 }, (_, i) => ({
+    role: i % 2 ? 'assistant' : 'user',
+    content: i === 1 ? 'One\n\nGesture\tLeft edge\nTwo\n\nThree' : `Saved line ${String(i + 1)}`,
+  }));
+  await archive.save(record);
+  await refresh();
+  const ui = (script: string) => evalVoid(shellContents, `(() => { ${script} })()`);
+  const select = (count: number) =>
+    ui(`
+    const choice = document.querySelector('#context-count');
+    choice.value = '${String(count)}';
+    choice.dispatchEvent(new Event('change'));
+  `);
+  const type = (text: string) =>
+    ui(`
+    const draft = document.querySelector('#chat-draft');
+    draft.value = ${JSON.stringify(text)};
+    draft.dispatchEvent(new Event('input'));
+  `);
+  const send = async (): Promise<void> => {
+    await until(
+      () => evalBool(shellContents, 'document.querySelector(".send-chat")?.disabled === false'),
+      `${provider} enables Send`,
+    );
+    await ui(`
+      const draft = document.querySelector('#chat-draft');
+      draft.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+      document.querySelector('.send-chat').click();
+    `);
+  };
+  const openHistory = async (): Promise<void> => {
+    await ui("document.querySelector('#history-toggle').click()");
+    const selector = `.history-row[data-id="${record.id}"]`;
+    await until(async () => {
+      const view = historyView();
+      return Boolean(
+        view?.getVisible() &&
+        (await evalBool(view.webContents, `Boolean(document.querySelector('${selector}'))`)),
+      );
+    }, `${provider} finds saved conversation`);
+    const view = historyView();
+    assert.ok(view);
+    await evalVoid(view.webContents, `document.querySelector('${selector}').click()`);
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `document.querySelector('.transcript-heading h2')?.textContent === ${JSON.stringify(record.title)}`,
+        ),
+      'opens saved conversation',
+    );
+  };
+  const paste = (lines: number) =>
+    Array.from({ length: lines }, (_, i) => `filler line ${String(i + 1)}`).join('\n');
+  await dispatch('new', { provider });
+  const fresh = current();
+  assert.ok(fresh);
+  await until(
+    () => fresh.verified && fresh.composerReady,
+    `${provider} opens an empty chat for long pastes`,
+  );
+  await evalVoid(
+    fresh.contents,
+    "window.received = []; window.fixtureDelay = 0; window.fixtureReply = 'Received'",
+  );
+  const lists = [paste(400), paste(800)];
+  for (const [i, list] of lists.entries()) {
+    await type(list);
+    await send();
+    await until(
+      () => fresh.record.messages.length === 2 * (i + 1) && !fresh.sending,
+      `${provider} accepts a long paste`,
+      35000,
+    );
+  }
+  assert.deepEqual(await evalSchema(fresh.contents, 'window.received', z.array(z.string())), lists);
+  await fresh.pending;
+  assert.deepEqual(
+    (await archive.get(fresh.record.id)).messages
+      .filter(m => m.role === 'user')
+      .map(m => m.content),
+    lists,
+  );
+  await openHistory();
+  for (const count of [400, 0, 2]) {
+    const saved = (await archive.get(record.id)).messages;
+    await ui("document.querySelector('[data-action=resume]').click()");
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `
+      document.querySelector('.saved-copy > summary')?.textContent.includes('Saved on this device') &&
+      document.querySelectorAll('.saved-copy .chat-turn').length === ${String(saved.length)} &&
+      document.querySelector('.chat-thread > .chat-boundary')?.textContent.includes('New chat') &&
+      document.querySelector('#context-count')?.value === '0' &&
+      document.querySelector('#context-note')?.textContent.includes('empty chat')
+    `,
+        ),
+      `${provider} separates the local copy from the new chat`,
+    );
+    const session = current();
+    assert.ok(session);
+    const { contents } = session;
+    await until(() => session.verified && session.composerReady, `${provider} editor ready`);
+    await evalVoid(
+      contents,
+      "window.received = []; window.fixtureDelay = 0; window.fixtureReply = 'First reply'",
+    );
+    await assert.rejects(
+      dispatch('send', {
+        id: record.id,
+        text: 'Stale session',
+        context: { sessionId: fresh.sessionId, count: 1 },
+      }),
+      /chat changed/,
+    );
+    await type('Edit this question');
+    await until(
+      () => evalBool(shellContents, '!document.querySelector(".send-chat").disabled'),
+      'can send the question by itself',
+    );
+    await select(saved.length);
+    assert.equal(
+      await evalString(shellContents, 'document.querySelector(".saved-context pre").textContent'),
+      savedContext(saved, saved.length),
+    );
+    assert.equal(
+      await evalString(shellContents, 'document.querySelector("#chat-draft").value'),
+      'Edit this question',
+    );
+    assert.match(
+      await evalString(shellContents, 'document.querySelector("#context-note").textContent'),
+      /Files, formatting/,
+    );
+    await select(count);
+    const added = savedContext(saved, count);
+    assert.equal(
+      await evalString(shellContents, 'document.querySelector(".saved-context pre").textContent'),
+      added,
+    );
+    assert.equal(await evalString(contents, 'box.value ?? box.textContent'), '');
+    const question = 'Which line was last?';
+    await type(question);
+    await send();
+    await until(
+      () =>
+        (session.record.messages.length === saved.length + 2 && !session.sending) ||
+        Boolean(session.deliveryIssue),
+      `${provider} answers the first question with ${String(count)} saved messages`,
+      35000,
+    );
+    assert.equal(session.deliveryIssue, '');
+    await assert.rejects(
+      dispatch('send', {
+        id: record.id,
+        text: 'Stale selection',
+        context: { sessionId: session.sessionId, count: 2 },
+      }),
+      /chat changed/,
+    );
+    assert.equal(
+      await evalString(
+        shellContents,
+        'document.querySelector(".chat-thread > .chat-turn.user").textContent',
+      ),
+      question,
+    );
+    assert.ok(await evalBool(shellContents, 'document.querySelector(".saved-context").hidden'));
+    const followUp = count === 0 ? paste(1600) : 'And the previous one?';
+    await type(followUp);
+    if (!count) {
+      // The editor accepts only part of the paste. No click is safe until the full draft fits.
+      await evalVoid(
+        contents,
+        `box.addEventListener('input', () => {
+        if ('value' in box) box.value = box.value.slice(0, 6);
+        else box.textContent = box.innerText.slice(0, 6);
+      }, {once: true})`,
+      );
+      await send();
+      await until(
+        () =>
+          evalBool(
+            shellContents,
+            `
+        document.querySelector('#chat-status').textContent.includes('fewer lines') &&
+        document.querySelector('#chat-draft').value === ${JSON.stringify(followUp)} && !document.querySelector('.send-chat').disabled
+      `,
+          ),
+        `${provider} keeps a refused paste and explains recovery`,
+        35000,
+      );
+      assert.equal(await evalString(contents, 'box.value ?? box.textContent'), '');
+      assert.equal(await evalNumber(contents, 'window.received.length'), 1);
+    }
+    await evalVoid(contents, "window.fixtureReply = 'Second reply'");
+    await send();
+    await until(
+      () =>
+        (session.record.messages.length === saved.length + 4 && !session.sending) ||
+        Boolean(session.deliveryIssue),
+      `${provider} answers the follow-up once`,
+      35000,
+    );
+    assert.equal(session.deliveryIssue, '');
+    assert.deepEqual(await evalSchema(contents, 'window.received', z.array(z.string())), [
+      added + question,
+      followUp,
+    ]);
+    await session.pending;
+    const expected = [
+      ...saved,
+      { role: 'user', content: question, includedMessages: count },
+      { role: 'assistant', content: 'First reply' },
+      { role: 'user', content: followUp },
+      { role: 'assistant', content: 'Second reply' },
+    ];
+    const archived = (await archive.get(record.id)).messages;
+    assert.deepEqual(
+      archived.map(({ role, content }) => [role, content]),
+      expected.map(({ role, content }) => [role, content]),
+    );
+    assert.deepEqual(archived[saved.length], expected[saved.length]);
+    assert.deepEqual(archived.slice(0, saved.length), saved);
+    assert.equal(session.delivery, null);
+    await openHistory();
+    assert.equal(
+      await evalString(
+        shellContents,
+        '[...document.querySelectorAll(".transcript .chat-boundary")].at(-1).textContent',
+      ),
+      count
+        ? `New chat · Last ${String(count)} saved messages included`
+        : 'New chat · No saved messages included',
+    );
+    if (count) {
+      await ui(
+        `[...document.querySelectorAll('.transcript .chat-boundary')].at(-1).querySelector('summary').click()`,
+      );
+      await until(
+        () =>
+          evalBool(
+            shellContents,
+            `document.querySelector('.transcript .chat-boundary[open] pre')?.textContent === ${JSON.stringify(added)}`,
+          ),
+        `${provider} shows the exact shared text in History`,
+      );
+    }
+  }
+}
+
 export async function runSmoke(context: SmokeContext): Promise<void> {
   const {
     win,
@@ -1282,6 +1563,12 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     'Appearance controls persist all three modes, update native chrome, and follow emulated system scheme changes.',
   );
 
+  for (const provider of PROVIDER_IDS) {
+    await checkDrafts(provider, context);
+    results.push(
+      `${provider} received complete drafts once with all, none or two saved messages. History kept the questions and replies.`,
+    );
+  }
   await checkRepeatedReplyControls({ dispatch, current, archive });
   await checkSavedRepeat({ dispatch, current });
   results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');
@@ -1764,31 +2051,32 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
 
     await dispatch('resume', { id });
     await until(() => Boolean(state().current?.verified), `${provider} fresh private session`);
-    await dispatch('prepare');
-    await until(
-      () => Boolean(state().current?.contextReady),
-      `${provider} replay context preparation`,
+    const resumedSession = current();
+    assert.ok(resumedSession);
+    await evalVoid(
+      resumedSession.contents,
+      "window.legacyTurns = true; window.fixtureReply = 'Continuing with the saved context.'",
     );
     await until(
       () =>
-        evalBool(
-          shellContents,
-          `document.querySelector('#chat-draft').value.includes(${JSON.stringify(marker)})`,
-        ),
-      'saved context in unified draft',
+        evalBool(shellContents, 'document.querySelector("#context-count")?.options.length === 3'),
+      'saved messages available next to the composer',
     );
-    const resumedSession = current();
-    assert.ok(resumedSession);
-    const pfx = resumedSession.prefix;
     await evalVoid(
-      resumedSession.contents,
-      `(() => { const root = document.querySelector('#messages'); for (const [role, content] of ${JSON.stringify(
-        [
-          ['user', `${pfx}Continue, please.`],
-          ['assistant', 'Continuing with the saved context.'],
-        ],
-      )}) { const node = document.createElement('div'); node.setAttribute('data-message-author-role', role); node.textContent = content; root.append(node); } })()`,
+      shellContents,
+      `(() => {
+      const choice = document.querySelector('#context-count');
+      choice.value = '2';
+      choice.dispatchEvent(new Event('change'));
+    })()`,
     );
+    assert.ok(
+      await evalBool(
+        shellContents,
+        `document.querySelector('.saved-context pre').textContent.includes(${JSON.stringify(marker)})`,
+      ),
+    );
+    await sendText('Continue, please.');
     await until(() => state().current?.count === 4, `${provider} resumed archive merge`);
     await current()?.pending;
     assert.equal((await archive.get(id)).messages[2]?.content, 'Continue, please.');
@@ -2561,26 +2849,26 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           'Repeat prompt',
           'earlier identical turn must not clear unsent repeat recovery after sign-in',
         );
-        // Round 23 Finding 3: Continue in new chat -> prepare -> send -> sign-in redirect -> return
-        // must keep the resumed archive ID, prepared context, and full follow-up prompt.
+        // A sign-in redirect must recover the question independently of saved text.
         const resumedArchiveId = tempId;
         await dispatch('resume', { id: resumedArchiveId });
         await until(
           () => Boolean(state().current?.verified && state().current?.id === resumedArchiveId),
           'opens resumed archive before sign-in redirect check',
         );
-        await dispatch('prepare');
-        await until(
-          () => Boolean(state().current?.contextReady && state().current?.preparedPrefix),
-          'prepares saved messages prefix before sign-in redirect check',
-        );
-        const resumedPrefix = state().current?.preparedPrefix ?? '';
-        assert.ok(resumedPrefix.includes('Private temporary reply'));
         const resumedBeforeAuth = current();
         assert.ok(resumedBeforeAuth);
         await evalVoid(resumedBeforeAuth.contents, 'window.fixtureDelay = 14000');
-        const resumedPayload = `${resumedPrefix}Resumed follow-up across sign-in`;
-        await dispatch('send', { id: resumedArchiveId, text: resumedPayload });
+        const resumedPayload = 'Resumed follow-up across sign-in';
+        await dispatch('send', {
+          id: resumedArchiveId,
+          text: resumedPayload,
+          context: {
+            sessionId: resumedBeforeAuth.sessionId,
+            count: resumedBeforeAuth.baseline.length,
+          },
+        });
+        assert.ok(resumedBeforeAuth.submittedText.includes('Private temporary reply'));
         await evalVoid(
           resumedBeforeAuth.contents,
           "location.assign('https://auth.openai.com/u/login')",
@@ -2590,7 +2878,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
             current()?.contents.getURL().startsWith('https://auth.openai.com/') === true &&
             state().current?.id === resumedArchiveId &&
             state().current?.missingMessage === resumedPayload,
-          'sign-in redirect preserves resumed archive ID and full prepared follow-up',
+          'sign-in redirect preserves resumed archive ID and question',
         );
         await evalVoid(
           resumedBeforeAuth.contents,
@@ -2600,10 +2888,9 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           () =>
             Boolean(state().current?.verified) &&
             state().current?.id === resumedArchiveId &&
-            state().current?.contextReady === true &&
-            state().current?.preparedPrefix === '' &&
+            current()?.continuation === null &&
             state().current?.missingMessage === resumedPayload,
-          'returning from sign-in keeps resumed archive ID, contextReady, and Edit message payload',
+          'returning from sign-in keeps the question without reattaching saved messages',
         );
         await dispatch('send', { id: resumedArchiveId, text: resumedPayload });
         await until(
@@ -2698,15 +2985,12 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           () => Boolean(state().current?.verified && state().current?.id === mistralResumedId),
           'resumes Mistral archive',
         );
-        await dispatch('prepare');
-        await until(
-          () => Boolean(state().current?.contextReady && state().current?.preparedPrefix),
-          'prepares Mistral resume prefix',
-        );
-        const mistralPrefix = state().current?.preparedPrefix ?? '';
+        const mistralSession = current();
+        assert.ok(mistralSession);
         await dispatch('send', {
           id: mistralResumedId,
-          text: `${mistralPrefix}First resumed Mistral follow-up`,
+          text: 'First resumed Mistral follow-up',
+          context: { sessionId: mistralSession.sessionId, count: 2 },
         });
         await until(
           () =>
@@ -2729,16 +3013,13 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         );
         await until(
           () =>
-            Boolean(
-              current()?.contents.getURL().startsWith('https://chat.mistral.ai/login') === true &&
-              state().current?.id === mistralResumedId &&
-              state().current?.missingMessage.includes('First resumed Mistral follow-up') &&
-              state().current?.missingMessage.endsWith('Second resumed Mistral follow-up'),
-            ),
-          'Mistral /login preserves resumed archive ID and context-prefixed second follow-up prompt',
+            current()?.contents.getURL().startsWith('https://chat.mistral.ai/login') === true &&
+            state().current?.id === mistralResumedId &&
+            state().current?.missingMessage === 'Second resumed Mistral follow-up',
+          'Mistral /login preserves resumed archive ID and second follow-up question',
         );
         // Round 25 Finding 3: returning via intermediate /work before /work/temporary-chat must
-        // keep the resumed archive ID and context-prefixed recoverable follow-up.
+        // keep the resumed archive ID and recoverable follow-up.
         await evalVoid(
           mistralBeforeLogin.contents,
           "location.assign('https://chat.mistral.ai/work')",
@@ -2761,18 +3042,18 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
             Boolean(
               state().current?.verified &&
               state().current?.id === mistralResumedId &&
-              state().current?.missingMessage.includes('First resumed Mistral follow-up') &&
-              state().current?.missingMessage.endsWith('Second resumed Mistral follow-up'),
+              state().current?.missingMessage === 'Second resumed Mistral follow-up',
             ),
-          'returning from Mistral /login -> /work -> Temporary Chat keeps resumed archive ID and full context-prefixed follow-up',
+          'returning from Mistral /login -> /work -> Temporary Chat keeps resumed archive ID and follow-up question',
         );
-        // Round 25 Finding 2: sending the recovered missingMessage delivers prior context + follow-up
+        // Sharing saved text after a sign-in redirect requires another explicit choice.
         const recoveredMistralDraft = state().current?.missingMessage ?? '';
-        assert.ok(recoveredMistralDraft.includes('Initial Mistral reply'));
-        assert.ok(recoveredMistralDraft.includes('First resumed Mistral follow-up'));
+        assert.equal(recoveredMistralDraft, 'Second resumed Mistral follow-up');
+        assert.equal(mistralBeforeLogin.baseline.length, 4);
         await dispatch('send', {
           id: mistralResumedId,
           text: recoveredMistralDraft,
+          context: { sessionId: mistralBeforeLogin.sessionId, count: 4 },
         });
         await until(
           () =>

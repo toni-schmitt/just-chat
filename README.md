@@ -76,9 +76,10 @@ colors from Claude and a photo walk from ChatGPT.
 
 Open a chat and click **…** to rename it, export it as Markdown, or delete the local copy.
 
-To ask a follow-up, choose **Continue in new chat** and then **Add saved messages to draft**.
-When you send, the same service receives the saved text again along with your new message.
-Attachments and interactive controls aren’t saved.
+Choose **Continue in new chat** to start an empty chat with the same service. By default,
+only your new message goes to the service. To share part or all of the saved conversation,
+choose how many messages to include above the message box. Review the text before you send.
+Files, formatting and interactive controls stay out of the new message.
 
 ## Common questions
 

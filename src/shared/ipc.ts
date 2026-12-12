@@ -6,6 +6,7 @@ import {
   composerControlKindSchema,
   composerControlOptionSchema,
   conversationRecordSchema,
+  includedMessagesSchema,
   MAX_CONVERSATION_MESSAGES,
   publicStateSchema,
   type Bounds,
@@ -73,7 +74,11 @@ const actionPayloadSchemas = {
   read: z.object({ id: conversationIdSchema }),
   'claude-sign-in': z.object({ id: conversationIdSchema, url: z.string() }),
   source: z.object({ url: z.string() }),
-  send: z.object({ id: conversationIdSchema, text: z.string() }),
+  send: z.object({
+    id: conversationIdSchema,
+    text: z.string(),
+    context: z.object({ sessionId: z.string(), count: includedMessagesSchema }).optional(),
+  }),
   'widget-control': z.object({
     sessionId: z.string(),
     version: z.number().int(),
@@ -97,7 +102,6 @@ const actionPayloadSchemas = {
   }),
   check: emptyPayloadSchema,
   reload: emptyPayloadSchema,
-  prepare: emptyPayloadSchema,
   rename: z.object({ id: conversationIdSchema, title: z.string() }),
   delete: z.object({ id: conversationIdSchema }),
   export: z.object({ id: conversationIdSchema }),
@@ -150,7 +154,6 @@ export interface ActionMap {
   panel: { payload: z.infer<(typeof actionPayloadSchemas)['panel']>; result: PublicState };
   check: { payload: undefined; result: PublicState };
   reload: { payload: undefined; result: PublicState };
-  prepare: { payload: undefined; result: PublicState };
   rename: { payload: z.infer<(typeof actionPayloadSchemas)['rename']>; result: PublicState };
   delete: { payload: z.infer<(typeof actionPayloadSchemas)['delete']>; result: PublicState };
   export: { payload: z.infer<(typeof actionPayloadSchemas)['export']>; result: PublicState };
@@ -188,7 +191,6 @@ export function parseActionRequest(action: unknown, rawPayload: unknown): Parsed
     case 'state':
     case 'check':
     case 'reload':
-    case 'prepare':
     case 'folder':
     case 'setup-start':
     case 'setup-welcome':
@@ -242,7 +244,7 @@ export function parseActionRequest(action: unknown, rawPayload: unknown): Parsed
     }
     case 'send': {
       const parsed = actionPayloadSchemas.send.safeParse(rawPayload);
-      if (!parsed.success) throw new Error('Enter a message under 2 MB.');
+      if (!parsed.success) throw new Error('Check your message and the saved messages you chose.');
       return { action, payload: parsed.data };
     }
     case 'widget-control': {
@@ -724,7 +726,6 @@ const actionResultParsers: ActionResultParsers = {
   panel: parsePublicStateResult,
   check: parsePublicStateResult,
   reload: parsePublicStateResult,
-  prepare: parsePublicStateResult,
   rename: parsePublicStateResult,
   delete: parsePublicStateResult,
   export: parsePublicStateResult,

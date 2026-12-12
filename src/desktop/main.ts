@@ -86,6 +86,7 @@ import {
   PROVIDERS,
   type ProviderConfig,
 } from '../shared/providers.ts';
+import { draftLimit, savedContext } from '../shared/continuation.ts';
 import { firstNonEmpty } from '../shared/strings.ts';
 import { readAppearance, saveAppearance } from './appearance.ts';
 import {
@@ -100,8 +101,6 @@ import {
   reconcileUserEchoes,
   recordSummary,
   restoreSubmittedText,
-  resumePrefix,
-  stripResumePrefix,
   turnOffset,
   validateMessages,
 } from './archive.ts';
@@ -306,6 +305,12 @@ function requireShellContents(): WebContents {
   return shellContents;
 }
 
+function editableQuestion(target: LiveSession, text: string): string {
+  return target.lastSubmittedStart === 0 && target.continuation?.text === text
+    ? target.continuation.question
+    : text;
+}
+
 function publicState(): PublicState {
   const lastMsg = current?.record.messages.at(-1);
   const needsResend = Boolean(
@@ -320,7 +325,7 @@ function publicState(): PublicState {
     !current.delivery &&
     current.submittedText &&
     lastMsg?.role === 'user' &&
-    lastMsg.content === current.submittedText,
+    lastMsg.content === editableQuestion(current, current.submittedText),
   );
   const currentState = current
     ? {
@@ -331,10 +336,6 @@ function publicState(): PublicState {
         verified: current.verified,
         evidence: current.evidence,
         loading: current.loading,
-        preparedPrefix:
-          current.contextReady && !current.sessionMessages.length && !current.delivery
-            ? current.prefix
-            : '',
         messages: current.record.messages,
         liveKeys: current.liveKeys,
         panel: current.panel,
@@ -355,19 +356,16 @@ function publicState(): PublicState {
         checkingAfterSend: Boolean(current.verificationTimer && !current.verified),
         missingMessage:
           needsResend || limitUnanswered
-            ? current.submittedText
+            ? editableQuestion(current, current.submittedText)
             : current.delivery?.missing
-              ? current.delivery.text
+              ? editableQuestion(current, current.delivery.text)
               : '',
         deliveryIssue:
           current.deliveryIssue ||
           (needsResend ? 'Your ChatGPT account changed. Send your message again.' : ''),
         savedAt: current.savedAt,
         count: current.record.messages.length,
-        resumed: current.baseline.length > 0,
         baselineCount: current.baseline.length,
-        contextReady: current.contextReady,
-        needsContext: current.baseline.length > 0 && !current.contextReady,
       }
     : null;
 
@@ -658,8 +656,7 @@ function getSession(provider: ProviderConfig): Session {
                   isProviderAuthStepURL(provider, currentUrl) ||
                   target.nativeKey.startsWith('auth:') ||
                   target.signInNavigation)));
-          const canSend = sameSession && (!target.baseline.length || target.contextReady);
-          let result = requestDecision(provider, details, canSend && target.verified, {
+          let result = requestDecision(provider, details, sameSession && target.verified, {
             signingIn,
           });
           // For Gemini, synchronously confirm live main-frame Temporary Chat state before
@@ -667,7 +664,7 @@ function getSession(provider: ProviderConfig): Session {
           if (
             !result.cancel &&
             provider.id === GEMINI_ID &&
-            canSend &&
+            sameSession &&
             target.verified &&
             requestDecision(provider, details, false, { signingIn }).cancel
           ) {
@@ -706,7 +703,7 @@ function getSession(provider: ProviderConfig): Session {
           // Hold the original request only for the verified document that initiated send.
           if (
             result.cancel &&
-            canSend &&
+            sameSession &&
             target.documentVersion === target.sentDocumentVersion &&
             (target.sending || Boolean(target.verificationTimer)) &&
             Date.now() - target.sentAt < 10000 &&
@@ -1373,8 +1370,7 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
         establishedAssistantKeys: new Set(target.establishedAssistantKeys),
         retiredEchoKeys: new Set(target.retiredEchoKeys),
         submittedEchoes: new Map(target.submittedEchoes),
-        prefix: target.prefix,
-        contextReady: target.contextReady,
+        continuation: target.continuation,
         savedAt: target.savedAt,
       });
       if (target.routeRecords.size > 16) {
@@ -1422,20 +1418,15 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
     if (leavingToSignIn && target.lastUnsavedCloseGuard?.recordId === target.record.id) {
       target.unsavedCloseGuard = target.lastUnsavedCloseGuard;
     }
-    const rawDeliveryText = target.delivery?.text ?? '';
     const authPromptRecovery = leavingToSignIn || inAuthRecoveryChain;
-    let preservedPrompt =
+    const preservedPrompt =
       target.delivery &&
       (leavingToSignIn ||
         !target.delivery.missing ||
         Boolean(target.delivery.routeRecovery) ||
         Boolean(target.delivery.authRecovery) ||
         inAuthRecoveryChain)
-        ? (!preserveResumedArchive || foldSessionIntoResumedBaseline) &&
-          target.delivery.start === 0 &&
-          target.prefix
-          ? stripResumePrefix(rawDeliveryText, target.prefix)
-          : rawDeliveryText
+        ? editableQuestion(target, target.delivery.text)
         : '';
     target.lastRawSnapshotTranscript = null;
     target.reloadPending = false;
@@ -1459,8 +1450,7 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
       target.establishedAssistantKeys = new Set(restoredCandidate.establishedAssistantKeys);
       target.retiredEchoKeys = new Set(restoredCandidate.retiredEchoKeys);
       target.submittedEchoes = new Map(restoredCandidate.submittedEchoes);
-      target.prefix = restoredCandidate.prefix;
-      target.contextReady = restoredCandidate.contextReady;
+      target.continuation = restoredCandidate.continuation;
       target.savedAt = restoredCandidate.savedAt;
       const hadSavedPrivateState =
         restoredCandidate.sessionMessages.length > 0 || restoredCandidate.baseline.length > 0;
@@ -1470,14 +1460,8 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
       if (foldSessionIntoResumedBaseline) {
         target.baseline = structuredClone(target.record.messages);
         target.sessionMessages = [];
-        target.prefix = resumePrefix(target.record);
-        if (preservedPrompt) {
-          preservedPrompt = `${target.prefix}${preservedPrompt}`;
-          target.contextReady = true;
-        } else {
-          target.contextReady = false;
-        }
       }
+      target.continuation = null;
       target.turnKeys = [];
       target.establishedAssistantKeys = new Set();
       target.retiredEchoKeys = new Set();
@@ -1492,8 +1476,7 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
       target.establishedAssistantKeys = new Set();
       target.retiredEchoKeys = new Set();
       target.submittedEchoes = new Map();
-      target.prefix = '';
-      target.contextReady = false;
+      target.continuation = null;
       target.savedAt = null;
       target.everVerified = restarted;
       target.routeVerified = restarted;
@@ -2684,9 +2667,8 @@ async function openProvider(
     pendingByRecord: new Map(),
     unsavedCloseGuard: null,
     lastUnsavedCloseGuard: null,
-    contextReady: false,
     sessionMessages: [],
-    prefix: existingId ? resumePrefix(record) : '',
+    continuation: null,
     resultKey: '',
     resultHeight: 0,
     resultStyle: null,
@@ -3043,7 +3025,10 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
   ...rest: ProviderCommandPayload<A> extends undefined ? [] : [ProviderCommandPayload<A>]
 ): Promise<ProviderReplyData | undefined> {
   const id = randomUUID();
-  const expiresAt = Date.now() + 3000;
+  // Rich text editors can spend several seconds inserting a multiline paste.
+  // Expire the click before the main process stops waiting for its result.
+  const commandWindow = action === 'send' ? 30_000 : 3000;
+  const expiresAt = Date.now() + commandWindow;
   let request: ProviderCommandRequest;
   switch (action) {
     case 'verify':
@@ -3175,7 +3160,11 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
             : 'The provider did not confirm the action.',
         );
       },
-      action === 'verify' || action === 'verify-now' ? 1500 : 10000,
+      action === 'verify' || action === 'verify-now'
+        ? 1500
+        : action === 'send'
+          ? commandWindow + 2000
+          : 10000,
     );
     if (delivery)
       delivery.onEcho = () => {
@@ -3517,10 +3506,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
     }
     const delivery =
       target.delivery?.authRecovery || target.delivery?.routeRecovery ? null : target.delivery;
-    const pendingDraft =
-      delivery?.start === 0 && target.prefix
-        ? stripResumePrefix(delivery.text, target.prefix)
-        : delivery?.text;
+    const expectedDeliveryText = delivery?.text;
     const firstValidated = validatedMessages[0];
     const firstRawKey = rawMessages[0]?.turnKey;
     // A provider can render the saved turns and a repeated question together.
@@ -3652,7 +3638,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         target.submittedEchoes.get(acceptedKey) === target.submittedText;
       const firstUserMatchesPending = Boolean(
         firstValidated?.role === 'user' &&
-        (matchesSubmittedText(firstValidated.content, pendingDraft) ||
+        (matchesSubmittedText(firstValidated.content, expectedDeliveryText) ||
           (replacingEcho &&
             start === 0 &&
             isExactSubmittedMatch(firstValidated.content, target.submittedText))),
@@ -3730,10 +3716,6 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
     }
     target.reloadPending = false;
     target.lastRawSnapshotTranscript = validatedMessages.map(m => [m.role, m.content] as const);
-    if (target.baseline.length && !target.contextReady) {
-      notify('Choose Add saved messages to draft before sending your next message.');
-      return;
-    }
     // Build typed snapshot messages preserving document-local turnKey/liveKey/completeTurn
     const snapshotItems: SnapshotMessage[] = rawMessages.map((raw, index): SnapshotMessage => {
       const clean = validatedMessages[index];
@@ -3785,7 +3767,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       const key = snapshotItems[index]?.turnKey;
       if (key) ambiguousSourceKeys.add(key);
     }
-    const visible = mergeSnapshot([], source, target.prefix, false);
+    const visible = validateMessages(source, false);
     const keys = source.map(m => (typeof m.turnKey === 'string' ? m.turnKey : null));
     const reconciledAmbiguous = new Set<number>();
     source.forEach((msg, index) => {
@@ -3806,10 +3788,6 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         restoredCount > 0 ? 0 : (remountedOffset ?? restoredPriorOffset),
       ) ??
       (replacementOffset !== undefined && replacementOffset >= 0 ? replacementOffset : undefined);
-    const expectedDeliveryText =
-      delivery?.start === 0 && target.prefix
-        ? stripResumePrefix(delivery.text, target.prefix)
-        : delivery?.text;
     const earlierUserMatches = (content: string, beforeIndex: number): boolean =>
       target.sessionMessages
         .slice(0, beforeIndex)
@@ -3869,7 +3847,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       rows,
       false,
     );
-    const merged = mergeSnapshot(target.baseline, nextSessionMessages, '', false);
+    const merged = mergeSnapshot(target.baseline, nextSessionMessages, target.continuation, false);
     const mergedTextLength = merged.reduce((sum, message) => sum + message.content.length, 0);
     if (
       assembled.truncated ||
@@ -3938,10 +3916,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       target.sending = false;
     } else if (target.delivery?.authRecovery) {
       const authRecovery = target.delivery;
-      const authExpected =
-        authRecovery.start === 0 && target.prefix
-          ? stripResumePrefix(authRecovery.text, target.prefix)
-          : authRecovery.text;
+      const authExpected = authRecovery.text;
       const deliveredInTranscript = target.sessionMessages
         .slice(authRecovery.start)
         .some(
@@ -4304,58 +4279,52 @@ const actionHandlers: ActionHandlers = {
       !target?.verified ||
       target.record.id !== payload.id ||
       target.sending ||
-      target.generating ||
-      (target.baseline.length > 0 && !target.contextReady)
+      target.generating
     ) {
       throw new Error('Wait for the private chat to be ready.');
     }
     const expectedRouteKey = target.nativeKey || 'new';
+    if (!payload.text.trim()) throw new Error('Enter a message.');
+    if (
+      payload.context &&
+      (payload.context.sessionId !== target.sessionId ||
+        !target.baseline.length ||
+        target.sessionMessages.length)
+    ) {
+      throw new Error('The chat changed. Check your message before sending again.');
+    }
+    const count = payload.context?.count ?? 0;
+    const context = savedContext(target.baseline, count);
+    const text = context + payload.text;
     const last = target.sessionMessages.length - 1;
     const failed = target.sessionMessages[last];
     const failedTurnKey = target.turnKeys[last];
     const retry =
       target.accountChanged &&
-      target.submittedText === payload.text &&
+      target.submittedText === text &&
       target.lastSubmittedStart === last &&
       failed?.role === 'user' &&
       failedTurnKey
         ? { key: failedTurnKey, content: failed.content, index: last }
         : undefined;
     const sessionIndex = retry?.index ?? target.sessionMessages.length;
-    const stripPrefix = Boolean(target.prefix) && sessionIndex === 0;
-    const storedDraft = stripPrefix ? stripResumePrefix(payload.text, target.prefix) : payload.text;
-    const maxOutboundLength = stripPrefix
-      ? target.prefix.length + MAX_CONVERSATION_TEXT
-      : MAX_CONVERSATION_TEXT;
-    if (
-      !payload.text.trim() ||
-      storedDraft.length > MAX_CONVERSATION_TEXT ||
-      payload.text.length > maxOutboundLength
-    ) {
-      throw new Error('Enter a message under 2 MB.');
-    }
-    const existingTextLength = target.record.messages.reduce(
-      (sum, message) => sum + message.content.length,
-      0,
+    const issue = draftLimit(
+      retry ? target.record.messages.slice(0, -1) : target.record.messages,
+      payload.text,
+      context.length,
     );
-    const archivedMessages = retry
-      ? target.record.messages.length + 1
-      : target.record.messages.length + 2;
-    const archivedTextLength =
-      (retry && failed ? existingTextLength - failed.content.length : existingTextLength) +
-      storedDraft.length;
-    if (
-      target.archiveLimitReached ||
-      archivedMessages > MAX_CONVERSATION_MESSAGES ||
-      archivedTextLength > MAX_CONVERSATION_TEXT
-    ) {
+    if (issue) throw new Error(issue);
+    if (target.archiveLimitReached) {
       throw new Error(
         'This chat reached the 2 MB local archive limit. Start a new chat to continue.',
       );
     }
+    if (!target.sessionMessages.length) {
+      target.continuation = count ? { text, question: payload.text, count } : null;
+    }
     clearTimeout(target.delivery?.timer);
     const delivery: ActiveDelivery = {
-      text: payload.text,
+      text,
       start: target.sessionMessages.length,
       ...(retry ? { retry } : {}),
     };
@@ -4363,13 +4332,13 @@ const actionHandlers: ActionHandlers = {
     target.delivery = delivery;
     target.sentAt = Date.now();
     target.sentDocumentVersion = target.documentVersion;
-    target.submittedText = payload.text;
+    target.submittedText = text;
     target.accountChanged = false;
     target.sending = true;
     target.deliveryIssue = '';
     publish();
     try {
-      await providerCommand(target, 'send', { text: payload.text, expectedRouteKey });
+      await providerCommand(target, 'send', { text, expectedRouteKey });
       delivery.commandDone = true;
     } catch (error: unknown) {
       const currentDelivery = (session: LiveSession): ActiveDelivery | null => session.delivery;
@@ -4379,6 +4348,7 @@ const actionHandlers: ActionHandlers = {
       }
       const msg = errorMessage(error);
       if (msg !== 'The private chat didn’t respond.') {
+        if (!target.sessionMessages.length) target.continuation = null;
         target.delivery = null;
         target.sending = false;
         target.deliveryIssue ||= msg;
@@ -4581,16 +4551,6 @@ const actionHandlers: ActionHandlers = {
       current.contents.reload();
       publish();
     }
-    return publicState();
-  },
-  prepare: () => {
-    if (!current?.verified || !current.prefix) {
-      throw new Error('Turn on private mode before adding your saved messages to the draft.');
-    }
-    if (current.contextReady) throw new Error('Your saved messages are already in the draft.');
-    current.contextReady = true;
-    if (current.panel === 'original') closePanel(current);
-    publish();
     return publicState();
   },
   rename: async payload => {
@@ -4804,8 +4764,6 @@ async function dispatch(
       return actionHandlers.check(parsed.payload);
     case 'reload':
       return actionHandlers.reload(parsed.payload);
-    case 'prepare':
-      return actionHandlers.prepare(parsed.payload);
     case 'rename':
       return actionHandlers.rename(parsed.payload);
     case 'delete':

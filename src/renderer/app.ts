@@ -8,7 +8,7 @@ import {
 } from '../shared/models.ts';
 import { type ProviderConfig } from '../shared/providers.ts';
 import { parseWidgetPayload } from '../shared/widget-constants.ts';
-import { answerBody, chatPage, createChat } from './chat.ts';
+import { answerBody, chatPage, continuationDivider, createChat } from './chat.ts';
 import { renderHome } from './home.ts';
 import { renderOnboarding, renderProviderList, updateAuthStatus } from './onboarding.ts';
 import { paintWidget, type WidgetHostElement, type WidgetPacket } from './widget.ts';
@@ -219,7 +219,7 @@ function privacy(currentState: PublicState): string {
         <button class="text-button" data-action="folder">Open saved chats folder</button>
       </details>
       <details><summary>Continue a saved chat</summary>
-        <p>Open a new private chat, then choose <strong>Add saved messages to draft</strong>. When you send the draft, the service receives those messages again.</p>
+        <p>Choose <strong>Continue in new chat</strong> in History. The new chat starts empty. You can include saved messages with your first question and review the text before you send.</p>
         <p>Only message text carries over. Attachments, generated files and work done by tools stay behind. A long chat may be too large to send in one message.</p>
       </details>
     </div>
@@ -239,7 +239,7 @@ function archivePage(): string {
     <h2>${escapeHtml(title)}</h2>
     <p>Saved locally · ${saved} · ${String(messages.length)} ${messages.length === 1 ? 'message' : 'messages'}</p>
     </header>
-    <p class="transcript-note">${icon('lock')}<span>This opens a new ${escapeHtml(p.privateName)} chat. ${escapeHtml(p.name)} receives your saved messages when you send the draft.</span></p>
+    <p class="transcript-note">${icon('lock')}<span>This opens an empty ${escapeHtml(p.privateName)} chat. You choose which saved messages to share with ${escapeHtml(p.name)}.</span></p>
     ${messages
       .map(
         message =>
@@ -718,6 +718,9 @@ function render(next: PublicState): void {
       workspace.querySelectorAll('.transcript-turn').forEach((turn, index) => {
         const message = archived.messages[index];
         if (!message) return;
+        if (message.role === 'user' && message.includedMessages !== undefined) {
+          turn.before(continuationDivider(archived.messages, index, message.includedMessages));
+        }
         if (message.role === 'assistant' && message.format && turn.lastElementChild) {
           turn.lastElementChild.replaceWith(answerBody(message, invoke));
         }
@@ -772,11 +775,6 @@ function render(next: PublicState): void {
     !active || p?.id !== CLAUDE_ID || active.verified,
     toolbarActions,
   );
-  const prepareBtn = toolbarActions.querySelector('[data-action="prepare"]');
-  if (prepareBtn instanceof HTMLButtonElement) {
-    prepareBtn.hidden = !active?.needsContext;
-    prepareBtn.disabled = !active?.verified;
-  }
   viewToggle.hidden = !active;
   if (active) {
     const isOriginal = active.panel === 'original';
@@ -986,10 +984,6 @@ document.addEventListener('click', event => {
           }
           break;
         }
-        case 'prepare':
-          render(await invoke('prepare'));
-          focusDraft();
-          break;
         case 'folder':
           render(await invoke('folder'));
           break;

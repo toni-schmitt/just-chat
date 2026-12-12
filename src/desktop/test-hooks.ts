@@ -8,7 +8,7 @@ import {
   type PanelMode,
   type PublicState,
 } from '../shared/models.ts';
-import { type Archive, type EchoRetryState } from './archive.ts';
+import { type Archive, type Continuation, type EchoRetryState } from './archive.ts';
 import { type DownloadedPreview } from './downloaded-preview.ts';
 
 export interface ActiveDelivery {
@@ -75,8 +75,7 @@ export interface RouteRecordState {
   readonly establishedAssistantKeys: ReadonlySet<string>;
   readonly retiredEchoKeys: ReadonlySet<string>;
   readonly submittedEchoes: ReadonlyMap<string, string>;
-  readonly prefix: string;
-  readonly contextReady: boolean;
+  readonly continuation: Continuation | null;
   readonly savedAt: string | null;
 }
 
@@ -115,9 +114,8 @@ export interface LiveSession {
   pendingByRecord: Map<ConversationId, Promise<unknown>>;
   unsavedCloseGuard: UnsavedCloseGuard | null;
   lastUnsavedCloseGuard: UnsavedCloseGuard | null;
-  contextReady: boolean;
   sessionMessages: ChatMessage[];
-  prefix: string;
+  continuation: Continuation | null;
   resultKey: string;
   resultHeight: number;
   resultStyle: string | null;

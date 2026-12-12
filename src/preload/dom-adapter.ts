@@ -1649,7 +1649,10 @@ export function createAdapter(
             node.querySelector(
               '[data-testid="message-content"], .whitespace-pre-wrap, .rich-text-editor[contenteditable="false"], .query-text, [data-test-id="user-query-content"]',
             ) ?? node;
-          content = text(contentNode);
+          // Claude can put each paragraph of a single prompt in its own block.
+          const paragraphs =
+            provider === CLAUDE_ID ? [...node.querySelectorAll('.whitespace-pre-wrap')] : [];
+          content = paragraphs.length > 1 ? paragraphs.map(text).join('\n\n') : text(contentNode);
         }
         if (!content) continue;
         result.push(withKeys ? { role, content, turnKey: turnKey(node, role) } : { role, content });
@@ -2623,6 +2626,29 @@ export function createAdapter(
     return isHTMLTextAreaElement(input) ? input.value : text(input);
   }
 
+  function editorMatches(input: Element, value: string): boolean {
+    if (isHTMLTextAreaElement(input)) return input.value === value;
+    const rendered = getElementInnerText(input);
+    if (rendered === value) return true;
+    // Chromium uses nonbreaking spaces to preserve runs in contenteditable.
+    const spaces = (text: string): string => text.replace(/\u00a0/g, ' ');
+    if (spaces(rendered) === spaces(value)) return true;
+    // Paragraph editors render extra space between blocks. Count each paragraph
+    // break once, including empty lines, without collapsing spaces in the draft.
+    const blocks = [...input.childNodes];
+    if (!blocks.length || !blocks.every(node => isElement(node) && node.localName === 'p'))
+      return false;
+    const lines = [...input.children].map(block =>
+      block.childNodes.length === 1 && block.firstElementChild?.localName === 'br'
+        ? ''
+        : getElementInnerText(block),
+    );
+    return spaces(lines.join('\n')) === spaces(value);
+  }
+
+  const editorRefusal =
+    'The editor couldn’t take the full message. Try fewer lines or send it in parts.';
+
   async function send(value: string, expiresAt: number, expectedRouteKey?: string): Promise<void> {
     const startRoute = firstNonEmpty(
       expectedRouteKey,
@@ -2640,7 +2666,40 @@ export function createAdapter(
     if (!privateState().verified) throw new Error('Private mode is not verified.');
     const initialLimit = usageLimit();
     if (initialLimit) throw new Error(initialLimit);
-    fill(value);
+    const original = composer();
+    if (!original) throw new Error('Just Chat couldn’t find the message box.');
+    const previous = isHTMLTextAreaElement(original)
+      ? original.value
+      : getElementInnerText(original);
+    let inserted = '';
+    const checkDeadline = (): void => {
+      if (Date.now() >= expiresAt)
+        throw new Error('The editor took too long. Try fewer lines or send your message in parts.');
+    };
+    checkDeadline();
+    let button: Element;
+    try {
+      fill(value);
+      inserted = readInputValue(original);
+      button = await readyToSend(value, routeStillMatches, checkDeadline);
+    } catch (error: unknown) {
+      // Undo only the text we inserted, never a later edit in Original view.
+      if (routeStillMatches() && privateState().verified && original === composer()) {
+        const current = readInputValue(original);
+        if (current && current === inserted) fill(previous);
+      }
+      throw error;
+    }
+    allowedFirstPromptOnRoute = { routeKey: startRoute, text: value };
+    clickElement(button);
+  }
+
+  async function readyToSend(
+    value: string,
+    routeStillMatches: () => boolean,
+    checkDeadline: () => void,
+  ): Promise<Element> {
+    checkDeadline();
     if (!routeStillMatches()) {
       throw new Error('The conversation changed before your message was sent.');
     }
@@ -2649,7 +2708,6 @@ export function createAdapter(
     }
     // Allow controlled editors to commit the input and replace their voice/send controls.
     await new Promise(resolve => setTimeout(resolve, 50));
-    const normalized = (str: string): string => str.replace(/\s+/g, ' ').trim();
     const controls = (): Element[] =>
       all('button').filter(
         button =>
@@ -2661,6 +2719,7 @@ export function createAdapter(
     let button: Element | undefined;
     let input: Element | undefined;
     for (let attempt = 0; attempt < 20; attempt++) {
+      checkDeadline();
       if (!routeStillMatches()) {
         throw new Error('The conversation changed before your message was sent.');
       }
@@ -2679,7 +2738,7 @@ export function createAdapter(
               ?.contains(candidate),
           ),
         ) ?? (candidates.length === 1 ? candidates[0] : undefined);
-      if (button && input && normalized(readInputValue(input)) === normalized(value)) break;
+      if (button && input && editorMatches(input, value)) break;
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     if (!routeStillMatches()) {
@@ -2690,19 +2749,14 @@ export function createAdapter(
     }
     const finalLimit = usageLimit();
     if (finalLimit) throw new Error(finalLimit);
-    if (
-      !button ||
-      !privateState().verified ||
-      generating() ||
-      !input ||
-      input !== composer() ||
-      normalized(readInputValue(input)) !== normalized(value)
-    ) {
+    if (!privateState().verified || generating() || !input || input !== composer()) {
       throw new Error('The private chat isn’t ready. Try sending again.');
     }
-    if (Date.now() >= expiresAt) throw new Error('The message wasn’t sent. Try again.');
-    allowedFirstPromptOnRoute = { routeKey: startRoute, text: value };
-    clickElement(button);
+    if (!editorMatches(input, value)) throw new Error(editorRefusal);
+    if (!button)
+      throw new Error('Send is unavailable. Try a shorter message or check Original view.');
+    checkDeadline();
+    return button;
   }
 
   function fill(value: string): boolean {
@@ -2726,7 +2780,7 @@ export function createAdapter(
       selection?.removeAllRanges();
       selection?.addRange(range);
       if (!tryInsertTextCommand(doc, value)) {
-        throw new Error('The provider could not accept this draft.');
+        throw new Error(editorRefusal);
       }
     }
     return true;

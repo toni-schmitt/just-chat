@@ -1179,6 +1179,54 @@ void test('adapter.send refuses to click while a quarantined outgoing transcript
   assert.equal(page.snapshot(true).stale, true);
 });
 
+void test('an expired or incomplete draft stays unsent and a retry inserts the complete text once', async t => {
+  const { document, window } = parseHTML(`<html><body>
+    <header><h1>Incognito chat</h1></header>
+    <form><fieldset><textarea placeholder="Message"></textarea>
+    <button aria-label="Send message">Send</button></fieldset></form>
+  </body></html>`);
+  const page = createAdapter(CLAUDE_ID, document, adapterWindow(window));
+  const box = document.querySelector('textarea');
+  const send = document.querySelector('button');
+  assert.ok(box && send);
+  const clicks: string[] = [];
+  send.addEventListener('click', () => {
+    clicks.push(box.value);
+  });
+  const draft = 'Pasted  list\n\n' + Array.from({ length: 1600 }, (_, i) => String(i)).join('\n');
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  box.addEventListener(
+    'input',
+    () => {
+      now += 31000;
+    },
+    { once: true },
+  );
+  await assert.rejects(page.send(draft, now + 30000), /took too long.*fewer lines/);
+  assert.equal(box.value, '');
+  assert.deepEqual(clicks, []);
+  box.addEventListener(
+    'input',
+    () => {
+      box.value = box.value.slice(0, 100);
+    },
+    { once: true },
+  );
+  await assert.rejects(page.send(draft, now + 30000), /full message.*fewer lines/);
+  assert.equal(box.value, '');
+  assert.deepEqual(clicks, []);
+  box.addEventListener(
+    'input',
+    () => {
+      now += 7000;
+    },
+    { once: true },
+  );
+  await page.send(draft, now + 30000);
+  assert.deepEqual(clicks, [draft]);
+});
+
 void test('adapter.send aborts without clicking when the native conversation route changes mid-send', async () => {
   const { document, window } = parseHTML(
     `<html><body>
