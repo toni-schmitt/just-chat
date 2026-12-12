@@ -389,7 +389,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     }
   }
 
-  async function panel(mode: '' | 'result' | 'recovery', key?: string): Promise<void> {
+  async function panel(mode: '' | 'result' | 'recovery' | 'original', key?: string): Promise<void> {
     if (!currentId) return;
     closeControlMenu();
     try {
@@ -397,7 +397,10 @@ export function createChat(invoke: JustChatInvoke): ChatController {
         'panel',
         key !== undefined ? { id: currentId, mode, key } : { id: currentId, mode },
       );
-      if (mode) {
+      if (mode === 'original') {
+        const view = document.querySelector('webview[data-mounted="original"]');
+        if (view instanceof HTMLElement) view.focus();
+      } else if (mode) {
         const closeBtn = mounted?.querySelector('#close-panel');
         if (closeBtn instanceof HTMLElement) closeBtn.focus();
       } else {
@@ -561,7 +564,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
   function renderControls(root: Element, separate: boolean): void {
     const host = root.querySelector('.composer-controls');
     if (!(host instanceof HTMLElement) || !chat) return;
-    const list = chat.verified && !separate ? chat.controls : [];
+    const list = separate ? [] : chat.controls;
     const locked =
       pending ||
       writing ||
@@ -799,7 +802,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       const recoverBtn = root.querySelector('#recover-chat');
       if (recoverBtn instanceof HTMLButtonElement) {
         recoverBtn.onclick = () => {
-          void panel('recovery');
+          void panel(chat?.overlay ? 'original' : 'recovery');
         };
       }
       const closePanelBtn = root.querySelector('#close-panel');
@@ -981,6 +984,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     }
     const checkingSend =
       !chat.verified &&
+      !chat.overlay &&
       (pending || chat.sending || chat.checkingAfterSend) &&
       !chat.deliveryIssue &&
       !chat.missingMessage;
@@ -1030,8 +1034,10 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     const composerLost = Boolean(composerMissingAt && now >= composerMissingAt + 1500);
     const recoverEl = root.querySelector('#recover-chat');
     if (recoverEl instanceof HTMLElement) {
+      recoverEl.textContent = chat.overlay ? 'Open Original view' : 'Open provider setup';
       recoverEl.hidden =
-        chat.loading || checkingSend || separate || (chat.verified && !composerLost);
+        separate ||
+        (!chat.overlay && (chat.loading || checkingSend || (chat.verified && !composerLost)));
     }
     const typing = !separate && busy;
     const activity = updateActivity(thread, turns, displayed, busy);
@@ -1066,7 +1072,14 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     const missing = Boolean(chat.missingMessage && chat.missingMessage !== editedMissing);
     const editMissingEl = root.querySelector('#edit-missing');
     if (editMissingEl instanceof HTMLElement) editMissingEl.hidden = !missing && !failedText;
+    const overlayHelp =
+      chat.overlay === 'file-viewer'
+        ? 'Open Original view and close the file viewer to keep chatting.'
+        : chat.overlay === 'download-confirmation'
+          ? 'Open Original view and choose Cancel or Download to keep chatting.'
+          : '';
     const statusText =
+      overlayHelp ||
       chat.deliveryIssue ||
       restored ||
       (chat.usageLimit
