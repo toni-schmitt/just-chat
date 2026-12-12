@@ -1179,6 +1179,47 @@ void test('adapter.send refuses to click while a quarantined outgoing transcript
   assert.equal(page.snapshot(true).stale, true);
 });
 
+void test('a paragraph editor must keep every line, including blank lines, before Send', async () => {
+  const { document, window } = parseHTML(`<html><body>
+    <header><h1>Incognito chat</h1></header>
+    <form><div class="ProseMirror" contenteditable="true"></div>
+    <button aria-label="Send message">Send</button></form>
+  </body></html>`);
+  const editor = document.querySelector('.ProseMirror');
+  const button = document.querySelector('button');
+  assert.ok(editor && button);
+  const page = createAdapter(CLAUDE_ID, document, adapterWindow(window));
+  const lines = () => [...editor.children].map(p => p.textContent);
+  // Chromium renders paragraph margins as extra line breaks in innerText.
+  Object.defineProperty(editor, 'innerText', { get: () => lines().join('\n\n') });
+  let dropLine = true;
+  Object.defineProperty(document, 'execCommand', {
+    value(command: string, _showUI: boolean, value: string) {
+      editor.replaceChildren();
+      if (command === 'delete') return true;
+      assert.equal(command, 'insertText');
+      for (const [index, line] of value.split('\n').entries()) {
+        if (dropLine && index === 1) continue;
+        const paragraph = document.createElement('p');
+        paragraph.append(line || document.createElement('br'));
+        editor.append(paragraph);
+      }
+      return true;
+    },
+  });
+  const received: string[] = [];
+  button.addEventListener('click', () => {
+    received.push(lines().join('\n'));
+  });
+  const draft = 'Start\n\nKeep  spaces';
+  await assert.rejects(page.send(draft, Date.now() + 30000), /full message/);
+  assert.deepEqual(received, []);
+  assert.equal(editor.childElementCount, 0);
+  dropLine = false;
+  await page.send(draft, Date.now() + 30000);
+  assert.deepEqual(received, [draft]);
+});
+
 void test('an expired or incomplete draft stays unsent and a retry inserts the complete text once', async t => {
   const { document, window } = parseHTML(`<html><body>
     <header><h1>Incognito chat</h1></header>

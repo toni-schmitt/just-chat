@@ -2628,22 +2628,22 @@ export function createAdapter(
 
   function editorMatches(input: Element, value: string): boolean {
     if (isHTMLTextAreaElement(input)) return input.value === value;
-    const rendered = getElementInnerText(input);
-    if (rendered === value) return true;
-    // Chromium uses nonbreaking spaces to preserve runs in contenteditable.
-    const spaces = (text: string): string => text.replace(/\u00a0/g, ' ');
-    if (spaces(rendered) === spaces(value)) return true;
-    // Paragraph editors render extra space between blocks. Count each paragraph
-    // break once, including empty lines, without collapsing spaces in the draft.
+    // A paragraph margin can look like an extra blank line in innerText.
+    // Count the blocks first so a dropped blank paragraph cannot pass the check.
     const blocks = [...input.childNodes];
-    if (!blocks.length || !blocks.every(node => isElement(node) && node.localName === 'p'))
-      return false;
-    const lines = [...input.children].map(block =>
-      block.childNodes.length === 1 && block.firstElementChild?.localName === 'br'
-        ? ''
-        : getElementInnerText(block),
-    );
-    return spaces(lines.join('\n')) === spaces(value);
+    const rendered =
+      blocks.length && blocks.every(node => isElement(node) && node.localName === 'p')
+        ? [...input.children]
+            .map(block => {
+              if (!block.firstElementChild) return block.textContent;
+              if (block.childNodes.length === 1 && block.firstElementChild.localName === 'br')
+                return '';
+              return getElementInnerText(block);
+            })
+            .join('\n')
+        : getElementInnerText(input);
+    // Chromium uses nonbreaking spaces to preserve runs in contenteditable.
+    return rendered === value || rendered.replace(/\u00a0/g, ' ') === value.replace(/\u00a0/g, ' ');
   }
 
   const editorRefusal =
