@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { nativeTheme } from 'electron';
 import { z } from 'zod';
 import type { SmokeContext } from '../src/desktop/test-hooks.ts';
 import { CHATGPT_ID, CLAUDE_ID, type ProviderId } from '../src/shared/ids.ts';
@@ -44,8 +45,9 @@ function gestureGuide(provider: ProviderId): string {
   </svg></div>
   <output id="status">Left edge selected</output>
 </section>
+<button id="plain" style="background:transparent;color:#374151">Help</button>
 <script>
-  const buttons = document.querySelectorAll('button');
+  const buttons = document.querySelectorAll('section button');
   function select(button) {
     if (${String(provider === CLAUDE_ID)}) {
       for (const peer of buttons) peer.setAttribute('aria-pressed', String(button === peer));
@@ -121,8 +123,10 @@ export async function checkWidgetSelection(
       if (${String(nested)}) {
         const box = active.querySelector(':scope > span');
         const pill = root === document ? getComputedStyle(active, '::before') : box && getComputedStyle(box);
+        const idleInk = root !== document ? getComputedStyle(root.host).color :
+          document.documentElement.hasAttribute('data-jc-frame') ? getComputedStyle(document.body).color : 'rgb(237, 237, 237)';
         return pill?.backgroundColor === 'rgb(237, 237, 237)' &&
-          css(chosen).color === 'rgb(13, 13, 13)' && css(idle).color === 'rgb(237, 237, 237)' &&
+          css(chosen).color === 'rgb(13, 13, 13)' && css(idle).color === idleInk &&
           !inactive.querySelector(':scope > span');
       }
       if (${String(provider === CLAUDE_ID)}) {
@@ -203,13 +207,35 @@ export async function checkWidgetSelection(
       const [first, second] = ${root}?.querySelectorAll('#choices button') ?? [];
       const pill = second?.querySelector('span');
       return pill && !first.querySelector('span') && getComputedStyle(pill).backgroundColor === 'rgb(237, 237, 237)' &&
-        getComputedStyle(second).color === 'rgb(13, 13, 13)' && getComputedStyle(first).color === 'rgb(237, 237, 237)';
+        getComputedStyle(second).color === 'rgb(13, 13, 13)' && getComputedStyle(first).color === getComputedStyle(${root}.host).color;
     })()`,
         ),
       'the filled choice and its label stay together',
     );
   };
   await checkChoice();
+  if (provider === CHATGPT_ID) {
+    const previous = nativeTheme.themeSource;
+    try {
+      for (const mode of ['dark', 'light'] as const) {
+        await dispatch('appearance', { mode });
+        await until(
+          () =>
+            evalBool(
+              shell,
+              `(() => {
+          const label = ${root}?.querySelector('#plain');
+          return label && getComputedStyle(label).color === '${mode === 'dark' ? 'rgb(237, 236, 232)' : 'rgb(41, 45, 42)'}';
+        })()`,
+            ),
+          `transparent label follows the ${mode} theme`,
+        );
+        await checkChoice();
+      }
+    } finally {
+      await dispatch('appearance', { mode: previous });
+    }
+  }
 
   const point = await evalSchema(
     shell,

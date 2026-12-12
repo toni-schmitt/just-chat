@@ -318,6 +318,16 @@ export function themeAnswer(
     readonly defaultControl: boolean;
   }
 
+  function paintsSurface(view: Window, button: Element): boolean {
+    const filled = (style: CSSStyleDeclaration): boolean =>
+      style.backgroundImage !== 'none' || color(style.backgroundColor) !== null;
+    if (filled(view.getComputedStyle(button))) return true;
+    return ['::before', '::after'].some(side => {
+      const layer = view.getComputedStyle(button, side);
+      return layer.content !== 'none' && layer.display !== 'none' && filled(layer);
+    });
+  }
+
   function paint(nodes: Iterable<Element>): void {
     for (const el of nodes) {
       if (isHTMLElement(el) && marked.has(el)) clean(el);
@@ -344,14 +354,30 @@ export function themeAnswer(
       // A generated drawing can use neutral fills for its frame and a
       // parent selector for its current choice. Recoloring those buttons
       // makes both look idle, especially on returning from Original view.
-      if (
-        isWidgetArtwork(root, el) &&
-        (el.closest(
+      if (isWidgetArtwork(root, el)) {
+        const button = el.closest(
           ':is(button,[role=button]):not([aria-pressed],[aria-selected],[aria-checked],[role=switch])',
-        ) ||
-          (!el.textContent.trim() && !el.matches(buttonsSelector)))
-      ) {
-        continue;
+        );
+        if (button) {
+          // A transparent label needs the chat's text color when the page
+          // behind it changes theme. Keep filled choices and labels together.
+          if (
+            !paintsSurface(view, button) &&
+            !(button.parentElement && colored.has(button.parentElement))
+          ) {
+            tokens.push({
+              el,
+              paper: false,
+              ink: 'ink',
+              border: false,
+              layers: [],
+              eager: false,
+              defaultControl: false,
+            });
+          }
+          continue;
+        }
+        if (!el.textContent.trim() && !el.matches(buttonsSelector)) continue;
       }
       const bg = color(style.backgroundColor);
       const fg = color(style.color);
@@ -465,6 +491,8 @@ export function themeAnswer(
       'src',
       'value',
       'data-state',
+      'data-variant',
+      'data-color',
       ...stateAttrs,
     ],
   });
