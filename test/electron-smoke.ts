@@ -51,7 +51,7 @@ import {
   evalVoid,
 } from './eval-helpers.ts';
 import { editInlineResult, readInlineResult } from './inline-result.ts';
-import { checkComposerCycle } from './keyboard-check.ts';
+import { checkComposerCycle, checkOptionsKeyboard } from './keyboard-check.ts';
 import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
 import { checkProviderOverlay } from './provider-overlays.ts';
 import { checkFileAndDiagram } from './provider-ui.ts';
@@ -4747,7 +4747,6 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         '!document.querySelector(".chat-scroll").hidden && !document.querySelector(".send-chat").disabled && !document.querySelector(".answer-by")',
       ),
     );
-    await checkComposerCycle(shellContents, until, `${provider} interactive result`);
     const widget = `document.querySelector('[data-just-chat-result] iframe').contentDocument.querySelector('#gesture')`;
     await until(
       () =>
@@ -4784,13 +4783,15 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     await current()?.pending;
     assert.equal((await archive.get(id)).messages[0]?.content, marker);
 
+    await click('#session-status');
+    await until(async () => !(await providerOnscreen()), 'widget under session options');
+    await checkOptionsKeyboard(shellContents, until, provider);
+    await checkComposerCycle(shellContents, until, `${provider} interactive result`);
+
     if (provider === CLAUDE_ID) {
       const size = win.getSize();
       const originalWidth = size[0] ?? 1320;
       const originalHeight = size[1] ?? 900;
-      await click('#session-status');
-      await until(async () => !(await providerOnscreen()), 'widget under session options');
-      await click('#session-status');
       if (!hiddenCheck) {
         win.focus();
         contents.focus();

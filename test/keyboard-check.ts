@@ -16,6 +16,27 @@ const draft = "document.querySelector('#chat-draft')";
 const focused =
   "document.activeElement.id === 'chat-draft' && document.activeElement.checkVisibility()";
 
+export async function checkOptionsKeyboard(
+  shell: WebContents,
+  until: UntilFn,
+  provider: string,
+): Promise<void> {
+  const options = "document.querySelector('#chat-options')";
+  await until(
+    () =>
+      evalBool(
+        shell,
+        `${options}.checkVisibility() && ${options}.contains(document.activeElement)`,
+      ),
+    `${provider} focuses session options`,
+  );
+  press(shell, 'F6');
+  await until(
+    () => evalBool(shell, `${options}.hidden && ${focused}`),
+    `${provider} F6 closes session options and returns to the composer`,
+  );
+}
+
 export async function checkComposerCycle(
   shell: WebContents,
   until: UntilFn,
