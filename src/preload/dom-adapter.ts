@@ -1740,7 +1740,7 @@ export function createAdapter(
             content = [...node.querySelectorAll(blocks)]
               .filter(block => {
                 const parent = block.parentElement?.closest(blocks);
-                return visible(block) && (!parent || !node.contains(parent));
+                return visible(block) && (!parent || parent === node || !node.contains(parent));
               })
               .map(text)
               .join('\n\n');

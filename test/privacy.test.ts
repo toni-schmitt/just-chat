@@ -1281,10 +1281,10 @@ void test('Claude reads every paragraph and code block in the same user turn onc
   const page = adapter(
     CLAUDE_ID,
     `
-    <div data-testid="user-message">
+    <div data-testid="user-message" class="whitespace-pre-wrap">
       <p class="whitespace-pre-wrap">First paragraph.</p>
       <p class="whitespace-pre-wrap">Run <code>npm test</code> and read the <a href="https://example.org">guide</a>.</p>
-      <pre><code>let count = 2;</code></pre>
+      <pre><code class="whitespace-pre-wrap">let count = 2;</code></pre>
       <button>Edit</button>
     </div>`,
   );
