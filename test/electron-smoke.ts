@@ -153,6 +153,7 @@ export function fixture(provider: ProviderId, signingIn = false): string {
     document.querySelector('[aria-label="Send message"]').onclick = () => {
       const root = document.querySelector('#messages');
       const userText = box.value ?? box.innerText;
+      const sharedTurn = isChatGPT && window.fixtureReply && !window.legacyTurns;
       const user = document.createElement(isGemini ? 'user-query' : 'div');
       if (isGemini) {
         // Mirror exact live Gemini transition: "Turn off temporary chat" button is removed,
@@ -165,7 +166,7 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         const line = document.createElement('p'); line.className = 'query-text-line'; line.textContent = userText;
         body.append(sr, line);
         user.append(body);
-      } else if (window.fixtureReply && isChatGPT) {
+      } else if (sharedTurn) {
         root.classList.add('thread-scroll-container');
         user.dataset.userMessageBubble = '';
         user.className = 'bg-user-message';
@@ -191,7 +192,7 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         }
         if ('value' in box) box.value = ''; else box.textContent = '';
         const answer = document.createElement(isGemini ? 'model-response' : 'div');
-        if (window.fixtureReply && isChatGPT) {
+        if (sharedTurn) {
           const turn = document.createElement('div');
           turn.dataset.talvtTurnState = '';
           const stop = document.createElement('button');
@@ -548,7 +549,11 @@ async function checkReload(
   await send(number, provider === CHATGPT_ID ? '58' : '37', provider === CHATGPT_ID);
   await send('Name the last month.', 'December');
   // A later reply can also match the old number exactly.
-  if (provider === CHATGPT_ID) await send(number, '37');
+  if (provider === CHATGPT_ID) {
+    await send(number, '37');
+    await evalVoid(contents, 'window.legacyTurns = true');
+    await send('Name the second month.', 'February');
+  }
   const nextId = session.record.id;
   await session.pending;
   if (nextId !== firstId) assert.deepEqual(await savedTurns(firstId), previous);
