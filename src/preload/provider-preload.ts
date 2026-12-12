@@ -787,13 +787,15 @@ if (
       const { generating: isGenerating, stopKey } = adapter.generation(activity);
       const activityLabel =
         baseState.verified && (activity ?? isGenerating) ? adapter.currentActivity(activity) : '';
+      const pageIssue = navigator.onLine ? adapter.pageIssue() : 'offline';
       const state: ProviderStatePayload = {
         ...baseState,
+        pageIssue,
         generating: isGenerating,
         stopKey,
         interruption:
           (baseState.verified ? adapter.interruption() : undefined) ??
-          (navigator.onLine ? undefined : 'page'),
+          (pageIssue === 'offline' ? 'page' : undefined),
         emptyReply: baseState.verified && !isGenerating && adapter.emptyReply(),
         ...(activityLabel ? { activity: activityLabel } : {}),
         accountChanged: baseState.verified && adapter.accountChanged(),
@@ -919,9 +921,6 @@ if (
 
   for (const type of ['click', 'keydown', 'submit']) {
     window.addEventListener(type, guard, true);
-  }
-  for (const type of ['offline', 'online']) {
-    window.addEventListener(type, () => report());
   }
 
   ipcRenderer.on(IPC_CHANNELS.providerCommand, (_event, rawRequest: unknown) => {
@@ -1134,6 +1133,8 @@ if (
   });
 
   window.addEventListener('DOMContentLoaded', () => {
+    window.addEventListener('offline', () => report(false));
+    window.addEventListener('online', () => report(false));
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
       if (resultNode?.isConnected) {
         layoutSignature = undefined;

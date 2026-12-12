@@ -125,6 +125,10 @@ export interface AuthViewState {
   host: string;
 }
 
+export const pageIssueSchema = z.enum(['', 'sign-in', 'consent', 'offline']);
+export type PageIssue = z.infer<typeof pageIssueSchema>;
+const providerIssueSchema = pageIssueSchema.or(z.enum(['load', 'connection']));
+
 export interface CurrentSessionState {
   id: ConversationId;
   sessionId: string;
@@ -153,7 +157,7 @@ export interface CurrentSessionState {
   activity: string;
   usageLimit: string;
   controls: ComposerControl[];
-  checkingAfterSend: boolean;
+  providerIssue: z.infer<typeof providerIssueSchema>;
   missingMessage: string;
   deliveryIssue: string;
   savedAt: string | null;
@@ -314,7 +318,7 @@ const rawCurrentSessionStateSchema = z.object({
   activity: z.string(),
   usageLimit: z.string(),
   controls: z.array(composerControlSchema),
-  checkingAfterSend: z.boolean(),
+  providerIssue: providerIssueSchema,
   missingMessage: z.string(),
   deliveryIssue: z.string(),
   savedAt: z.string().nullable(),
@@ -358,7 +362,7 @@ const currentSessionStateSchema: z.ZodType<CurrentSessionState> =
       activity: raw.activity,
       usageLimit: raw.usageLimit,
       controls: raw.controls,
-      checkingAfterSend: raw.checkingAfterSend,
+      providerIssue: raw.providerIssue,
       missingMessage: raw.missingMessage,
       deliveryIssue: raw.deliveryIssue,
       savedAt: raw.savedAt,
