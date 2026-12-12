@@ -46,6 +46,7 @@ import {
   evalVoid,
 } from './eval-helpers.ts';
 import { editInlineResult, readInlineResult } from './inline-result.ts';
+import { checkProviderOverlay } from './provider-overlays.ts';
 import { checkFileAndDiagram } from './provider-ui.ts';
 import { checkWidgetHandoff } from './widget-check.ts';
 
@@ -1567,6 +1568,14 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       `${provider} resumes interrupted replies, stops in both views and recovers after a page crash.`,
     );
   }
+
+  for (const choice of ['Close viewer', 'Cancel', 'Download'] as const) {
+    await checkProviderOverlay(context, until, choice);
+    results.push(
+      `${choice} in Original view preserves the draft and allows a follow-up after verification.`,
+    );
+  }
+
   await checkRepeatedReplyControls({ dispatch, current, archive });
   await checkSavedRepeat({ dispatch, current });
   results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');
