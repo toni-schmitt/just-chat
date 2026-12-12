@@ -1369,6 +1369,34 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           input.form.requestSubmit();
         })()`,
       );
+    if (provider === CHATGPT_ID) {
+      // The provider hides the privacy marker while its modal picker loads.
+      await evalVoid(
+        contents,
+        `document.querySelector('#fixture-picker').addEventListener('click', event => {
+          const button = event.currentTarget;
+          button.setAttribute('aria-expanded', 'true');
+          document.querySelector('header').setAttribute('aria-hidden', 'true');
+          const menu = document.createElement('div');
+          menu.id = 'pending-model-menu';
+          menu.setAttribute('role', 'menu');
+          menu.hidden = true;
+          menu.innerHTML = '<div role="menuitemradio">Latest</div>';
+          menu.onkeydown = key => {
+            if (key.key !== 'Escape') return;
+            menu.remove();
+            button.setAttribute('aria-expanded', 'false');
+            document.querySelector('header').removeAttribute('aria-hidden');
+          };
+          document.body.append(menu);
+        }, { once: true })`,
+      );
+      await evalVoid(shellContents, `${model}.click()`);
+      await until(
+        () => evalBool(contents, "Boolean(document.querySelector('#pending-model-menu'))"),
+        'the provider menu is still loading before send',
+      );
+    }
     await sendText(marker);
     assert.ok(
       await evalBool(
@@ -1385,6 +1413,14 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       ),
       `${provider} explains the lock immediately on send`,
     );
+    if (provider === CHATGPT_ID) {
+      assert.equal(state().current?.sending, false, 'send waits for the provider menu read');
+      await evalVoid(contents, "document.querySelector('#pending-model-menu').hidden = false");
+      await until(
+        () => evalBool(contents, "!document.querySelector('#pending-model-menu')"),
+        'the provider menu closes before the prompt is delivered',
+      );
+    }
     await evalVoid(contents, "document.querySelector('#fixture-picker').hidden = true");
     assert.equal(
       await evalString(shellContents, 'document.querySelector("#chat-draft").value'),

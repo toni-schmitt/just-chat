@@ -862,6 +862,9 @@ export function createChat(invoke: JustChatInvoke): ChatController {
         update(chat, provider);
         void (async () => {
           try {
+            // A provider popup can hide the private chat marker until the read finishes.
+            if (pendingRead) await pendingRead.options.catch(() => undefined);
+            if (session !== sessionId) return;
             await window.justChat.invoke('send', { id, text: sent });
           } catch (error: unknown) {
             if (session === sessionId) {
