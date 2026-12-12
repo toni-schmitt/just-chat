@@ -212,7 +212,7 @@ function privacy(currentState: PublicState): string {
         ${currentState.providers
           .map(
             p =>
-              `<div class="provider-retention"><strong>${escapeHtml(p.name)}</strong><p>${escapeHtml(p.retention)}</p><button class="text-button" data-action="policy" data-provider="${escapeHtml(p.id)}">How ${escapeHtml(p.name)} handles ${escapeHtml(p.privateName)} chats <span aria-hidden="true">↗</span></button></div>`,
+              `<div class="provider-retention"><strong>${escapeHtml(p.name)}</strong><p>${escapeHtml(p.retention)}</p><button class="text-button" data-action="policy" data-provider="${escapeHtml(p.id)}">How ${escapeHtml(p.name)} handles ${escapeHtml(p.privateName)} chats <span class="chat-sr">(opens in browser)</span><span aria-hidden="true">↗</span></button></div>`,
           )
           .join('')}
       </details>
