@@ -95,6 +95,7 @@ function copyButton(
 export function answerBody(message: ChatMessage, invoke: JustChatInvoke): HTMLDivElement {
   const format = message.role === 'assistant' ? message.format : undefined;
   const root = createEl('div', format ? 'answer-body' : 'transcript-text');
+  root.dir = 'auto';
   if (!format) {
     root.textContent = message.content;
     return root;
@@ -110,6 +111,9 @@ export function answerBody(message: ChatMessage, invoke: JustChatInvoke): HTMLDi
     const node = inMath
       ? document.createElementNS('http://www.w3.org/1998/Math/MathML', item.tag)
       : document.createElement(item.tag);
+    if (node instanceof HTMLElement && node.matches('p, li, h1, h2, h3, h4, h5, h6, blockquote')) {
+      node.dir = 'auto';
+    }
     for (const child of item.children) append(node, child, inMath);
     if (typeof item.start === 'number' && Number.isInteger(item.start)) {
       node.setAttribute('start', String(item.start));
@@ -136,6 +140,7 @@ export function answerBody(message: ChatMessage, invoke: JustChatInvoke): HTMLDi
     }
     if (item.tag === 'pre') {
       const wrap = createEl('div', 'chat-code');
+      wrap.dir = 'ltr';
       const codeChild = item.children.find(
         child => typeof child !== 'string' && child.tag === 'code',
       );
@@ -165,6 +170,7 @@ export function answerBody(message: ChatMessage, invoke: JustChatInvoke): HTMLDi
   });
   if (sources.size) {
     const details = createEl('details', 'chat-sources');
+    details.dir = 'ltr';
     details.append(
       createEl('summary', '', sources.size === 1 ? '1 source' : `${String(sources.size)} sources`),
     );
@@ -183,6 +189,37 @@ export function answerBody(message: ChatMessage, invoke: JustChatInvoke): HTMLDi
   return root;
 }
 
+// Measure the full text even when the preview clips it or the window changes width.
+function foldPrompt(turn: HTMLElement, body: HTMLElement): () => void {
+  const preview = createEl('div', 'prompt-preview');
+  const lines = 8;
+  const toggle = createEl('button', 'chat-link');
+  toggle.type = 'button';
+  let expanded = false;
+  function display(): void {
+    preview.style.maxHeight = expanded ? 'none' : `${String(lines)}lh`;
+    toggle.setAttribute('aria-expanded', String(expanded));
+    toggle.textContent = expanded ? 'Show less' : 'Show more';
+  }
+  display();
+  toggle.onclick = () => {
+    expanded = !expanded;
+    display();
+    if (!expanded) toggle.scrollIntoView({ block: 'nearest' });
+  };
+  body.replaceWith(preview);
+  preview.append(body);
+  function measure(): void {
+    const height = body.getBoundingClientRect().height;
+    if (!height) return;
+    const limit = lines * Number.parseFloat(getComputedStyle(body).lineHeight);
+    if (height <= limit) toggle.remove();
+    else if (!turn.contains(toggle)) turn.append(toggle);
+  }
+  new ResizeObserver(measure).observe(body);
+  return measure;
+}
+
 // Keep the streamed paragraph, selection and disclosure controls in place.
 function patchBody(current: ChildNode, next: ChildNode): void {
   if (current.isEqualNode(next)) return;
@@ -191,7 +228,8 @@ function patchBody(current: ChildNode, next: ChildNode): void {
     return;
   }
   if (current instanceof Text && next instanceof Text) {
-    if (current.data !== next.data) current.data = next.data;
+    if (next.data.startsWith(current.data)) current.appendData(next.data.slice(current.length));
+    else current.data = next.data;
     return;
   }
   if (!(current instanceof Element) || !(next instanceof Element)) {
@@ -486,9 +524,9 @@ export function createChat(
         const row = createEl('details', 'reply-activity');
         const summary = createEl('summary');
         const label = createEl('span', 'current-task');
-        const indicator = createEl('span', 'activity-indicator');
-        indicator.setAttribute('aria-hidden', 'true');
+        const indicator = createEl('span', 'activity-indicator', 'Steps');
         const chevron = createEl('i');
+        chevron.setAttribute('aria-hidden', 'true');
         indicator.append(chevron);
         const tasks = createEl('ul');
         summary.setAttribute('aria-disabled', 'true');
@@ -1076,7 +1114,7 @@ export function createChat(
 
     const previousCount = rendered.length;
     const atBottom = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 2;
-    let newestPrompt: HTMLElement | undefined;
+    const newest: { prompt?: HTMLElement; measure?: () => void } = {};
     let contentChanged = false;
     const didContentChange = (): boolean => contentChanged;
     const turns = [...thread.querySelectorAll<HTMLElement>('.chat-turn')];
@@ -1113,9 +1151,8 @@ export function createChat(
       if (!thread.querySelector('.chat-empty')) {
         turns.length = 0;
         const empty = createEl('div', 'chat-empty');
-        const mark = createEl('img');
-        mark.src = '../../assets/stillpoint.svg';
-        mark.alt = '';
+        const mark = createEl('div', 'chat-emblem');
+        mark.setAttribute('aria-hidden', 'true');
         empty.append(mark, createEl('h2', '', `Chat with ${provider.name}`));
         thread.replaceChildren(empty);
         rendered = [];
@@ -1229,6 +1266,13 @@ export function createChat(
             previous.replaceChildren(...turn.childNodes);
           }
         } else {
+          if (message.role === 'user') {
+            const measure = foldPrompt(turn, body);
+            if (i >= Math.max(previousCount, activeChat.baselineCount)) {
+              newest.prompt = turn;
+              newest.measure = measure;
+            }
+          }
           if (previous) previous.replaceWith(turn);
           else if (saved && i < activeChat.baselineCount) {
             if (message.role === 'user' && message.includedMessages !== undefined) {
@@ -1238,8 +1282,6 @@ export function createChat(
           } else thread.append(turn);
           turns[i] = turn;
         }
-        if (i >= Math.max(previousCount, activeChat.baselineCount) && message.role === 'user')
-          newestPrompt = turns[i];
         rendered[i] = signature;
       });
       for (const turn of turns.splice(displayed.length)) turn.remove();
@@ -1436,9 +1478,11 @@ export function createChat(
       savedScroll = null;
     }
     wasSeparate = separate;
-    if (newestPrompt && !separate && !root.closest('[hidden]')) {
+    if (newest.prompt && !separate && !root.closest('[hidden]')) {
+      // Include the disclosure before scrolling. Later resizes must not move the reader.
+      newest.measure?.();
       const distance =
-        (activity ?? newestPrompt).getBoundingClientRect().bottom -
+        (activity ?? newest.prompt).getBoundingClientRect().bottom -
         scroll.getBoundingClientRect().bottom;
       if (distance > 0) scroll.scrollTop += distance + 16;
     } else if (
