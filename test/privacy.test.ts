@@ -1260,7 +1260,7 @@ void test('an expired or incomplete draft stays unsent and a retry inserts the c
   box.addEventListener(
     'input',
     () => {
-      now += 7000;
+      now += 15000;
     },
     { once: true },
   );

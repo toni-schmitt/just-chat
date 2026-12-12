@@ -136,6 +136,7 @@ function errorCode(error: unknown): string | undefined {
   return undefined;
 }
 
+const SEND_WINDOW_MS = 30_000;
 const distRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sourceRoot = path.resolve(distRoot, '..');
 const appIcon = path.join(sourceRoot, 'assets', 'icon.png');
@@ -721,7 +722,7 @@ function getSession(provider: ProviderConfig): Session {
             sameSession &&
             target.documentVersion === target.sentDocumentVersion &&
             (target.sending || Boolean(target.verificationTimer)) &&
-            Date.now() - target.sentAt < 10000 &&
+            Date.now() - target.sentAt < SEND_WINDOW_MS + 10_000 &&
             !target.verified &&
             !requestDecision(provider, details, true).cancel
           ) {
@@ -3042,7 +3043,7 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
   const id = randomUUID();
   // Rich text editors can spend several seconds inserting a multiline paste.
   // Expire the click before the main process stops waiting for its result.
-  const commandWindow = action === 'send' ? 30_000 : 3000;
+  const commandWindow = action === 'send' ? SEND_WINDOW_MS : 3000;
   const expiresAt = Date.now() + commandWindow;
   let request: ProviderCommandRequest;
   switch (action) {
