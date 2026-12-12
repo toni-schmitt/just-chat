@@ -343,6 +343,40 @@ void test('Mistral retries a dismissed picker when its trigger is still ignoring
   assert.deepEqual(await modes(), ['Fast', 'Think']);
 });
 
+void test(
+  'Mistral stops waiting for a mounted aria-controls popup at the dismissal deadline',
+  { timeout: 5000 },
+  async t => {
+    let now = 0;
+    t.mock.method(Date, 'now', () => now);
+    const { adapter, trigger, menu } = picker(MISTRAL_ID, 'Fast', popup => {
+      popup.innerHTML = '<button>Fast</button>';
+    });
+    menu.removeAttribute('role');
+    menu.id = 'modes';
+    trigger.setAttribute('aria-controls', menu.id);
+    assert.equal((await adapter.readControlOptions('model')).length, 1);
+
+    menu.hidden = false;
+    menu.setAttribute('inert', '');
+    let openedAt = -1;
+    trigger.onclick = () => {
+      openedAt = now;
+      menu.removeAttribute('inert');
+      menu.innerHTML = '<button>Fast</button><button>Think</button>';
+    };
+    now = 1199;
+    const next = adapter.readControlOptions('model');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    now = 1200;
+    assert.deepEqual(
+      (await next).map(row => row.label),
+      ['Fast', 'Think'],
+    );
+    assert.equal(openedAt, 1200);
+  },
+);
+
 void test('A menu can mask the page for screen readers, but removing the private marker blocks a choice', async () => {
   let removeMarker = false;
   const { adapter, document, trigger } = picker(MISTRAL_ID, 'Fast', (menu, button) => {
