@@ -5,6 +5,7 @@ import {
   type ChatMessage,
   type ComposerControl,
   type ConversationRecord,
+  type PageIssue,
   type PanelMode,
   type ProviderOverlay,
   type PublicState,
@@ -53,6 +54,7 @@ interface ActiveFlushState {
 export interface StaleRouteEntry {
   readonly originRouteKey: string | null;
   readonly transcript: readonly (readonly [string, string])[];
+  readonly endsInFailedPrompt: boolean;
 }
 
 export interface StaleTurnKeyEntry {
@@ -108,6 +110,9 @@ export interface LiveSession {
   pendingNavigation: boolean;
   signInNavigation: boolean;
   crashed: boolean;
+  pageIssue: PageIssue | 'load';
+  requestIssue: '' | 'connection' | 'blocked' | 'retry';
+  readonly sendRequests: Set<number>;
   evidence: string;
   loading: boolean;
   savedAt: string | null;

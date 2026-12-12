@@ -110,6 +110,9 @@ html[data-platform='darwin'] .shell-bar {
 .shell-status.verified #status-icon {
   color: var(--success);
 }
+.shell-status.replying #status-icon {
+  color: var(--muted);
+}
 .shell-status [data-icon='chevron'] svg {
   width: 12px;
 }
