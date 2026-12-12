@@ -1233,6 +1233,16 @@ async function checkDrafts(
       question,
     );
     assert.ok(await evalBool(shellContents, 'document.querySelector(".saved-context").hidden'));
+    const label = count
+      ? `New chat · Last ${String(count)} saved messages included`
+      : 'New chat · No saved messages included';
+    assert.equal(
+      await evalString(
+        shellContents,
+        'document.querySelector(".chat-thread > .chat-boundary").textContent',
+      ),
+      label,
+    );
     const followUp = count === 0 ? paste(1600) : 'And the previous one?';
     await type(followUp);
     if (!count) {
@@ -1296,9 +1306,7 @@ async function checkDrafts(
         shellContents,
         '[...document.querySelectorAll(".transcript .chat-boundary")].at(-1).textContent',
       ),
-      count
-        ? `New chat · Last ${String(count)} saved messages included`
-        : 'New chat · No saved messages included',
+      label,
     );
     if (count) {
       await ui(
