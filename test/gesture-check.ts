@@ -134,11 +134,11 @@ export async function checkGestureContrast(shell: WebContents, output?: string):
   const sample = await stable(async () => {
     const button = await evalSchema(shell, buttonScript, buttonSchema.nullable());
     if (!button?.hit || !button.selected || button.initial) return null;
-    const shot = await shell.capturePage();
+    const shot = await shell.capturePage(button.label);
     if (shot.isEmpty()) return null;
     const after = await evalSchema(shell, buttonScript, buttonSchema.nullable());
     if (!isDeepStrictEqual(button, after)) return null;
-    const bitmap = shot.crop(button.label).toBitmap();
+    const bitmap = shot.toBitmap();
     let darkest = 255,
       brightest = 0;
     for (let i = 0; i < bitmap.length; i += 4) {
