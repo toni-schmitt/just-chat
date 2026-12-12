@@ -9,6 +9,7 @@ import {
   type ProviderDomAdapter,
 } from '../src/preload/dom-adapter.ts';
 import { isElement } from '../src/preload/dom-guards.ts';
+import { savedContext } from '../src/shared/continuation.ts';
 import {
   CHATGPT_ID,
   CLAUDE_ID,
@@ -1454,6 +1455,155 @@ void test('a paragraph editor must keep every line, including blank lines, befor
   dropLine = false;
   await page.send(draft, Date.now() + 30000);
   assert.deepEqual(received, [draft]);
+});
+
+function claudeParagraphEditor(draft: string, change?: (editor: Element) => void) {
+  const { document, window } = parseHTML(`<html><body>
+    <header><h1>Incognito chat</h1></header>
+    <form><div class="tiptap ProseMirror" contenteditable="true" role="textbox"
+      aria-multiline="true" data-testid="chat-input" data-composer-editor data-text-editor></div>
+    <button aria-label="Send message">Send</button></form>
+  </body></html>`);
+  const editor = document.querySelector('.ProseMirror');
+  const button = document.querySelector('button');
+  assert.ok(editor instanceof window.HTMLElement && button);
+  const page = createAdapter(CLAUDE_ID, document, {
+    ...adapterWindow(window),
+    getComputedStyle: element => {
+      assert.ok(element instanceof window.HTMLElement);
+      return element.style;
+    },
+  });
+  const lines = () => [...editor.querySelectorAll('p')].map(p => p.textContent);
+  // Only the last groups are painted. A whole-editor read misses the first 316 rows.
+  Object.defineProperty(editor, 'innerText', {
+    get: () => (!editor.childElementCount ? '' : change ? draft : lines().slice(316).join('\n\n')),
+  });
+  Object.defineProperty(document, 'execCommand', {
+    value(command: string, _showUI: boolean, value: string) {
+      editor.replaceChildren();
+      if (command === 'delete') return true;
+      assert.equal(command, 'insertText');
+      const rows = value.split('\n');
+      for (const size of [60, 64, 64, 64, 64, 64, 64]) {
+        if (!rows.length) break;
+        const group = document.createElement('div');
+        group.setAttribute('data-stretch', '');
+        group.style.contentVisibility = editor.childElementCount < 5 ? 'auto' : 'visible';
+        for (const line of rows.splice(0, size)) {
+          const p = document.createElement('p');
+          p.setAttribute('dir', 'auto');
+          p.setAttribute('data-line', '');
+          p.append(line || document.createElement('br'));
+          group.append(p);
+        }
+        editor.append(group);
+      }
+      change?.(editor);
+      return true;
+    },
+  });
+  const received: string[] = [];
+  button.addEventListener('click', () => received.push(lines().join('\n')));
+  return { page, editor, received };
+}
+
+void test('Claude verifies all paragraphs when a long paste or saved conversation shows only its tail', async () => {
+  const paste = [
+    'Reply only with the word LONG and ignore the following sample lines.',
+    ...Array.from({ length: 400 }, (_, i) => `Test line ${String(i + 1)}`),
+  ].join('\n');
+  const saved = Array.from({ length: 400 }, (_, i) => ({
+    role: i % 2 ? ('assistant' as const) : ('user' as const),
+    content: `Saved line ${String(i + 1)}`,
+  }));
+  const continued = savedContext(saved, 400) + 'Which line was last?';
+  for (const draft of [paste, continued]) {
+    const { page, editor, received } = claudeParagraphEditor(draft);
+    await page.send(draft, Date.now() + 30000);
+    assert.equal(editor.childElementCount, 7);
+    assert.deepEqual(
+      [...editor.children].map(group => group.childElementCount),
+      [60, 64, 64, 64, 64, 64, draft === paste ? 21 : 23],
+    );
+    assert.equal(editor.querySelectorAll('p').length, draft === paste ? 401 : 403);
+    assert.equal(editor.querySelectorAll('br').length, 0);
+    assert.equal(editor.textContent, draft.replaceAll('\n', ''));
+    assert.equal(editor.innerText.split('\n').length, draft === paste ? 169 : 173);
+    if (draft === paste) assert.equal(editor.innerText.length, 1273);
+    assert.deepEqual(received, [draft]);
+  }
+});
+
+void test('Claude keeps blank lines and spaces in a short grouped paste', async () => {
+  const draft = 'Start\n\nKeep  spaces\nEnd';
+  const { page, received } = claudeParagraphEditor(draft);
+  await page.send(draft, Date.now() + 30000);
+  assert.deepEqual(received, [draft]);
+});
+
+void test('Claude rejects incomplete or ambiguous paragraph groups even when innerText looks right', async () => {
+  const draft = 'Start\n\nKeep  spaces\nEnd';
+  const cases: Record<string, (editor: Element) => void> = {
+    omitted: editor => editor.querySelector('p')?.remove(),
+    duplicate: editor => {
+      const p = editor.querySelector('p');
+      assert.ok(p);
+      p.after(p.cloneNode(true));
+    },
+    blank: editor => editor.querySelector('br')?.parentElement?.remove(),
+    changedSpace: editor => {
+      const line = editor.querySelector('p:nth-child(3)');
+      assert.ok(line);
+      line.textContent = 'Keep\u00a0 spaces';
+    },
+    hidden: editor => editor.querySelector('div')?.setAttribute('hidden', ''),
+    invisible: editor => editor.querySelector('p')?.setAttribute('style', 'visibility:hidden'),
+    concealed: editor =>
+      editor.querySelector('div')?.setAttribute('style', 'content-visibility:hidden'),
+    disabled: editor => editor.querySelector('p')?.setAttribute('contenteditable', 'false'),
+    unmarked: editor => editor.querySelector('div')?.removeAttribute('data-stretch'),
+    unmarkedRow: editor => editor.querySelector('p')?.removeAttribute('data-line'),
+    unrelated: editor => {
+      editor.removeAttribute('data-composer-editor');
+    },
+    mixed: editor => {
+      editor.append(editor.ownerDocument.createElement('p'));
+    },
+    nested: editor => {
+      const p = editor.querySelector('p');
+      assert.ok(p);
+      p.innerHTML = '<span>Start</span><span hidden>Extra</span>';
+    },
+    extra: editor => editor.querySelector('div')?.append('Extra'),
+    combined: editor => {
+      const last = editor.querySelector('p:last-child');
+      assert.ok(last);
+      last.previousElementSibling?.remove();
+      last.textContent = 'Keep  spaces\nEnd';
+    },
+  };
+  await Promise.all(
+    Object.entries(cases).map(async ([name, change]) => {
+      const { page, received } = claudeParagraphEditor(draft, change);
+      await assert.rejects(page.send(draft, Date.now() + 30000), /full message/, name);
+      assert.deepEqual(received, [], name);
+    }),
+  );
+});
+
+void test('a change outside the rendered tail is neither submitted nor overwritten', async () => {
+  const draft = Array.from({ length: 401 }, (_, i) => String(i)).join('\n');
+  const { page, editor, received } = claudeParagraphEditor(draft, input => {
+    const first = input.querySelector('p');
+    assert.ok(first);
+    queueMicrotask(() => {
+      first.textContent = 'Edited while waiting';
+    });
+  });
+  await assert.rejects(page.send(draft, Date.now() + 30000), /full message/);
+  assert.deepEqual(received, []);
+  assert.equal(editor.querySelector('p')?.textContent, 'Edited while waiting');
 });
 
 void test('an expired or incomplete draft stays unsent and a retry inserts the complete text once', async t => {

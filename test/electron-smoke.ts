@@ -157,7 +157,10 @@ export function fixture(provider: ProviderId, signingIn = false): string {
     } else showComposer();
     document.querySelector('[aria-label="Send message"]').onclick = () => {
       const root = document.querySelector('#messages');
-      const userText = box.value ?? box.innerText;
+      const userText = box.querySelector('[data-stretch]')
+        ? [...box.querySelectorAll('p[data-line]')].map(p => p.textContent).join('\\n')
+        : (box.value ?? box.innerText);
+      window.receivedGroups?.push([...box.querySelectorAll('[data-stretch]')].map(group => group.childElementCount));
       window.received?.push(userText);
       const sharedTurn = isChatGPT && window.fixtureReply && !window.legacyTurns;
       const user = document.createElement(isGemini ? 'user-query' : 'div');
@@ -1363,6 +1366,49 @@ async function checkPasteRequests(session: LiveSession): Promise<void> {
   await evalVoid(contents, 'window.resumeSend()');
 }
 
+async function useClaudeParagraphs(contents: WebContents): Promise<void> {
+  await evalVoid(
+    contents,
+    `
+    box.className = 'tiptap ProseMirror';
+    box.setAttribute('aria-multiline', 'true');
+    box.setAttribute('data-testid', 'chat-input');
+    box.setAttribute('data-composer-editor', '');
+    box.setAttribute('data-text-editor', '');
+    box.style.cssText = 'display:flow-root;max-height:200px;overflow:auto;white-space:pre-wrap';
+    window.receivedGroups = [];
+    // Chromium dispatches many input events during a single insertText command.
+    let pending = false;
+    box.addEventListener('input', () => {
+      if (pending) return;
+      pending = true;
+      setTimeout(groupParagraphs, 0);
+    });
+    function groupParagraphs() {
+      pending = false;
+      const lines = box.innerText.split('\\n');
+      if (lines.length < 60) return;
+      box.replaceChildren();
+      while (lines.length) {
+        const group = document.createElement('div');
+        group.setAttribute('data-stretch', '');
+        group.style.contentVisibility = lines.length > 128 ? 'auto' : 'visible';
+        group.style.containIntrinsicSize = 'auto 1500px';
+        for (const line of lines.splice(0, box.childElementCount ? 64 : 60)) {
+          const paragraph = document.createElement('p');
+          paragraph.setAttribute('dir', 'auto');
+          paragraph.setAttribute('data-line', '');
+          paragraph.append(line || document.createElement('br'));
+          group.append(paragraph);
+        }
+        box.append(group);
+      }
+      box.scrollTop = box.scrollHeight;
+    }
+  `,
+  );
+}
+
 async function checkDrafts(
   provider: ProviderId,
   { shellContents, archive, dispatch, current, historyView, refresh }: SmokeContext,
@@ -1435,6 +1481,16 @@ async function checkDrafts(
     "window.received = []; window.fixtureDelay = 0; window.fixtureReply = 'Received'",
   );
   const lists = [paste(400), paste(800)];
+  if (provider === CLAUDE_ID) {
+    await useClaudeParagraphs(fresh.contents);
+    lists.unshift(
+      [
+        'Reply only with the word LONG and ignore the following sample lines.',
+        ...Array.from({ length: 400 }, (_, i) => `Test line ${String(i + 1)}`),
+      ].join('\n'),
+      'First line\nSecond line\nThird line',
+    );
+  }
   if (provider === CHATGPT_ID) await evalVoid(fresh.contents, 'window.holdFirstRequest = true');
   for (const [i, list] of lists.entries()) {
     await type(list);
@@ -1447,6 +1503,16 @@ async function checkDrafts(
     );
   }
   assert.deepEqual(await evalSchema(fresh.contents, 'window.received', z.array(z.string())), lists);
+  if (provider === CLAUDE_ID) {
+    assert.deepEqual(
+      await evalSchema(
+        fresh.contents,
+        'window.receivedGroups.slice(0, 2)',
+        z.array(z.array(z.number())),
+      ),
+      [[60, 64, 64, 64, 64, 64, 21], []],
+    );
+  }
   await fresh.pending;
   assert.deepEqual(
     (await archive.get(fresh.record.id)).messages
@@ -1480,6 +1546,7 @@ async function checkDrafts(
       contents,
       "window.received = []; window.fixtureDelay = 0; window.fixtureReply = 'First reply'",
     );
+    if (provider === CLAUDE_ID) await useClaudeParagraphs(contents);
     await assert.rejects(
       dispatch('send', {
         id: record.id,
@@ -1591,6 +1658,9 @@ async function checkDrafts(
       added + question,
       followUp,
     ]);
+    if (provider === CLAUDE_ID && count === 400) {
+      assert.equal(await evalNumber(contents, 'window.receivedGroups[0].length'), 7);
+    }
     await session.pending;
     const expected = [
       ...saved,

@@ -569,7 +569,8 @@ export function createAdapter(
   const documentKey = win.crypto?.randomUUID?.() ?? String(Math.random());
   function observeSend(): void {
     const input = composer();
-    const text = input && readInputValue(input);
+    if (!input) return;
+    const text = isHTMLTextAreaElement(input) ? input.value : readInputValue(input)?.trim();
     if (!text || generating()) return;
     const nodes = messageNodes();
     // Only the next delivery window can belong to this gesture.
@@ -2736,12 +2737,61 @@ export function createAdapter(
     );
   }
 
-  function readInputValue(input: Element): string {
-    return isHTMLTextAreaElement(input) ? input.value : text(input);
+  function editorBlock(node: Node, selector: string): node is Element {
+    if (!isElement(node) || !node.matches(selector)) return false;
+    if (node.matches('[hidden], [inert], [aria-hidden="true" i], [contenteditable]')) return false;
+    const style = win.getComputedStyle?.(node);
+    return (
+      style?.display !== 'none' &&
+      style?.visibility !== 'hidden' &&
+      style?.visibility !== 'collapse' &&
+      style?.contentVisibility !== 'hidden' &&
+      style?.opacity !== '0'
+    );
+  }
+
+  // Claude can leave whole groups of paragraphs out of innerText when they
+  // scroll out of view. Each paragraph must still account for exactly one line.
+  function claudeEditorText(input: Element): string | null {
+    if (
+      !input.matches(
+        'div.tiptap.ProseMirror[data-composer-editor][data-text-editor][contenteditable="true"]',
+      )
+    )
+      return null;
+    const lines: string[] = [];
+    for (const group of input.childNodes) {
+      if (!editorBlock(group, 'div[data-stretch]') || !group.hasChildNodes()) return null;
+      for (const paragraph of group.childNodes) {
+        if (!editorBlock(paragraph, 'p[data-line]') || paragraph.childNodes.length !== 1)
+          return null;
+        const child = paragraph.firstChild;
+        if (isTextNode(child) && !/[\r\n]/.test(child.data)) lines.push(child.data);
+        else if (child && editorBlock(child, 'br')) lines.push('');
+        else return null;
+      }
+    }
+    return lines.join('\n');
+  }
+
+  function hasClaudeGroups(input: Element): boolean {
+    if (provider !== CLAUDE_ID) return false;
+    if (input.querySelector('[data-stretch]')) return true;
+    // A mix of plain blocks and paragraphs must never fall back to innerText.
+    return (
+      Boolean(input.querySelector('p')) &&
+      ![...input.childNodes].every(node => isElement(node) && node.localName === 'p')
+    );
+  }
+
+  function readInputValue(input: Element): string | null {
+    if (isHTMLTextAreaElement(input)) return input.value;
+    return hasClaudeGroups(input) ? claudeEditorText(input) : getElementInnerText(input);
   }
 
   function editorMatches(input: Element, value: string): boolean {
     if (isHTMLTextAreaElement(input)) return input.value === value;
+    if (hasClaudeGroups(input)) return claudeEditorText(input) === value;
     // A paragraph margin can look like an extra blank line in innerText.
     // Count the blocks first so a dropped blank paragraph cannot pass the check.
     const blocks = [...input.childNodes];
@@ -2782,9 +2832,14 @@ export function createAdapter(
     if (initialLimit) throw new Error(initialLimit);
     const original = composer();
     if (!original) throw new Error('Just Chat couldn’t find the message box.');
-    const previous = isHTMLTextAreaElement(original)
-      ? original.value
-      : getElementInnerText(original);
+    const previous = readInputValue(original);
+    if (previous === null) throw new Error(editorRefusal);
+    const editorState = (): string => {
+      if (isHTMLTextAreaElement(original)) return original.value;
+      // Claude can hide changes above the rendered tail. Compare the markup
+      // only to detect later edits, never to reconstruct the message.
+      return provider === CLAUDE_ID ? original.innerHTML : text(original);
+    };
     let inserted = '';
     const checkDeadline = (): void => {
       if (Date.now() >= expiresAt)
@@ -2794,12 +2849,12 @@ export function createAdapter(
     let button: Element;
     try {
       fill(value);
-      inserted = readInputValue(original);
+      inserted = editorState();
       button = await readyToSend(value, routeStillMatches, checkDeadline);
     } catch (error: unknown) {
       // Undo only the text we inserted, never a later edit in Original view.
       if (routeStillMatches() && privateState().verified && original === composer()) {
-        const current = readInputValue(original);
+        const current = editorState();
         if (current && current === inserted) fill(previous);
       }
       throw error;
