@@ -1104,6 +1104,7 @@ async function checkChatGPTProgress({
   const expected = ['List two colors.', 'Red and blue.', 'Repeat the answer.'];
   assert.equal(session.delivery, null, 'the follow-up was delivered after progress disappeared');
   assert.equal(session.lastSubmittedStart, 2);
+  assert.equal(session.reply.status, '', 'the redraw does not finish the follow-up');
   assert.deepEqual(
     session.record.messages.map(m => m.content),
     expected,
@@ -1134,6 +1135,23 @@ async function checkChatGPTProgress({
         "document.querySelectorAll('.chat-turn.assistant').length === 2 && document.querySelectorAll('.answer-actions button:not(.chat-copy)').length === 2 && document.querySelector('#reply-state').textContent === 'Reply complete'",
       ),
     'both finished replies appear once in Unified view',
+  );
+  await evalVoid(
+    contents,
+    `document.body.insertAdjacentHTML('beforeend',
+    '<div role="alert">Connection interrupted. <b>Waiting for the complete answer</b></div>')`,
+  );
+  await until(
+    () =>
+      session.reply.recovery === 'Repeat the answer.' &&
+      evalBool(
+        shellContents,
+        `document.querySelector('.typing-row').hidden &&
+      !document.querySelector('#edit-missing').hidden &&
+      document.querySelector('#reply-state').textContent !== 'Reply complete' &&
+      document.querySelectorAll('.chat-turn.assistant').length === 2`,
+      ),
+    'a late interruption after the redraw offers the follow-up prompt exactly once',
   );
 }
 
