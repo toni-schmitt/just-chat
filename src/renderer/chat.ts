@@ -3,6 +3,7 @@ import { CLAUDE_ID, type ConversationId } from '../shared/ids.ts';
 import { type JustChatInvoke } from '../shared/ipc.ts';
 import {
   type ChatMessage,
+  type ComposerControl,
   type ComposerControlKind,
   type ComposerControlOption,
   type CurrentSessionState,
@@ -207,7 +208,7 @@ export function chatPage(): string {
     <div class="typing-row" hidden><span class="typing-mark" aria-hidden="true">
       <svg class="typing-orb" viewBox="0 0 80 64"><circle cx="40" cy="27" r="18"/></svg>
       <svg viewBox="0 0 80 64"><ellipse cx="40" cy="36" rx="33" ry="6"/><path d="M16 46q24 8 48 0M24 54q16 4 32 0"/></svg></span>
-      <span>Writing a reply</span>
+      <span class="reply-label"></span>
       <time class="reply-timer"></time>
     </div>
     <span class="chat-sr" id="reply-state" role="status"></span>
@@ -239,8 +240,75 @@ export interface ChatController {
   update(chatState: CurrentSessionState, currentProvider: ProviderConfig): void;
 }
 
+interface ChatProblem {
+  badge: string;
+  message: string;
+  action: 'reload' | 'original' | 'recovery' | null;
+}
+
+// The last request can fail while the current page is still ready for a retry.
+export function providerReady(chat: CurrentSessionState): boolean {
+  return (
+    chat.verified && !chat.loading && (!chat.providerIssue || chat.providerIssue === 'connection')
+  );
+}
+
+function chatProblem(chat: CurrentSessionState, name: string): ChatProblem | null {
+  if (chat.overlay) {
+    return {
+      badge: chat.evidence,
+      message:
+        chat.overlay === 'file-viewer'
+          ? 'Open Original view and close the file viewer to keep chatting.'
+          : 'Open Original view and choose Cancel or Download to keep chatting.',
+      action: 'original',
+    };
+  }
+  switch (chat.providerIssue) {
+    case 'load':
+      return {
+        badge: 'Couldn’t load',
+        message: `Couldn’t load ${name}. Check your connection, then reload.`,
+        action: 'reload',
+      };
+    case 'connection':
+      return {
+        badge: 'Request failed',
+        message:
+          chat.count > 0
+            ? `Couldn’t reach ${name}. Check your connection and try again. Reloading may open a new chat.`
+            : `Couldn’t reach ${name}. Check your connection and try again.`,
+        action: 'reload',
+      };
+    case 'offline':
+      return {
+        badge: 'Offline',
+        message: 'You’re offline. Reconnect to keep chatting.',
+        action: null,
+      };
+    case 'sign-in':
+      return { badge: 'Sign in', message: `Sign in to ${name} to continue.`, action: 'recovery' };
+    case 'consent':
+      return {
+        badge: 'Review choices',
+        message: `Review the terms or privacy choices on ${name} to continue.`,
+        action: 'recovery',
+      };
+    case '':
+      return null;
+  }
+}
+
 // Drafts belong to the active provider session, including trips to Settings or History.
-export function createChat(invoke: JustChatInvoke): ChatController {
+export function createChat(
+  invoke: JustChatInvoke,
+  showSessionStatus: (
+    chat: CurrentSessionState,
+    provider: ProviderConfig,
+    busy: boolean,
+    problem: ChatProblem | null,
+  ) => void,
+): ChatController {
   let draft = '';
   let prepared = false;
   let currentId: ConversationId | null = null;
@@ -254,6 +322,8 @@ export function createChat(invoke: JustChatInvoke): ChatController {
   let lastTurn = '';
   let quietAt = 0;
   let waitingAt = 0;
+  let recheckUntil = 0;
+  let displayedControls: ComposerControl[] = [];
   let composerMissingAt = 0;
   let wasGenerating = false;
   let restored = '';
@@ -564,13 +634,18 @@ export function createChat(invoke: JustChatInvoke): ChatController {
   function renderControls(root: Element, separate: boolean): void {
     const host = root.querySelector('.composer-controls');
     if (!(host instanceof HTMLElement) || !chat) return;
-    const list = separate ? [] : chat.controls;
+    // Keep the labels in place only while the whole row is locked for this reply.
+    // A cached control is never passed back to the provider.
+    if (!writing || chat.controls.some(item => item.kind === 'model')) {
+      displayedControls = chat.controls;
+    }
+    const list = separate ? [] : displayedControls;
     const locked =
       pending ||
       writing ||
       chat.sending ||
       chat.generating ||
-      !chat.verified ||
+      !providerReady(chat) ||
       controlBusy ||
       separate;
     if (locked || !list.some(item => item.kind === openMenu?.kind)) closeControlMenu();
@@ -647,6 +722,8 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       lastTurn = '';
       quietAt = 0;
       waitingAt = 0;
+      recheckUntil = 0;
+      displayedControls = [];
       composerMissingAt = 0;
       wasGenerating = false;
       echo = null;
@@ -798,12 +875,6 @@ export function createChat(invoke: JustChatInvoke): ChatController {
               update(chat, provider);
             }
           })();
-        };
-      }
-      const recoverBtn = root.querySelector('#recover-chat');
-      if (recoverBtn instanceof HTMLButtonElement) {
-        recoverBtn.onclick = () => {
-          void panel(chat?.overlay ? 'original' : 'recovery');
         };
       }
       const closePanelBtn = root.querySelector('#close-panel');
@@ -983,12 +1054,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
             ? `${provider.name} webpage`
             : chat.fileTitle || 'Original answer';
     }
-    const checkingSend =
-      !chat.verified &&
-      !chat.overlay &&
-      (pending || chat.sending || chat.checkingAfterSend) &&
-      !chat.deliveryIssue &&
-      !chat.missingMessage;
+    const problem = chatProblem(chat, provider.name);
     const emptyEl = thread.querySelector('.chat-empty');
     if (emptyEl instanceof HTMLElement) {
       emptyEl.hidden = Boolean(pending || chat.sending || chat.missingMessage);
@@ -997,6 +1063,19 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     const last = chat.messages.at(-1);
     const signature = JSON.stringify([chat.count, last?.content]);
     const now = Date.now();
+    // The provider may replace both the privacy indicator and the stop button
+    // together. Bridge that gap for display only, even late in a reply.
+    if (
+      (!chat.verified || (recheckUntil && wasGenerating && !chat.generating)) &&
+      !problem &&
+      !chat.loading &&
+      !chat.deliveryIssue &&
+      !chat.missingMessage &&
+      (pending || chat.sending || replyClock !== undefined)
+    ) {
+      recheckUntil ||= now + 2500;
+    } else recheckUntil = 0;
+    const checkingSend = now < recheckUntil;
     if (signature !== lastTurn) {
       const streaming =
         chat.generating || pending || chat.sending || waitingAt > 0 || now < quietAt;
@@ -1007,13 +1086,13 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       waitingAt = last?.role === 'user' ? now : 0;
     }
     if (provider.id === CLAUDE_ID && chat.generating) quietAt = 0;
-    if (wasGenerating && !chat.generating) {
+    if (wasGenerating && !chat.generating && !checkingSend) {
       quietAt = provider.id === CLAUDE_ID && activeActivity ? now + 400 : 0;
     }
-    wasGenerating = chat.generating;
+    if (!checkingSend) wasGenerating = chat.generating;
     // A saved user turn can be the last item before a resumed chat sends its first message.
     const limited = Boolean(chat.usageLimit) && !chat.generating;
-    if (limited) {
+    if (limited || problem || chat.loading) {
       waitingAt = 0;
       quietAt = 0;
     }
@@ -1022,23 +1101,40 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     const stalled =
       waiting && !chat.generating && !chat.sending && !pending && now >= waitingAt + 90000;
     const busy =
-      (chat.verified || checkingSend) &&
+      !problem &&
+      !chat.loading &&
       !chat.deliveryIssue &&
       !chat.missingMessage &&
       !restored &&
       !limited &&
-      (pending || chat.sending || chat.generating || (waiting && !stalled) || now < quietAt);
+      (checkingSend ||
+        (chat.verified &&
+          (pending || chat.sending || chat.generating || (waiting && !stalled) || now < quietAt)));
+    showSessionStatus(chat, provider, busy, problem);
     const missingComposerIdle =
       chat.verified && !chat.composerReady && !chat.loading && !busy && !checkingSend;
     if (missingComposerIdle) composerMissingAt ||= now;
     else composerMissingAt = 0;
     const composerLost = Boolean(composerMissingAt && now >= composerMissingAt + 1500);
     const recoverEl = root.querySelector('#recover-chat');
-    if (recoverEl instanceof HTMLElement) {
-      recoverEl.textContent = chat.overlay ? 'Open Original view' : 'Open provider setup';
+    if (recoverEl instanceof HTMLButtonElement) {
+      if (problem?.action === 'reload') {
+        recoverEl.textContent = 'Reload provider';
+        recoverEl.dataset['action'] = 'reload';
+        recoverEl.onclick = null;
+      } else {
+        const mode = problem?.action ?? 'recovery';
+        recoverEl.textContent =
+          mode === 'original' ? 'Open Original view' : (problem?.badge ?? 'Open provider setup');
+        delete recoverEl.dataset['action'];
+        recoverEl.onclick = () => {
+          void panel(mode);
+        };
+      }
       recoverEl.hidden =
         separate ||
-        (!chat.overlay && (chat.loading || checkingSend || (chat.verified && !composerLost)));
+        problem?.action === null ||
+        (!problem && (chat.loading || checkingSend || (chat.verified && !composerLost)));
     }
     const typing = !separate && busy;
     const activity = updateActivity(thread, turns, displayed, busy);
@@ -1048,9 +1144,13 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       dots.hidden = !typing;
       updateReplyClock(dots.querySelector('.reply-timer'), busy);
     }
+    const progress = wasGenerating ? 'Writing a reply' : 'Waiting for a reply';
+    const progressLabel = dots?.querySelector('.reply-label');
+    if (progressLabel && progressLabel.textContent !== progress)
+      progressLabel.textContent = progress;
     const label = typing
-      ? 'Writing a reply'
-      : chat.verified && !chat.deliveryIssue && last?.role === 'assistant'
+      ? progress
+      : !problem && chat.verified && !chat.deliveryIssue && last?.role === 'assistant'
         ? 'Reply complete'
         : '';
     if (announcement && announcement.textContent !== label) announcement.textContent = label;
@@ -1058,6 +1158,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     thread.classList.toggle('writing', writing);
     clearTimeout(timer);
     const deadlines = [
+      recheckUntil,
       waiting && !stalled ? waitingAt + 90000 : 0,
       quietAt,
       composerMissingAt && !composerLost ? composerMissingAt + 1500 : 0,
@@ -1073,33 +1174,27 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     const missing = Boolean(chat.missingMessage && chat.missingMessage !== editedMissing);
     const editMissingEl = root.querySelector('#edit-missing');
     if (editMissingEl instanceof HTMLElement) editMissingEl.hidden = !missing && !failedText;
-    const overlayHelp =
-      chat.overlay === 'file-viewer'
-        ? 'Open Original view and close the file viewer to keep chatting.'
-        : chat.overlay === 'download-confirmation'
-          ? 'Open Original view and choose Cancel or Download to keep chatting.'
-          : '';
     const statusText =
-      overlayHelp ||
-      chat.deliveryIssue ||
-      restored ||
-      (chat.usageLimit
-        ? chat.usageLimit
-        : missing
-          ? 'Your message hasn’t appeared in this chat yet.'
-          : chat.loading
-            ? 'Opening private chat…'
-            : !chat.verified && !checkingSend
-              ? 'Turn on private mode to send a message.'
-              : composerLost
-                ? 'Just Chat couldn’t find the message box. Open provider setup to check.'
-                : chat.needsContext
-                  ? 'Add your saved messages to continue.'
-                  : !chat.composerReady && !displayed.length
-                    ? 'Opening the message box…'
-                    : stalled
-                      ? 'No reply yet.'
-                      : '');
+      problem?.message ??
+      (chat.deliveryIssue ||
+        restored ||
+        (chat.usageLimit
+          ? chat.usageLimit
+          : missing
+            ? 'Your message hasn’t appeared in this chat yet.'
+            : chat.loading
+              ? 'Opening private chat…'
+              : !chat.verified && !checkingSend
+                ? 'Open provider setup to check private mode.'
+                : composerLost
+                  ? 'Just Chat couldn’t find the message box. Open provider setup to check.'
+                  : chat.needsContext
+                    ? 'Add your saved messages to continue.'
+                    : !busy && !chat.composerReady && !displayed.length
+                      ? 'Opening the message box…'
+                      : stalled
+                        ? 'No reply yet.'
+                        : ''));
     const statusEl = root.querySelector('#chat-status');
     if (statusEl instanceof HTMLElement) {
       statusEl.textContent = statusText;
@@ -1147,7 +1242,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
         writing ||
         chat.sending ||
         chat.generating ||
-        !chat.verified ||
+        !providerReady(chat) ||
         !chat.composerReady ||
         chat.needsContext ||
         !draft.trim() ||
