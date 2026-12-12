@@ -430,7 +430,7 @@ async function checkReload(
         () => !session.delivery && session.generating && turns().length === expected.length,
         `${provider} acknowledges the prompt before the reply`,
       );
-      if (expected.length === 1) {
+      if (expected.length === 1 || text === followUp) {
         // A late answer to the old number question must not fill this word request.
         const delayed = ['<div data-message-author-role="assistant">37</div>'];
         if (provider === CHATGPT_ID) {
@@ -463,6 +463,13 @@ async function checkReload(
           );
           assert.deepEqual(turns(), [...expected, ...blocks]);
         };
+        if (text === followUp) {
+          // The first exchange returns with new elements before the reply streams.
+          await evalVoid(
+            contents,
+            `document.querySelector('#messages').prepend(window.firstExchange)`,
+          );
+        }
         if (text === number) {
           await stream('Choosing a random number');
           await stream('Choosing a random number', reply);
@@ -498,6 +505,7 @@ async function checkReload(
   };
   const word = 'Name the first month.';
   const number = 'Pick a number.';
+  const followUp = 'Name the last month.';
   await send(word, 'January');
   await send(number, '37', provider === CHATGPT_ID);
   const firstId = session.record.id;
@@ -547,7 +555,25 @@ async function checkReload(
   // Repeat both prompts. Gemini returns the first pair together.
   await send(word, 'January', provider !== GEMINI_ID);
   await send(number, provider === CHATGPT_ID ? '58' : '37', provider === CHATGPT_ID);
-  await send('Name the last month.', 'December');
+  if (provider === CHATGPT_ID) {
+    // ChatGPT hides the second exchange, then redraws just that exchange with
+    // fresh elements alongside the next prompt. Both questions predate Reload.
+    await evalVoid(
+      contents,
+      `(() => {
+        const root = document.querySelector('#messages');
+        window.firstExchange = root.firstElementChild.cloneNode(true);
+        window.restoreOnSend = root.lastElementChild.outerHTML;
+        root.lastElementChild.remove();
+      })()`,
+    );
+    await until(
+      () => session.lastRawSnapshotTranscript?.length === 2,
+      'ChatGPT hides the last exchange before a follow-up',
+    );
+    assert.deepEqual(turns(), expected);
+  }
+  await send(followUp, 'December', provider === CHATGPT_ID);
   // A later reply can also match the old number exactly.
   if (provider === CHATGPT_ID) {
     await send(number, '37');

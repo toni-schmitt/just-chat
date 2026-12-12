@@ -58,6 +58,7 @@ import {
   type JustChatInvoke,
   type ProviderCommandRequest,
   type ProviderReplyData,
+  type RawSnapshotMessage,
   type ShortcutCommand,
 } from '../shared/ipc.ts';
 import {
@@ -1022,6 +1023,59 @@ function repeatsOutgoingExchange(target: LiveSession, question: string, answer: 
     }
   }
   return false;
+}
+
+// ChatGPT can rebuild earlier exchanges as it shows the next question. Use that
+// send to locate the visible rows, but never claim the new answer by position.
+function remountedChatGPTPrefix(
+  target: LiveSession,
+  incoming: readonly RawSnapshotMessage[],
+  delivery: ActiveDelivery | null,
+  ownedKeys: ReadonlySet<string>,
+): number {
+  const start = target.lastSubmittedStart;
+  if (
+    target.record.provider !== CHATGPT_ID ||
+    !target.staleRouteTranscripts.length ||
+    target.sentDocumentVersion !== target.documentVersion ||
+    start < 2
+  )
+    return 0;
+  const count = incoming.findLastIndex(message => message.role === 'user');
+  const prompt = incoming[count];
+  if (
+    count < 2 ||
+    count > start ||
+    !incoming[count - 1]?.completeTurn ||
+    !prompt?.turnKey ||
+    !isExactSubmittedMatch(prompt.content, target.submittedText)
+  )
+    return 0;
+  if (delivery) {
+    if (
+      delivery.start !== start ||
+      start !== target.sessionMessages.length ||
+      ownedKeys.has(prompt.turnKey) ||
+      matchesAnyStaleRouteContent(prompt.content, target.staleRouteTranscripts, target.nativeKey)
+    )
+      return 0;
+  } else if (target.turnKeys[start] !== prompt.turnKey) return 0;
+
+  for (let i = 0; i < count; i++) {
+    const row = incoming[i];
+    const index = start - count + i;
+    const saved = target.sessionMessages[index];
+    if (!row?.turnKey || saved?.role !== row.role || saved.content !== row.content) return 0;
+    const key = target.turnKeys[index];
+    if (key === row.turnKey) continue;
+    if (
+      ownedKeys.has(row.turnKey) ||
+      key?.includes(`/${row.role}/`) ||
+      row.turnKey.includes(`/${row.role}/`)
+    )
+      return 0;
+  }
+  return count;
 }
 
 function matchingStaleRouteTurns(
@@ -3493,20 +3547,21 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         ownedUserKeySet.add(key);
       }
     });
+    const remountedCount = remountedChatGPTPrefix(target, rawMessages, delivery, ownedTurnKeySet);
     // Recognize the first visible user turn's ownership at any saved position in this route's
     // transcript (including virtualized tail views on restored routes).
     const firstUserOwnedByRoute =
       firstValidated?.role === 'user' &&
       typeof firstRawKey === 'string' &&
       firstRawKey.length > 0 &&
-      ownedUserKeySet.has(firstRawKey);
+      (ownedUserKeySet.has(firstRawKey) || remountedCount > 0);
     const ownedIndices = new Set<number>();
     const establishedOwnedAssistantIndices = new Set<number>();
     const establishedNativeAssistantKeys = new Set<string>();
     for (const [idx, raw] of rawMessages.entries()) {
       const key = raw.turnKey;
       if (typeof key !== 'string' || !key.length) continue;
-      if (idx < restoredCount) {
+      if (idx < restoredCount || idx < remountedCount) {
         ownedIndices.add(idx);
         if (raw.role === 'assistant') {
           establishedOwnedAssistantIndices.add(idx);
@@ -3720,6 +3775,10 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
     source.forEach((msg, index) => {
       if (msg.turnKey && ambiguousSourceKeys.has(msg.turnKey)) reconciledAmbiguous.add(index);
     });
+    const remountedOffset =
+      remountedCount > 0 && source.length === rawMessages.length
+        ? target.lastSubmittedStart - remountedCount
+        : undefined;
     const anchor =
       turnOffset(
         oldKeys,
@@ -3728,7 +3787,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         visible,
         delivery,
         reconciledAmbiguous,
-        restoredCount > 0 ? 0 : restoredPriorOffset,
+        restoredCount > 0 ? 0 : (remountedOffset ?? restoredPriorOffset),
       ) ??
       (replacementOffset !== undefined && replacementOffset >= 0 ? replacementOffset : undefined);
     const expectedDeliveryText =

@@ -384,7 +384,7 @@ const rawSnapshotMessageSchema = z.object({
   liveKey: z.string().max(256).optional(),
   completeTurn: z.boolean().optional(),
 });
-type RawSnapshotMessage = z.infer<typeof rawSnapshotMessageSchema>;
+export type RawSnapshotMessage = z.infer<typeof rawSnapshotMessageSchema>;
 
 export function estimateSnapshotMessageSize(
   message: {
