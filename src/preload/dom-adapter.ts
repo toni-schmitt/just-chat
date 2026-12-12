@@ -2824,7 +2824,11 @@ export function createAdapter(
           raw += child.data;
         } else if (
           isElement(child) &&
-          !child.matches('svg, mat-icon, [hidden], [aria-hidden="true"]') &&
+          // A sibling Retry action is separate from the notice. Gemini's own
+          // Try again button is still read when it is the root of this scan.
+          !child.matches(
+            'svg, mat-icon, [hidden], [aria-hidden="true"], button, [role="button"]',
+          ) &&
           !read(child)
         ) {
           return false;

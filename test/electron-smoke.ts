@@ -582,12 +582,19 @@ async function checkInterruptedReplies(
     await evalVoid(contents, "window.chunk('Last line')");
     await complete('Last line');
     if (prompt === 'Follow-up question') {
+      const alert =
+        provider === CHATGPT_ID || provider === CLAUDE_ID
+          ? notice + '<button>Retry</button>'
+          : notice;
       await evalVoid(
         contents,
-        `document.querySelector('#messages').lastElementChild.insertAdjacentHTML(
-        'beforeend', '<section id="notice" role="alert">' + ${JSON.stringify(notice)} + '</section>')`,
+        `window.retryClicks = 0;
+        document.querySelector('#messages').lastElementChild.insertAdjacentHTML(
+        'beforeend', '<section id="notice" role="alert">' + ${JSON.stringify(alert)} + '</section>');
+        document.querySelector('#notice button').addEventListener('click', () => window.retryClicks++)`,
       );
       await problem(interrupted, prompt);
+      assert.ok(await evalBool(contents, 'window.retryClicks === 0'));
       if (provider === CLAUDE_ID) {
         assert.ok(
           await shell(

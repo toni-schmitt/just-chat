@@ -1024,6 +1024,28 @@ void test('a nested ChatGPT alert belongs to the outermost turn until the next p
   assert.equal(adapter.interruption(), undefined);
 });
 
+void test('reply alerts keep the notice separate from the Retry action', () => {
+  for (const [provider, notice, action] of [
+    [
+      CHATGPT_ID,
+      '<div>Connection interrupted. <b>Waiting for the complete answer</b></div>',
+      '<button>Retry</button>',
+    ],
+    [CLAUDE_ID, '<p>Checking for a response…</p>', '<div role="button"><span>Retry</span></div>'],
+  ] as const) {
+    const { document, adapter } = create(
+      provider,
+      `<div data-message-author-role="assistant">
+        <div class="markdown">Partial reply</div>
+        <div role="alert">${notice}${action}</div>
+      </div>`,
+    );
+    assert.equal(adapter.interruption(), 'reply', provider);
+    mustSelect(document, '[role="alert"]').firstElementChild?.remove();
+    assert.equal(adapter.interruption(), undefined, provider);
+  }
+});
+
 void test('reply notices can start with icons and span inline elements without an alert role', () => {
   for (const [provider, notice] of [
     [
