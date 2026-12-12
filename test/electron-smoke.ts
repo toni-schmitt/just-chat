@@ -51,7 +51,7 @@ import {
   evalVoid,
 } from './eval-helpers.ts';
 import { editInlineResult, readInlineResult } from './inline-result.ts';
-import { linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
+import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
 import { checkProviderOverlay } from './provider-overlays.ts';
 import { checkFileAndDiagram } from './provider-ui.ts';
 import { checkWidgetHandoff } from './widget-check.ts';
@@ -1101,7 +1101,8 @@ async function checkFormattedDelivery(
           user.dataset.testid = 'user-message';
           user.innerHTML = '<span></span><div><p>' + ${JSON.stringify(mixedHTML)} + '</p></div>';
         } else if (draft === ${JSON.stringify(linkPrompt)}) {
-          user.innerHTML = ${JSON.stringify(linkHTML)};
+          if (isChatGPT) user.textContent = ${JSON.stringify(linkedURLPrompt)};
+          else user.innerHTML = ${JSON.stringify(linkHTML)};
         } else if (${String(provider === CLAUDE_ID)} && echo.includes('\\n\\n')) {
           user.dataset.testid = 'user-message';
           for (const paragraph of echo.split('\\n\\n')) {
@@ -1262,6 +1263,10 @@ async function checkFormattedDelivery(
   await send(sample);
   await check();
   if (provider === CHATGPT_ID) {
+    await send(linkPrompt);
+    await check();
+    await send(sample);
+    await check();
     const showPrompt = async (prompt: string, blocked = false): Promise<void> => {
       await evalVoid(contents, 'window.holdSend = true');
       await dispatch('send', { id: record.id, text: prompt });

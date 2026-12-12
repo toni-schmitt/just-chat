@@ -24,7 +24,7 @@ import { type AnswerFormatNode } from '../src/shared/answer-format.ts';
 import { CHATGPT_ID, CLAUDE_ID, MISTRAL_ID } from '../src/shared/ids.ts';
 import { type ChatMessage, type SnapshotMessage } from '../src/shared/models.ts';
 import { matchesRenderedPrompt } from '../src/shared/strings.ts';
-import { linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
+import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
 
 const root = fileURLToPath(new URL('../.local/tooling/test-runs/', import.meta.url));
 async function setup(t: TestContext): Promise<Archive> {
@@ -739,6 +739,7 @@ void test('rendered prompts keep their submitted text through a reply and a redr
   const long = 'List these entries.\n' + 'item 123\n'.repeat(2892);
   for (const [draft, echo] of [
     [mixedPrompt, mixedEcho],
+    [linkPrompt, linkedURLPrompt],
     ['Run `npm test`.', 'Run npm test.'],
     ['Rename `my_var_name`', 'Rename my_var_name'],
     ["What does `__name__ == '__main__'` do?", "What does __name__ == '__main__' do?"],
@@ -790,6 +791,19 @@ void test('rendered prompts keep their submitted text through a reply and a redr
     ];
     restoreSubmittedText(redraw, saved, null, ['prompt', 'answer'], pair);
     assert.equal(redraw[0]?.content, draft);
+  }
+});
+
+void test('a linked URL inside Markdown must keep the original label, both URLs and code', () => {
+  for (const changed of [
+    linkedURLPrompt.replace('[link]', '[other]'),
+    linkedURLPrompt.replace('[https://example.com]', '[https://example.net]'),
+    linkedURLPrompt.replace('(https://example.com)', '(https://example.net)'),
+    linkedURLPrompt.replace('my_var_name', 'myvarname'),
+    linkedURLPrompt.replace('\\(', '('),
+    linkedURLPrompt.replace('))', ')'),
+  ]) {
+    assert.equal(matchesRenderedPrompt(changed, linkPrompt), false, changed);
   }
 });
 

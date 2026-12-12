@@ -67,10 +67,10 @@ export function matchesRenderedPrompt(echo: string, draft: string | undefined): 
   };
   const word = /[\p{L}\p{N}_]/u;
   const tokens =
-    /^```[^\n]*|`([^`\n]+)`|\[([^[\]\n]+)\]\(https?:\/\/[^\s[\])]+\)|\*+|_+|~~|^> |^#{1,6} |\n+/gm;
+    /^```[^\n]*|`([^`\n]+)`|\[([^[\]\n]+)\]\((https?:\/\/[^\s[\])]+)\)|\*+|_+|~~|^> |^#{1,6} |\n+/gm;
   for (let token = tokens.exec(draft); token; token = tokens.exec(draft)) {
     if (!consume(draft.slice(from, token.index))) return false;
-    const [marker, code, label] = token;
+    const [marker, code, label, url] = token;
     from = token.index + marker.length;
     if (marker.startsWith('```')) {
       // Skip the entire block, including any literal backticks in the code.
@@ -82,6 +82,9 @@ export function matchesRenderedPrompt(echo: string, draft: string | undefined): 
       tokens.lastIndex = from;
       continue;
     }
+    // ChatGPT sometimes links the URL inside the literal Markdown. Both
+    // the displayed URL and its destination must match the submitted URL.
+    if (label && url && consume(`[${label}]\\([${url}](${url}))`)) continue;
     const literal = code ?? label;
     if (literal !== undefined) {
       // Neither emphasis nor a link inside inline code is formatting.
