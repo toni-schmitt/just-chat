@@ -236,8 +236,10 @@ void test('a viewer or download prompt explains a hidden private control without
     [CHATGPT_ID, '<span>Temporary Chat</span>', header, 'file-viewer'],
     [CLAUDE_ID, '<button aria-label="Exit incognito"></button>', download, 'download-confirmation'],
   ] as const) {
+    const mode = provider === CLAUDE_ID ? 'Incognito chat' : 'Temporary chat';
     const { document, window } = parseHTML(
-      `<html><body><header aria-hidden="true">${indicator}</header>${markup}</body></html>`,
+      `<html><body><header aria-hidden="true">${indicator}</header>
+        <nav><button aria-pressed="false">${mode}</button></nav>${markup}</body></html>`,
     );
     const page = createAdapter(provider, document, adapterWindow(window));
     let clicks = 0;
@@ -250,6 +252,9 @@ void test('a viewer or download prompt explains a hidden private control without
     assert.equal(clicks, 0);
     document.body.lastElementChild?.remove();
     assert.equal(page.privateState().overlay, undefined);
+    assert.equal(page.privateState().verified, false);
+    assert.equal(page.enablePrivate(), true);
+    assert.equal(clicks, 1);
     assert.equal(page.privateState().verified, false);
     document.querySelector('header')?.removeAttribute('aria-hidden');
     assert.equal(page.privateState().verified, true);
