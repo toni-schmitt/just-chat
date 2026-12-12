@@ -25,8 +25,10 @@ export function draftLimit(
   messages: readonly ChatMessage[],
   question: string,
   contextLength: number,
+  replacing = false,
 ): string {
-  if (messages.length + 2 > MAX_CONVERSATION_MESSAGES) {
+  const retained = replacing ? messages.slice(0, -1) : messages;
+  if (retained.length + 2 > MAX_CONVERSATION_MESSAGES) {
     return 'This chat has no room for another reply. Copy your message and start a new chat.';
   }
   if (question.length + contextLength > MAX_CONVERSATION_TEXT) {
@@ -35,7 +37,7 @@ export function draftLimit(
       : 'The limit is 2,000,000 characters. Send your message in smaller parts.';
   }
   if (
-    messages.reduce((total, message) => total + message.content.length, question.length) >
+    retained.reduce((total, message) => total + message.content.length, question.length) >
     MAX_CONVERSATION_TEXT
   ) {
     return 'This chat has reached its text limit. Shorten your message or copy it to a new chat.';

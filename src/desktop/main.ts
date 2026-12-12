@@ -72,6 +72,7 @@ import {
   type ComposerControl,
   type ComposerControlOption,
   type ConversationRecord,
+  type CurrentSessionState,
   type PublicState,
   type RecordSummary,
   type SetupState,
@@ -323,12 +324,17 @@ function failedTurn(target: LiveSession): EchoRetryState | undefined {
   return { index, key, content: message.content };
 }
 
-function canRetryContinuation(target: LiveSession): boolean {
-  return target.baseline.length > 0 && failedTurn(target)?.index === 0;
+function retryKind(
+  target: LiveSession,
+  failed: EchoRetryState | undefined,
+): CurrentSessionState['retryKind'] {
+  if (!failed) return null;
+  return target.baseline.length && failed.index === 0 ? 'continuation' : 'message';
 }
 
 function publicState(): PublicState {
   const lastMsg = current?.record.messages.at(-1);
+  const retry = current ? retryKind(current, failedTurn(current)) : null;
   const needsResend = Boolean(
     current?.accountChanged &&
     current.submittedText &&
@@ -379,7 +385,7 @@ function publicState(): PublicState {
               : '',
         deliveryIssue:
           current.deliveryIssue ||
-          (current.accountChanged && canRetryContinuation(current)
+          (current.accountChanged && retry === 'continuation'
             ? 'Your ChatGPT account changed. Choose which saved messages to include before sending again.'
             : needsResend
               ? 'Your ChatGPT account changed. Send your message again.'
@@ -387,7 +393,7 @@ function publicState(): PublicState {
         savedAt: current.savedAt,
         count: current.record.messages.length,
         baselineCount: current.baseline.length,
-        retryContinuation: canRetryContinuation(current),
+        retryKind: retry,
       }
     : null;
 
@@ -4312,7 +4318,8 @@ const actionHandlers: ActionHandlers = {
     }
     const expectedRouteKey = target.nativeKey || 'new';
     if (!payload.text.trim()) throw new Error('Enter a message.');
-    const retryFirst = canRetryContinuation(target);
+    const failed = failedTurn(target);
+    const retryFirst = retryKind(target, failed) === 'continuation';
     if (
       payload.context &&
       (payload.context.sessionId !== target.sessionId ||
@@ -4324,7 +4331,6 @@ const actionHandlers: ActionHandlers = {
     const count = payload.context?.count ?? 0;
     const context = savedContext(target.baseline, count);
     const text = context + payload.text;
-    const failed = failedTurn(target);
     const retry =
       failed && (retryFirst || target.submittedText === text)
         ? {
@@ -4333,11 +4339,7 @@ const actionHandlers: ActionHandlers = {
           }
         : undefined;
     const sessionIndex = retry?.index ?? target.sessionMessages.length;
-    const issue = draftLimit(
-      retry ? target.record.messages.slice(0, -1) : target.record.messages,
-      payload.text,
-      context.length,
-    );
+    const issue = draftLimit(target.record.messages, payload.text, context.length, Boolean(retry));
     if (issue) throw new Error(issue);
     if (target.archiveLimitReached) {
       throw new Error(`${ARCHIVE_LIMIT_NOTICE} Start a new chat to continue.`);

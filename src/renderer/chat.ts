@@ -1205,7 +1205,8 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     const note = scope?.querySelector('#context-note');
     if (!(scope instanceof HTMLElement) || !select || !details || !text || !note) return;
     const total = session.baselineCount;
-    scope.hidden = !total || (session.count > total && !session.retryContinuation);
+    const retryContinuation = session.retryKind === 'continuation';
+    scope.hidden = !total || (session.count > total && !retryContinuation);
     if (scope.hidden) {
       contextCount = 0;
       preview = '';
@@ -1213,10 +1214,10 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       details.open = false;
       return;
     }
-    const choiceId = session.sessionId + (session.retryContinuation ? '/retry' : '');
+    const choiceId = session.sessionId + (retryContinuation ? '/retry' : '');
     if (select.dataset['session'] !== choiceId) {
       select.dataset['session'] = choiceId;
-      if (session.retryContinuation) {
+      if (retryContinuation) {
         contextCount = 0;
         preview = '';
       }
@@ -1248,11 +1249,10 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     if (!mounted || !chat) return;
     const editMissingEl = mounted.querySelector('#edit-missing');
     if (editMissingEl) editMissingEl.textContent = draft ? 'Copy message' : 'Edit message';
-    const issue = draftLimit(
-      chat.retryContinuation ? chat.messages.slice(0, chat.baselineCount) : chat.messages,
-      draft,
-      preview.length,
-    );
+    const replacing =
+      chat.retryKind === 'continuation' ||
+      (chat.retryKind === 'message' && draft === chat.missingMessage);
+    const issue = draftLimit(chat.messages, draft, preview.length, replacing);
     const warning = mounted.querySelector('#draft-limit');
     if (warning && warning.textContent !== issue) warning.textContent = issue;
     const sendBtn = mounted.querySelector('.send-chat');

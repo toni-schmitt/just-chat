@@ -147,7 +147,7 @@ export interface CurrentSessionState {
   savedAt: string | null;
   count: number;
   baselineCount: number;
-  retryContinuation: boolean;
+  retryKind: 'continuation' | 'message' | null;
 }
 
 export interface PublicState {
@@ -316,7 +316,7 @@ const rawCurrentSessionStateSchema = z.object({
   savedAt: z.string().nullable(),
   count: z.number(),
   baselineCount: z.number(),
-  retryContinuation: z.boolean(),
+  retryKind: z.enum(['continuation', 'message']).nullable(),
 });
 
 const currentSessionStateSchema: z.ZodType<CurrentSessionState> =
@@ -354,7 +354,7 @@ const currentSessionStateSchema: z.ZodType<CurrentSessionState> =
       savedAt: raw.savedAt,
       count: raw.count,
       baselineCount: raw.baselineCount,
-      retryContinuation: raw.retryContinuation,
+      retryKind: raw.retryKind,
     };
     if (raw.filePreviewId !== undefined) base.filePreviewId = raw.filePreviewId;
     if (raw.openingFile !== undefined) base.openingFile = raw.openingFile;

@@ -850,8 +850,14 @@ void test('long continuations keep every selected line and report limits without
     assert.equal(draftLimit(saved, 'Next question', context.length), '');
   }
   assert.match(draftLimit(messages, 'Question', 0), /new chat/);
+  const failed = messages.slice(0, 1999);
+  assert.match(draftLimit(failed, 'Another question', 0), /new chat/);
+  assert.equal(draftLimit(failed, 'Line 1999', 0, true), '');
   const paste = 'x'.repeat(2_000_000);
   assert.equal(draftLimit([], paste, 0), '');
+  const previous = [{ role: 'user', content: paste }] as const;
+  assert.equal(draftLimit(previous, paste, 0, true), '');
+  assert.match(draftLimit(previous, 'Another question', 0), /copy it to a new chat/);
   assert.match(draftLimit([], paste + '!', 0), /smaller parts/);
   assert.match(draftLimit([], paste, 1), /fewer saved messages/);
   assert.match(draftLimit(messages.slice(0, 2), paste, 0), /copy it to a new chat/);
