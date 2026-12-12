@@ -422,6 +422,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     const menu = mounted?.querySelector('.composer-menu');
     if (menu instanceof HTMLElement) {
       menu.hidden = true;
+      menu.removeAttribute('aria-describedby');
       menu.replaceChildren();
     }
     if (trigger.isConnected) {
@@ -503,13 +504,14 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       section.append(btn);
     }
     if (kind === 'model' && provider?.id === CHATGPT_ID) {
-      menu.append(
-        createEl(
-          'div',
-          'composer-menu-empty',
-          'To reset the default, use Original view. This can change the model for future Temporary chats.',
-        ),
+      const warning = createEl(
+        'div',
+        'composer-menu-empty',
+        'Resetting the default in Original view can change the model for future Temporary chats.',
       );
+      warning.id = 'model-reset-warning';
+      menu.setAttribute('aria-describedby', warning.id);
+      menu.append(warning);
     }
   }
 

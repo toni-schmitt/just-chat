@@ -1430,7 +1430,7 @@ async function checkComposerControlsAndLimits(
     assert.ok(
       await evalBool(
         shell,
-        `document.querySelector('.composer-menu').textContent.includes('future Temporary chats') &&
+        `document.getElementById(document.querySelector('.composer-menu').getAttribute('aria-describedby'))?.textContent.includes('Resetting the default in Original view can change the model for future Temporary chats') &&
       document.querySelectorAll('.composer-option[data-control-kind="model"]').length === 2 &&
       document.querySelector('.composer-option[data-option-label="GPT-6"]').getAttribute('aria-checked') === 'true' &&
       !document.querySelector('.composer-option[data-option-label="Reset to default"]')`,
