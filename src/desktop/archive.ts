@@ -11,6 +11,7 @@ import {
   providerIdSchema,
   type ConversationId,
 } from '../shared/ids.ts';
+import { type SnapshotRow } from '../shared/ipc.ts';
 import {
   MAX_CONVERSATION_MESSAGES,
   MAX_CONVERSATION_TEXT,
@@ -250,6 +251,29 @@ interface ResolvedAnchor {
   readonly byKey: boolean;
 }
 
+function uniquePositions(keys: readonly (string | null)[]): Map<string, number | null> {
+  const positions = new Map<string, number | null>();
+  keys.forEach((key, i) => {
+    if (key) positions.set(key, positions.has(key) ? null : i);
+  });
+  return positions;
+}
+
+function sameDocument(before: string, after: string): boolean {
+  return before.slice(0, before.indexOf('/') + 1) === after.slice(0, after.indexOf('/') + 1);
+}
+
+// Only a provider ID or an observed submission distinguishes a repeated prompt
+// from a remounted DOM node. All keys expire with the provider document.
+function distinctTurns(
+  before: string | null | undefined,
+  after: string | null | undefined,
+): boolean {
+  return Boolean(
+    before && after && before !== after && !after.includes('/node/') && sameDocument(before, after),
+  );
+}
+
 function resolveAnchorOffset(
   messages: readonly {
     readonly role: 'user' | 'assistant';
@@ -259,10 +283,7 @@ function resolveAnchorOffset(
   previousKeys: readonly (string | null)[],
   previous: readonly ChatMessage[],
 ): ResolvedAnchor | undefined {
-  const positions = new Map<string, number | null>();
-  previousKeys.forEach((key, i) => {
-    if (key) positions.set(key, positions.has(key) ? null : i);
-  });
+  const positions = uniquePositions(previousKeys);
   let offset: number | undefined;
   for (const [i, message] of messages.entries()) {
     const key = message.turnKey;
@@ -367,12 +388,9 @@ export function restoreSubmittedText(
   for (const [index, item] of messages.entries()) {
     if (item.role !== 'user' || !item.turnKey) continue;
     let draft = submitted.get(item.turnKey);
-    if (!draft && previousKeys.includes(item.turnKey)) {
-      const anchoredIndex = anchoredOffset !== undefined ? anchoredOffset + index : undefined;
-      const anchoredPrev =
-        anchoredIndex !== undefined && anchoredIndex < previous.length
-          ? previous[anchoredIndex]
-          : undefined;
+    const priorIndex = previousKeys.indexOf(item.turnKey);
+    if (!draft && priorIndex >= 0) {
+      const anchoredPrev = previous[priorIndex];
       if (
         anchoredPrev?.role === 'user' &&
         !isExactSubmittedMatch(item.content, anchoredPrev.content) &&
@@ -381,7 +399,7 @@ export function restoreSubmittedText(
         draft = anchoredPrev.content;
       }
     }
-    if (!draft && !previousKeys.includes(item.turnKey)) {
+    if (!draft && priorIndex < 0) {
       const anchoredIndex = anchoredOffset !== undefined ? anchoredOffset + index : undefined;
       const anchoredPrev =
         anchoredIndex !== undefined && anchoredIndex < previous.length
@@ -485,10 +503,7 @@ export function turnOffset(
   ambiguousIndices?: ReadonlySet<number>,
   restoredPriorOffset?: number,
 ): number | undefined {
-  const positions = new Map<string, number | null>();
-  previousKeys.forEach((key, i) => {
-    if (key) positions.set(key, positions.has(key) ? null : i);
-  });
+  const positions = uniquePositions(previousKeys);
   let offset: number | undefined;
   for (const [i, key] of keys.entries()) {
     if (!key) continue;
@@ -502,7 +517,13 @@ export function turnOffset(
     offset !== undefined &&
     snapshot.every((m, i) => {
       const prev = previous[offset + i];
-      return !prev || prev.role === m.role;
+      if (!prev) return true;
+      if (prev.role !== m.role) return false;
+      // Skipping a whole exchange leaves the roles in the same order.
+      if (keys[i] && previousKeys[offset + i] === keys[i]) return true;
+      if (m.role === 'assistant')
+        return prev.content === m.content || offset + i === previous.length - 1;
+      return prev.content === m.content && !distinctTurns(previousKeys[offset + i], keys[i]);
     })
   ) {
     return offset;
@@ -520,93 +541,218 @@ export function turnOffset(
   ) {
     return restoredPriorOffset;
   }
-  // A virtualized viewport can show only the new turn (or repeated prompt + answer). Its fresh
-  // turn ID and pending send distinguish an intentional repeat from the earlier text, unless
-  // its identity is ambiguous with an earlier displaced turn.
   const firstKey = keys[0];
   const firstMessage = snapshot[0];
   if (
-    !ambiguousIndices?.has(0) &&
-    !delivery?.retry &&
-    delivery?.start === previous.length &&
-    firstKey &&
-    !positions.has(firstKey) &&
-    firstMessage?.role === 'user' &&
-    firstMessage.content === delivery.text
+    ambiguousIndices?.has(0) ||
+    !firstKey ||
+    // An earlier remounted prompt is not the pending send when a later row
+    // has its own delivery key or the viewport still contains known rows.
+    offset !== undefined ||
+    (firstKey.includes('/node/') && keys.some(key => key?.includes('/sent/'))) ||
+    positions.has(firstKey) ||
+    firstMessage?.role !== 'user'
+  )
+    return undefined;
+  if (delivery) {
+    return !delivery.retry &&
+      delivery.start === previous.length &&
+      firstMessage.content === delivery.text
+      ? previous.length
+      : undefined;
+  }
+  // Original view has no pending delivery. A new prompt key can still distinguish a
+  // repeat from the completed exchange that just scrolled out of view.
+  if (
+    previous.at(-1)?.role === 'assistant' &&
+    previous.some(
+      (prev, i) =>
+        prev.role === 'user' &&
+        prev.content === firstMessage.content &&
+        distinctTurns(previousKeys[i], firstKey),
+    )
   ) {
     return previous.length;
   }
   return undefined;
 }
 
-// Keep previously captured turns when a provider virtualizes its message list.
-// The visible suffix replaces its previous copy, including streamed text.
-export function mergeSessionMessages(
-  previous: readonly ChatMessage[],
-  snapshot: readonly (ChatMessage | SnapshotMessage)[],
+// A viewport can contain holes in the middle as well as at either end. Keep the
+// source of each row so the transcript, turn keys and live controls stay aligned.
+export function alignSessionMessages(
+  previous: readonly SnapshotMessage[],
+  snapshot: readonly SnapshotMessage[],
+  previousKeys: readonly (string | null)[] = previous.map(m => m.turnKey ?? null),
+  keys: readonly (string | null)[] = snapshot.map(m => m.turnKey ?? null),
   anchoredOffset?: number,
-  enforceLimits = true,
-): ChatMessage[] {
-  if (!previous.length) return validateMessages(snapshot, enforceLimits);
-  if (!snapshot.length) return [...previous];
+): SnapshotRow[] {
+  const rows: SnapshotRow[] = [];
+  let cursor = 0;
+  const retainUntil = (end: number): void => {
+    while (cursor < end) rows.push({ previous: cursor++ });
+  };
+
+  // After a reload the entire saved sequence can return with new keys.
+  // Its order identifies even the rows with identical text.
   if (
-    typeof anchoredOffset === 'number' &&
+    anchoredOffset === 0 &&
+    snapshot.length >= previous.length &&
+    previous.every(
+      (saved, i) => saved.role === snapshot[i]?.role && saved.content === snapshot[i].content,
+    )
+  ) {
+    return snapshot.map((_, source) => ({ source }));
+  }
+
+  // A text match can preserve the transcript without identifying a live control.
+  // Keep the saved row and its key when several copies could own the new node.
+  let byText: Map<string, number | null> | undefined;
+  const repeated = (saved: SnapshotMessage): boolean => {
+    byText ??= uniquePositions(previous.map(m => m.role + m.content));
+    return byText.get(saved.role + saved.content) === null;
+  };
+  const useMatch = (source: number, at: number): void => {
+    const saved = previous[at];
+    const ambiguous =
+      saved &&
+      keys[source] !== previousKeys[at] &&
+      saved.content === snapshot[source]?.content &&
+      repeated(saved);
+    rows.push(ambiguous ? { previous: at } : { source });
+  };
+  // The last prompt may have been saved before the provider redrew the page
+  // with its reply. Reserve that exchange before inferring a contiguous offset
+  // from older rows. Neither new node may already belong to an earlier turn.
+  const positions = uniquePositions(previousKeys);
+  const unanswered = previous.at(-1);
+  const promptIndex = snapshot.length - 2;
+  const prompt = snapshot[promptIndex];
+  const promptKey = keys[promptIndex];
+  const replyKey = keys.at(-1);
+  const unansweredKey = previousKeys.at(-1);
+  // A reload can restore only the beginning of a chat if the last send failed.
+  // Its last visible reply belongs to that saved prefix, not to the missing send.
+  const restoredPrefix =
+    unansweredKey &&
+    promptKey &&
+    !sameDocument(unansweredKey, promptKey) &&
+    snapshot.length < previous.length &&
+    snapshot.every((m, i) => m.role === previous[i]?.role && m.content === previous[i].content);
+  const finishesPending =
+    unanswered?.role === 'user' &&
+    prompt?.role === 'user' &&
+    prompt.content === unanswered.content &&
+    snapshot.at(-1)?.role === 'assistant' &&
+    !(promptKey && positions.has(promptKey)) &&
+    !(replyKey && positions.has(replyKey)) &&
+    !distinctTurns(unansweredKey, promptKey) &&
+    !restoredPrefix;
+
+  if (
+    !finishesPending &&
+    anchoredOffset !== undefined &&
     Number.isInteger(anchoredOffset) &&
     anchoredOffset >= 0 &&
     anchoredOffset <= previous.length
   ) {
-    return validateMessages(
-      [
-        ...previous.slice(0, anchoredOffset),
-        ...snapshot,
-        ...previous.slice(anchoredOffset + snapshot.length),
-      ],
-      enforceLimits,
-    );
+    retainUntil(anchoredOffset);
+    for (const index of snapshot.keys()) useMatch(index, cursor++);
+    retainUntil(previous.length);
+    return rows;
   }
-  const equal = (a: ChatMessage, b: ChatMessage | SnapshotMessage): boolean =>
-    a.role === b.role && a.content === b.content;
-  const firstSnapshot = snapshot[0];
-  if (!firstSnapshot) return [...previous];
 
-  let best: { index: number; count: number } | null = null;
-  for (let index = 0; index < previous.length; index++) {
-    const prevAtIndex = previous[index];
-    if (!prevAtIndex || !equal(prevAtIndex, firstSnapshot)) continue;
-    let count = 0;
-    while (index + count < previous.length && count < snapshot.length) {
-      const prevItem = previous[index + count];
-      const snapItem = snapshot[count];
-      if (!prevItem || !snapItem || !equal(prevItem, snapItem)) break;
-      count++;
+  // Known keys delimit the gaps. Match by text only inside the current gap.
+  let source = 0;
+  const mergeUntil = (end: number, limit: number): void => {
+    for (; source < end; source++) {
+      const incoming = snapshot[source];
+      if (!incoming) continue;
+      let match = cursor;
+      let continuation: number | null | undefined;
+      for (; match < limit; match++) {
+        const saved = previous[match];
+        if (saved?.role !== incoming.role) continue;
+        if (saved.content !== incoming.content) {
+          if (
+            incoming.role === 'assistant' &&
+            !distinctTurns(previousKeys[match], keys[source]) &&
+            repliesCouldBeSameTurn(saved.content, incoming.content)
+          ) {
+            continuation = continuation === undefined ? match : null;
+          }
+          continue;
+        }
+        if (
+          incoming.role === 'user' &&
+          previous[match + 1]?.role === 'assistant' &&
+          !(keys[source + 1] && keys[source + 1] === previousKeys[match + 1]) &&
+          distinctTurns(previousKeys[match], keys[source])
+        )
+          continue;
+        break;
+      }
+      // Prefer an exact match, then a unique continuation. A rewritten
+      // answer belongs beside its prompt only if we identified that prompt.
+      if (match === limit && cursor < limit && incoming.role === 'assistant') {
+        const prompt = rows.at(-1);
+        if (typeof continuation === 'number') match = continuation;
+        else if (
+          previous[cursor]?.role === 'assistant' &&
+          prompt &&
+          'source' in prompt &&
+          snapshot[prompt.source]?.role === 'user' &&
+          !distinctTurns(previousKeys[cursor], keys[source])
+        ) {
+          match = cursor;
+        } else if (
+          continuation === null ||
+          (prompt && 'previous' in prompt && snapshot[source - 1]?.role === 'user')
+        ) {
+          // A repeated prompt alone cannot identify which saved reply changed.
+          continue;
+        }
+      }
+      retainUntil(match);
+      if (match < limit) useMatch(source, cursor++);
+      else rows.push({ source });
     }
-    if (!best || count > best.count) best = { index, count };
+    retainUntil(limit);
+  };
+  for (const [i, key] of keys.entries()) {
+    const at = key ? positions.get(key) : undefined;
+    if (typeof at !== 'number' || at < cursor) continue;
+    const saved = previous[at];
+    if (!saved || saved.role !== snapshot[i]?.role) continue;
+    // A repeated prompt on a reused node may have been matched by text on an earlier scroll.
+    if (saved.role === 'user' && key?.includes('/node/') && repeated(saved)) continue;
+    mergeUntil(i, at);
+    rows.push({ source: i });
+    source = i + 1;
+    cursor = at + 1;
   }
-  if (best) {
-    const matchIndex = best.index;
-    // Identical text may acquire a citation, a widget, or final formatting.
-    if (
-      best.count === snapshot.length &&
-      snapshot.every((m, i) => JSON.stringify(m) === JSON.stringify(previous[matchIndex + i]))
-    ) {
-      return [...previous];
-    }
-    const afterVisible = matchIndex + snapshot.length;
-    return validateMessages(
-      [...previous.slice(0, matchIndex), ...snapshot, ...previous.slice(afterVisible)],
-      enforceLimits,
-    );
+  if (finishesPending) {
+    mergeUntil(promptIndex, previous.length - 1);
+    rows.push({ source: promptIndex }, { source: promptIndex + 1 });
+  } else {
+    mergeUntil(snapshot.length, previous.length);
   }
-  const last = previous.at(-1);
-  if (
-    last?.role === 'assistant' &&
-    firstSnapshot.role === 'assistant' &&
-    (firstSnapshot.content.startsWith(last.content) ||
-      last.content.startsWith(firstSnapshot.content))
-  ) {
-    return validateMessages([...previous.slice(0, -1), ...snapshot], enforceLimits);
-  }
-  return validateMessages([...previous, ...snapshot], enforceLimits);
+  return rows;
+}
+
+export function mergeSessionMessages(
+  previous: readonly ChatMessage[],
+  snapshot: readonly SnapshotMessage[],
+  alignment?: number | readonly SnapshotRow[],
+  enforceLimits = true,
+): ChatMessage[] {
+  const rows =
+    typeof alignment === 'number' || alignment === undefined
+      ? alignSessionMessages(previous, snapshot, undefined, undefined, alignment)
+      : alignment;
+  return validateMessages(
+    rows.map(row => ('source' in row ? snapshot[row.source] : previous[row.previous])),
+    enforceLimits,
+  );
 }
 
 // Fits worst-case compact JSON for 2M escaped content chars + 2M multibyte format chars.

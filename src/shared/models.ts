@@ -195,6 +195,7 @@ export const composerControlOptionSchema: z.ZodType<ComposerControlOption> = z.o
   disabled: z.boolean(),
 });
 
+export const DELIVERY_TIMEOUT_MS = 12_000;
 export const MAX_CONVERSATION_MESSAGES = 2000;
 export const MAX_CONVERSATION_TEXT = 2_000_000;
 

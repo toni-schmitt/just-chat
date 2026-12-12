@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseHTML } from 'linkedom';
+import { mergeSessionMessages } from '../src/desktop/archive.ts';
 import { requestDecision } from '../src/desktop/network-policy.ts';
 import { hasAccountControl } from '../src/preload/account-control-check.ts';
 import {
@@ -78,6 +79,33 @@ void test('Gemini provider registration, hosts, and Google auth/consent URLs are
   ]) {
     assert.equal(isAuthURL(bad), false, bad);
   }
+});
+
+void test('Gemini keeps saved paragraph breaks when Chromium skips an offscreen reply', () => {
+  const { adapter, document } = geminiPage(`
+    <section style="content-visibility:auto">
+      <user-query><div class="query-text"><span class="cdk-visually-hidden">Prompt</span><p class="query-text-line">First</p></div></user-query>
+      <model-response><message-content><p>Line one</p><p>Line two</p><span hidden>Hidden</span><button>Copy</button></message-content></model-response>
+    </section>
+    <user-query>Second</user-query><model-response>Done</model-response>`);
+  const reply = mustSelect(document, 'section message-content');
+  const rendered = 'Line one\n\nLine two';
+  Object.defineProperty(reply, 'innerText', { value: rendered, configurable: true });
+  const saved = adapter.messages(true);
+  assert.deepEqual(
+    saved.map(m => m.content),
+    ['First', rendered, 'Second', 'Done'],
+  );
+  Object.defineProperty(reply, 'innerText', { value: '' });
+  const visible = adapter.messages(true);
+  assert.deepEqual(
+    visible.map(m => m.content),
+    ['First', 'Second', 'Done'],
+  );
+  assert.deepEqual(
+    mergeSessionMessages(saved, visible).map(m => m.content),
+    ['First', rendered, 'Second', 'Done'],
+  );
 });
 
 void test('Gemini Temporary Chat verifies active native controls and labels and resists spoofing', () => {
