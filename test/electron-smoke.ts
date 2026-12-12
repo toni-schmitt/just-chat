@@ -217,6 +217,7 @@ export function fixture(provider: ProviderId, signingIn = false): string {
           document.body.append(alert); return;
         }
         if ('value' in box) box.value = ''; else box.textContent = '';
+        if (window.fixtureEchoOnly) return;
         const answer = document.createElement(isGemini ? 'model-response' : 'div');
         if (sharedTurn) {
           const turn = document.createElement('div');
@@ -720,6 +721,75 @@ async function checkReadiness(
     contents.debugger.detach();
   }
   assert.equal(session.documentVersion, version);
+  const reloadEmpty = async (text: string): Promise<void> => {
+    const previous = session.record.id;
+    await reload();
+    await until(
+      () =>
+        !session.reloadPending &&
+        !session.sending &&
+        session.record.id !== previous &&
+        session.record.messages.length === 0 &&
+        state().current?.missingMessage === text &&
+        evalBool(
+          shell,
+          `document.querySelector('#edit-missing').checkVisibility() &&
+           document.querySelector('#edit-missing').textContent === 'Edit message' &&
+           document.querySelector('#shell-notice').hidden &&
+           document.querySelector('#chat-status').textContent === 'Reload opened an empty chat. Edit your message to try again.' &&
+           document.querySelector('.send-chat').disabled`,
+        ),
+      `${provider} keeps the failed message available after an empty reload`,
+    );
+    await evalVoid(shell, "document.querySelector('#edit-missing').click()");
+    assert.ok(
+      await evalBool(
+        shell,
+        `document.querySelector('#chat-draft').value === ${JSON.stringify(text)} &&
+         !document.querySelector('.send-chat').disabled`,
+      ),
+    );
+  };
+  // The provider can show the first prompt before its request fails.
+  await evalVoid(contents, 'window.fixtureEchoOnly = true');
+  await evalVoid(shell, "document.querySelector('.send-chat').click()");
+  await until(
+    () =>
+      !session.delivery &&
+      session.record.messages.length === 1 &&
+      session.record.messages[0]?.role === 'user' &&
+      session.record.messages[0].content === 'Retry this message',
+    `${provider} shows the first message before the request fails`,
+  );
+  await evalVoid(contents, "fetch('/messages/offline', { method: 'POST' }).catch(() => {})");
+  await until(
+    () => status('Reloading may open a new chat', 'Reload provider'),
+    `${provider} reports a failed request after displaying the first message`,
+  );
+  await reloadEmpty('Retry this message');
+  // A delayed answer to the old prompt must not populate the empty chat.
+  const checkDelayedReply = async (when: string): Promise<void> => {
+    const staleCount = session.staleTurnKeys.size;
+    if (provider === GEMINI_ID) {
+      await evalVoid(
+        contents,
+        `document.querySelector('#messages').innerHTML =
+        '<user-query>Retry this message</user-query><model-response><message-content>Old reply</message-content></model-response>'`,
+      );
+    } else {
+      await appendTurns(contents, [
+        ['user', 'Retry this message'],
+        ['assistant', 'Old reply'],
+      ]);
+    }
+    await until(
+      () => session.staleTurnKeys.size > staleCount,
+      `${provider} ignores a delayed reply ${when}`,
+    );
+    assert.equal(session.record.messages.length, 0);
+    await evalVoid(contents, "document.querySelector('#messages').replaceChildren()");
+  };
+  await checkDelayedReply('before retry');
   const failMessage = () =>
     evalVoid(
       contents,
@@ -792,6 +862,7 @@ async function checkReadiness(
       ),
     `${provider} can recover the blocked message`,
   );
+  await checkDelayedReply('after a blocked send');
   await evalVoid(shell, "document.querySelector('#edit-missing').click()");
   await evalVoid(shell, "document.querySelector('.send-chat').click()");
   await until(
@@ -802,6 +873,8 @@ async function checkReadiness(
       !state().current?.missingMessage,
     `${provider} receives a reply after reconnecting`,
   );
+  assert.equal(session.record.messages[0]?.content, 'Retry this message');
+  assert.match(session.record.messages[1]?.content ?? '', /Choose a starting screen/);
   await until(
     () => evalBool(shell, "document.querySelector('.typing-row').hidden"),
     `${provider} finishes the retry`,
@@ -820,20 +893,7 @@ async function checkReadiness(
     () => status('Reloading may open a new chat', 'Reload provider'),
     `${provider} loses connection after an exchange`,
   );
-  await reload();
-  await until(
-    () =>
-      !session.reloadPending &&
-      !session.sending &&
-      session.record.messages.length === 0 &&
-      state().current?.missingMessage === 'Follow-up' &&
-      evalBool(
-        shell,
-        `!document.querySelector('#edit-missing').hidden && document.querySelector('#shell-notice').hidden &&
-         document.querySelector('#chat-status').textContent.includes('Reload opened a new chat')`,
-      ),
-    `${provider} keeps the follow-up available after an empty reload`,
-  );
+  await reloadEmpty('Follow-up');
 }
 
 async function checkReload(
@@ -1555,7 +1615,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   for (const provider of PROVIDER_IDS) {
     await checkReadiness(provider, context);
     results.push(
-      `${provider} distinguishes a failed load, account setup and a lost connection and retries the message after reload.`,
+      `${provider} distinguishes a failed load, account setup and a lost connection. After reload, it ignores delayed replies and lets the user retry a failed first message.`,
     );
   }
   for (const choice of ['Close viewer', 'Cancel', 'Download'] as const) {

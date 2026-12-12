@@ -1009,7 +1009,12 @@ function pushStaleRouteTranscript(
   transcript: readonly (readonly [string, string])[],
 ): void {
   if (!transcript.length) return;
-  target.staleRouteTranscripts.push({ originRouteKey, transcript });
+  const last = transcript.at(-1);
+  const endsInFailedPrompt =
+    target.requestIssue === 'retry' &&
+    last?.[0] === 'user' &&
+    isExactSubmittedMatch(last[1], target.submittedText);
+  target.staleRouteTranscripts.push({ originRouteKey, transcript, endsInFailedPrompt });
   if (target.staleRouteTranscripts.length > MAX_STALE_ROUTE_TRANSCRIPTS) {
     target.staleRouteTranscripts.splice(
       0,
@@ -1199,7 +1204,11 @@ function matchingStaleRouteTurns(
         }
       }
     }
+    // A retry can return the prompt and its first reply together. Without a
+    // new send, that same pair is still a delayed update from the old chat.
+    const retry = entry.endsInFailedPrompt && firstUserMatchesPending && incoming.length === 2;
     if (
+      !retry &&
       !firstTurnOwnedByRoute &&
       !establishedOwnedAssistantIndices.has(incoming.length - 1) &&
       incoming.length >= 2 &&
@@ -1572,7 +1581,7 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
     target.submittedText = preservedPrompt;
     target.deliveryIssue = preservedPrompt
       ? restarted
-        ? 'Reload opened a new chat. It doesn’t include your earlier messages.'
+        ? 'Reload opened an empty chat. Edit your message to try again.'
         : onSignInRoute
           ? 'Sign in first, then send your message again.'
           : authPromptRecovery
@@ -3759,6 +3768,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         !acceptedKey.includes('/user/') &&
         target.submittedEchoes.get(acceptedKey) === target.submittedText;
       const firstUserMatchesPending = Boolean(
+        !target.requestIssue &&
         firstValidated?.role === 'user' &&
         (matchesSubmittedText(firstValidated.content, pendingDraft) ||
           (replacingEcho &&

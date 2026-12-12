@@ -55,6 +55,7 @@ interface ActiveFlushState {
 export interface StaleRouteEntry {
   readonly originRouteKey: string | null;
   readonly transcript: readonly (readonly [string, string])[];
+  readonly endsInFailedPrompt: boolean;
 }
 
 export interface StaleTurnKeyEntry {
