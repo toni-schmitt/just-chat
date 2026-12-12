@@ -43,6 +43,8 @@ interface CachedRaster {
   readonly data: string | undefined;
 }
 
+type GlyphPart = 'before' | 'after' | 'text';
+
 interface CachedGlyph {
   readonly key: string;
   readonly data: string;
@@ -75,7 +77,7 @@ export interface WidgetIdRegistry {
   readonly nodeIds: WeakMap<Element, number>;
   next: number;
   readonly images: WeakMap<Element, CachedRaster>;
-  readonly glyphs: WeakMap<Element, CachedGlyph>;
+  readonly glyphs: WeakMap<Element, Partial<Record<GlyphPart, CachedGlyph>>>;
   omit?: Set<Element> | null;
   watchImage?: (node: HTMLImageElement) => void;
   watchShadow?: (root: ShadowRoot) => void;
@@ -405,13 +407,15 @@ export function collectWidget(
     node: Element,
     css: CSSStyleDeclaration,
     glyphText: string,
+    part: GlyphPart,
   ): string | undefined {
     if (!/^[\uE000-\uF8FF\u{F0000}-\u{FFFFD}]$/u.test(glyphText)) return undefined;
     // Paint private icon fonts in the document that owns them.
     const font = [css.fontStyle, css.fontWeight, css.fontSize, css.fontFamily].join(' ');
     const key = [glyphText, font, css.color].join('|');
     if (!node.ownerDocument.fonts.check(font, glyphText)) return undefined;
-    const previous = ids.glyphs.get(node);
+    const glyphs = ids.glyphs.get(node) ?? {};
+    const previous = glyphs[part];
     if (previous?.key === key) return previous.data;
     const canvas = node.ownerDocument.createElement('canvas');
     const size = Math.ceil(parseFloat(css.fontSize) * 2);
@@ -439,7 +443,8 @@ export function collectWidget(
     }
     if (!inked) return undefined;
     const data = canvas.toDataURL('image/png');
-    ids.glyphs.set(node, { key, data });
+    glyphs[part] = { key, data };
+    ids.glyphs.set(node, glyphs);
     return data;
   }
 
@@ -447,9 +452,11 @@ export function collectWidget(
   // and empty decorative boxes as passive spans using the same style list.
   function decoration(
     node: Element,
-    css: CSSStyleDeclaration,
+    view: Window,
+    side: 'before' | 'after',
     depth: number,
   ): WidgetTreeElement | null {
+    const css = view.getComputedStyle(node, `::${side}`);
     const text = /^"([^"\\]{0,8})"$/u.exec(css.content)?.[1];
     if (
       text === undefined ||
@@ -467,7 +474,7 @@ export function collectWidget(
       control: 0,
       input: null,
       style: storeStyle(widgetStyles.map(key => css.getPropertyValue(key))),
-      glyph: glyphImage(node, css, text),
+      glyph: glyphImage(node, css, text, side),
       children: text ? [text] : [],
     };
   }
@@ -671,8 +678,8 @@ export function collectWidget(
       !fileInfo &&
       !['img', 'canvas', 'input', 'textarea', 'select', 'br', 'hr'].includes(name)
     ) {
-      const before = decoration(node, view.getComputedStyle(node, '::before'), depth);
-      const after = decoration(node, view.getComputedStyle(node, '::after'), depth);
+      const before = decoration(node, view, 'before', depth);
+      const after = decoration(node, view, 'after', depth);
       if (before) children.unshift(before);
       if (after) children.push(after);
     }
@@ -807,7 +814,7 @@ export function collectWidget(
     if (node.hasAttribute('data-jc-control-default')) item.jcDefaultControl = true;
     if (ids.standardProse?.(node)) item.standardProse = true;
     if (node.childNodes.length === 1 && isTextNode(node.firstChild)) {
-      const glyph = glyphImage(node, css, node.firstChild.data.trim());
+      const glyph = glyphImage(node, css, node.firstChild.data.trim(), 'text');
       if (glyph) item.glyph = glyph;
     }
     if (isHTMLOptionElement(node)) item.selected = node.selected;

@@ -16,6 +16,7 @@ function frame(html: string): HTMLElement {
       const side = pseudo?.slice(2);
       return {
         display: 'block',
+        fontSize: '16px',
         visibility: 'visible',
         content: side ? node.getAttribute(side) : 'none',
         maskImage: node.hasAttribute('masked') && side ? 'url("#mask")' : 'none',
@@ -65,4 +66,29 @@ void test('generated boxes and their text count against the widget node limit', 
   assert.ok(collectWidget(body, ids)?.layout);
   body.append(body.ownerDocument.createElement('i'));
   assert.equal(collectWidget(body, ids), null);
+});
+
+void test('icons before and after the same label reuse their own cached pixels', () => {
+  const body = frame(`<button before='"\uE001"' after='"\uE002"'>\uE003</button>`);
+  const doc = body.ownerDocument;
+  let draws = 0;
+  Object.defineProperty(doc, 'fonts', { value: { check: () => true } });
+  Object.defineProperty(doc, 'createElement', {
+    value: () => ({
+      getContext: () => ({
+        scale: () => undefined,
+        measureText: () => ({ actualBoundingBoxAscent: 8, actualBoundingBoxDescent: 2 }),
+        fillText: () => {
+          draws++;
+        },
+        getImageData: () => ({ data: [0, 0, 0, 255] }),
+      }),
+      toDataURL: () => 'data:image/png;base64,QQ==',
+    }),
+  });
+  const ids = createWidgetIdRegistry();
+  assert.ok(collectWidget(body, ids)?.layout);
+  assert.equal(draws, 3);
+  assert.ok(collectWidget(body, ids)?.layout);
+  assert.equal(draws, 3);
 });
