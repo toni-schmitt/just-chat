@@ -125,8 +125,25 @@ export async function checkGestureFixture(context: SmokeContext, until: UntilFn)
     `gestureLabel.style.removeProperty('color'); gestureLabel.style.opacity = '0'`,
   );
   await assert.rejects(checkGestureContrast(shell), /blends into/);
+  // A projected ::before can paint a light selection behind a transparent label.
   await evalVoid(
     shell,
-    `gestureLabel.style.opacity = ''; delete window.gestureLabel; delete window.gestureHost; delete window.gestureClicked`,
+    `(() => {
+    const button = gestureLabel.parentElement;
+    button.parentElement.style.setProperty('background-color', '#111', 'important');
+    button.style.setProperty('background-color', 'transparent', 'important');
+    button.style.position = 'relative';
+    const fill = document.createElement('span');
+    fill.style.cssText = 'position:absolute;inset:0;background:rgb(237,237,237);pointer-events:none';
+    button.prepend(fill);
+    gestureLabel.style.cssText = 'position:relative;background:transparent;color:rgb(13,13,13)!important';
+  })()`,
+  );
+  await checkGestureContrast(shell);
+  await evalVoid(shell, `gestureLabel.style.setProperty('color', '#aaa', 'important')`);
+  await assert.rejects(checkGestureContrast(shell), /low contrast/);
+  await evalVoid(
+    shell,
+    'delete window.gestureLabel; delete window.gestureHost; delete window.gestureClicked',
   );
 }

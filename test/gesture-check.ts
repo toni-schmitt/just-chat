@@ -61,8 +61,24 @@ const buttonScript = `(() => {
   }
   const layers = [];
   for (let el = text; el; el = el.parentElement || el.getRootNode().host) layers.unshift(el);
+  function paint(el) {
+    const style = getComputedStyle(el);
+    context.globalAlpha = Number(style.opacity);
+    context.fillStyle = style.backgroundColor;
+    context.fillRect(0, 0, 1, 1);
+    context.globalAlpha = 1;
+  }
   for (const el of layers) {
-    context.fillStyle = getComputedStyle(el).backgroundColor; context.fillRect(0, 0, 1, 1);
+    // A projected ::before is an empty sibling between the button and its label.
+    if (el.parentElement === right) {
+      for (const fill of right.children) {
+        if (fill === el) break;
+        if (fill.childElementCount || fill.textContent.trim() || !visible(fill)) continue;
+        const r = fill.getBoundingClientRect();
+        if (r.left <= label.left && r.right >= label.right && r.top <= label.top && r.bottom >= label.bottom) paint(fill);
+      }
+    }
+    paint(el);
   }
   const bg = luminance();
   context.fillStyle = getComputedStyle(text).color; context.fillRect(0, 0, 1, 1);
