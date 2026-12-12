@@ -1691,12 +1691,13 @@ export function createAdapter(
       );
       if (provider === CHATGPT_ID && node.closest(taskStatusSelector)) continue;
       const body = turn && responseBodies.get(turn);
+      const isBody = node.hasAttribute('data-response-body');
       if (
         body &&
         body !== node &&
-        node.matches(
-          '[data-response-body],[data-markdown-text-style],[data-dil-response],.markdown',
-        ) &&
+        (isBody
+          ? node.isEqualNode(body)
+          : node.matches('[data-markdown-text-style],[data-dil-response],.markdown')) &&
         !containsWidget(node, node, activityRoots(node))
       )
         continue;
@@ -1723,7 +1724,7 @@ export function createAdapter(
       const responseTurn =
         provider === CHATGPT_ID &&
         turn?.hasAttribute('data-talvt-turn-state') &&
-        (!body || body === node) &&
+        (!body || isBody) &&
         node.matches('[data-markdown-text-style],[data-response-body]')
           ? turn
           : null;

@@ -427,6 +427,29 @@ void test('ChatGPT keeps separate response blocks distinct and prefers provider 
   assert.equal(replaced[2]?.turnKey, blocks[2]?.turnKey);
 });
 
+void test('distinct ChatGPT response bodies in one turn keep separate controls', () => {
+  const { document, window } = parseHTML(`<div data-talvt-turn-state>
+    <div data-user-message-bubble>Give two examples.</div>
+    <div data-response-body><p>First</p></div>
+  </div>`);
+  const page = createAdapter(CHATGPT_ID, document, adapterWindow(window));
+  const first = page.messages(true)[1];
+  assert.ok(first?.role === 'assistant' && first.liveKey);
+  const turn = document.querySelector('[data-talvt-turn-state]');
+  assert.ok(turn);
+  const copy = document.querySelector('[data-response-body]')?.cloneNode(true);
+  assert.ok(copy);
+  turn.append(copy);
+  assert.equal(page.messages().length, 2);
+  turn.removeChild(copy);
+  turn.insertAdjacentHTML('beforeend', '<div data-response-body><p>Second</p></div>');
+  const [, before, after] = page.messages(true);
+  assert.deepEqual(before, first);
+  assert.ok(after?.role === 'assistant' && after.liveKey);
+  assert.equal(after.content, 'Second');
+  assert.notEqual(after.liveKey, first.liveKey);
+});
+
 void test('ChatGPT keeps progress out of the reply and opens each finished body separately', () => {
   const { document, window } = parseHTML(`<html><body>
     <header><span>Temporary Chat</span></header>
