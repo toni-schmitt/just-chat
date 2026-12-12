@@ -109,6 +109,7 @@ export function fixture(provider: ProviderId, signingIn = false): string {
       : `<main>${messagesContainer}${content}${sendButton}</main>`;
   return `<!doctype html><html><head><title>Provider fixture — not a live account</title></head><body>${headerHTML}${mainBody}<script>
     const isGemini = ${JSON.stringify(provider === GEMINI_ID)};
+    const isChatGPT = ${JSON.stringify(provider === CHATGPT_ID)};
     if (isGemini) {
       let sidebarExpanded = true;
       const closeBtn = document.querySelector('#close-sidebar');
@@ -152,6 +153,7 @@ export function fixture(provider: ProviderId, signingIn = false): string {
     document.querySelector('[aria-label="Send message"]').onclick = () => {
       const root = document.querySelector('#messages');
       const userText = box.value ?? box.innerText;
+      const sharedTurn = isChatGPT && window.fixtureReply && !window.legacyTurns;
       const user = document.createElement(isGemini ? 'user-query' : 'div');
       if (isGemini) {
         // Mirror exact live Gemini transition: "Turn off temporary chat" button is removed,
@@ -164,11 +166,30 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         const line = document.createElement('p'); line.className = 'query-text-line'; line.textContent = userText;
         body.append(sr, line);
         user.append(body);
+      } else if (sharedTurn) {
+        root.classList.add('thread-scroll-container');
+        user.dataset.userMessageBubble = '';
+        user.className = 'bg-user-message';
+        user.textContent = userText;
       } else {
         user.dataset.messageAuthorRole = 'user';
         user.textContent = userText;
       }
-      setTimeout(deliver, window.fixtureDelay ?? 320);
+      if (window.redrawOnSend) {
+        // Keep the new elements in place when the pending question arrives.
+        delete window.redrawOnSend;
+        root.replaceChildren(root.lastElementChild.cloneNode(true));
+        window.resumeSend = deliver;
+      } else if (window.replayOnSend) {
+        const current = [...root.children];
+        root.innerHTML = window.replayOnSend;
+        delete window.replayOnSend;
+        root.lastElementChild.replaceWith(user.cloneNode(true));
+        window.resumeSend = () => {
+          root.replaceChildren(...current);
+          deliver();
+        };
+      } else setTimeout(deliver, window.fixtureDelay ?? 320);
       function deliver() {
         if (window.restoreOnSend) {
           root.innerHTML = window.restoreOnSend;
@@ -185,6 +206,37 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         }
         if ('value' in box) box.value = ''; else box.textContent = '';
         const answer = document.createElement(isGemini ? 'model-response' : 'div');
+        if (sharedTurn) {
+          const turn = document.createElement('div');
+          turn.dataset.talvtTurnState = '';
+          const stop = document.createElement('button');
+          stop.setAttribute('aria-label', 'Stop generating');
+          window.streamReply = (...blocks) => {
+            root.append(turn);
+            turn.replaceChildren(user);
+            for (const text of blocks) {
+              const parent = document.createElement('div');
+              const block = document.createElement('div');
+              block.dataset.markdownTextStyle = '';
+              block.textContent = text;
+              parent.append(block);
+              turn.append(parent);
+            }
+          };
+          window.finishReply = () => {
+            root.append(turn);
+            answer.dataset.responseBody = '';
+            const markdown = document.createElement('div');
+            markdown.className = 'markdown';
+            markdown.textContent = window.fixtureReply;
+            answer.append(markdown);
+            turn.replaceChildren(user, answer);
+            stop.remove();
+          };
+          if (window.fixtureSplit) document.body.append(stop);
+          else window.finishReply();
+          return;
+        }
         if (window.fixtureReply) {
           answer.dataset.messageAuthorRole = 'assistant';
           answer.textContent = window.fixtureReply;
@@ -551,32 +603,82 @@ async function checkReload(
   const savedTurns = async (id: ConversationId): Promise<string[]> =>
     (await archive.get(id)).messages.map(message => message.content);
   const expected: string[] = [];
-  const send = async (text: string, reply: string, split = false): Promise<void> => {
+  const send = async (
+    text: string,
+    reply: string,
+    split = false,
+    replay?: 'previous' | 'redraw',
+  ): Promise<void> => {
     await evalVoid(
       contents,
       `window.fixtureDelay = 0; window.fixtureReply = ${JSON.stringify(reply)}; window.fixtureSplit = ${String(split)}`,
     );
+    const staleCountBeforeSend = session.staleTurnKeys.size;
+    if (replay === 'previous') {
+      await evalVoid(contents, `window.replayOnSend = ${JSON.stringify(previousTurns)}`);
+    } else if (replay === 'redraw') await evalVoid(contents, 'window.redrawOnSend = true');
     await dispatch('send', { id: session.record.id, text });
+    if (replay) {
+      // Neither a copy of the pending prompt from the old chat nor a redraw
+      // of the current exchange can acknowledge the new question.
+      await until(
+        () => session.staleTurnKeys.size > staleCountBeforeSend || !session.delivery,
+        'ChatGPT processes the earlier exchange before the new question arrives',
+      );
+      assert.ok(session.delivery, 'An earlier exchange cannot acknowledge a new question');
+      assert.deepEqual(turns(), expected);
+      await evalVoid(contents, 'window.resumeSend()');
+    }
     expected.push(text);
     if (split) {
       await until(
         () => !session.delivery && session.generating && turns().length === expected.length,
         `${provider} acknowledges the prompt before the reply`,
       );
-      if (expected.length === 1) {
+      if (expected.length === 1 || text === followUp) {
         // A late answer to the old number question must not fill this word request.
-        const staleCount = session.staleTurnKeys.size;
-        await evalVoid(
-          contents,
-          `document.querySelector('#messages').insertAdjacentHTML(
-          'beforeend', '<div data-message-author-role="assistant">37</div>')`,
-        );
-        await until(
-          () => session.staleTurnKeys.size > staleCount || turns().length > expected.length,
-          `${provider} processes the delayed number`,
-        );
-        assert.deepEqual(turns(), expected);
-        await evalVoid(contents, "document.querySelector('#messages').lastElementChild.remove()");
+        const delayed = ['<div data-message-author-role="assistant">37</div>'];
+        if (provider === CHATGPT_ID) {
+          delayed.push(
+            '<div data-talvt-turn-state><div data-response-body><div class="markdown">37</div></div></div>',
+          );
+        }
+        for (const markup of delayed) {
+          const staleCount = session.staleTurnKeys.size;
+          await evalVoid(
+            contents,
+            `document.querySelector('#messages').insertAdjacentHTML('beforeend', ${JSON.stringify(markup)})`,
+          );
+          await until(
+            () => session.staleTurnKeys.size > staleCount || turns().length > expected.length,
+            `${provider} processes the delayed number`,
+          );
+          assert.deepEqual(turns(), expected);
+          await evalVoid(contents, "document.querySelector('#messages').lastElementChild.remove()");
+        }
+      }
+      if (provider === CHATGPT_ID) {
+        // ChatGPT moves the prompt into a shared wrapper, briefly renders tool
+        // activity beside the answer, then replaces the blocks with a single body.
+        const stream = async (...blocks: string[]): Promise<void> => {
+          await evalVoid(contents, `window.streamReply(...${JSON.stringify(blocks)})`);
+          await until(
+            () => turns().length === expected.length + blocks.length,
+            'ChatGPT streams the current reply',
+          );
+          assert.deepEqual(turns(), [...expected, ...blocks]);
+        };
+        if (text === followUp) {
+          // The first exchange returns with new elements before the reply streams.
+          await evalVoid(
+            contents,
+            `document.querySelector('#messages').prepend(window.firstExchange)`,
+          );
+        }
+        if (text === number) {
+          await stream('Choosing a random number');
+          await stream('Choosing a random number', reply);
+        } else await stream(reply);
       }
       await evalVoid(contents, 'window.finishReply()');
     }
@@ -585,6 +687,13 @@ async function checkReload(
       () => !session.delivery && !session.generating && turns().length === expected.length,
       `${provider} records ${text} and ${reply} after ${String(expected.length / 2)} sends`,
     );
+    if (provider === CHATGPT_ID && split) {
+      const saved = await dispatch('read', { id: session.record.id });
+      assert.deepEqual(
+        saved.messages.map(message => message.content),
+        expected,
+      );
+    }
     assert.deepEqual(turns(), expected);
     assert.equal(state().current?.missingMessage, '');
     assert.equal(state().current?.deliveryIssue, '');
@@ -601,11 +710,21 @@ async function checkReload(
   };
   const word = 'Name the first month.';
   const number = 'Pick a number.';
+  const followUp = 'Name the last month.';
   await send(word, 'January');
-  await send(number, '37');
+  await send(number, '37', provider === CHATGPT_ID);
   const firstId = session.record.id;
   const previous = [...expected];
   const previousTurns = await evalString(contents, 'document.querySelector("#messages").innerHTML');
+  if (provider === CHATGPT_ID) {
+    // The second exchange scrolls out of the provider's virtualized viewport.
+    await evalVoid(contents, "document.querySelector('#messages').lastElementChild.remove()");
+    await until(
+      () => session.lastRawSnapshotTranscript?.length === 2,
+      'ChatGPT shows only the first exchange',
+    );
+    assert.deepEqual(turns(), expected);
+  }
   if (provider === CHATGPT_ID || provider === CLAUDE_ID) {
     await evalVoid(
       contents,
@@ -638,10 +757,35 @@ async function checkReload(
     assert.deepEqual(turns(), []);
     await evalVoid(contents, "document.querySelector('#messages').replaceChildren()");
   }
-  // Repeat both exchanges exactly. Gemini returns the first pair together.
+  // Repeat both prompts. Gemini returns the first pair together.
   await send(word, 'January', provider !== GEMINI_ID);
-  await send(number, '37');
-  await send('Name the last month.', 'December');
+  if (provider === CHATGPT_ID) await send(number, '58', true, 'previous');
+  else await send(number, '37');
+  if (provider === CHATGPT_ID) {
+    // ChatGPT hides the second exchange, then redraws just that exchange with
+    // fresh elements alongside the next prompt. Both questions predate Reload.
+    await evalVoid(
+      contents,
+      `(() => {
+        const root = document.querySelector('#messages');
+        window.firstExchange = root.firstElementChild.cloneNode(true);
+        window.restoreOnSend = root.lastElementChild.outerHTML;
+        root.lastElementChild.remove();
+      })()`,
+    );
+    await until(
+      () => session.lastRawSnapshotTranscript?.length === 2,
+      'ChatGPT hides the last exchange before a follow-up',
+    );
+    assert.deepEqual(turns(), expected);
+  }
+  await send(followUp, 'December', provider === CHATGPT_ID);
+  // A later reply can also match the old number exactly.
+  if (provider === CHATGPT_ID) {
+    await send(number, '37');
+    await evalVoid(contents, 'window.legacyTurns = true');
+    await send('Name the second month.', 'February');
+  }
   const nextId = session.record.id;
   await session.pending;
   if (nextId !== firstId) assert.deepEqual(await savedTurns(firstId), previous);
@@ -677,6 +821,11 @@ async function checkReload(
   await send('Name the third month.', 'March');
   await send(word, 'January');
   await send(number, '89', true);
+  if (provider === CHATGPT_ID) {
+    // The old and current chats share this number question. Let the app
+    // process the redrawn exchange in a separate snapshot before the send.
+    await send('Name the fourth month.', 'April', true, 'redraw');
+  }
   await session.pending;
   assert.deepEqual(await savedTurns(finalId), expected);
   assert.equal((await archive.list()).length, before + (provider === CLAUDE_ID ? 1 : 3));

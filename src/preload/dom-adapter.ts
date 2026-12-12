@@ -555,7 +555,7 @@ export function createAdapter(
     return `${raw.slice(0, 240 - suffix.length)}${suffix}`;
   }
 
-  function turnKey(node: Element, role: 'user' | 'assistant'): string {
+  function turnKey(node: Element, role: 'user' | 'assistant', fallback = node): string {
     // Claude remounts rows as they scroll into view. A prompt and its reply share a turn key.
     if (provider === CLAUDE_ID) {
       const key = node.closest('[data-turn-key]')?.getAttribute('data-turn-key')?.trim();
@@ -577,7 +577,7 @@ export function createAdapter(
       message?.getAttribute('data-response-id'),
       turnIdentity,
     );
-    return boundKey(native ? `${documentKey}/${role}/${native}` : nodeKey(node));
+    return boundKey(native ? `${documentKey}/${role}/${native}` : nodeKey(fallback));
   }
 
   const widgetSelector =
@@ -1676,7 +1676,17 @@ export function createAdapter(
         turn.matches(
           '[data-turn="assistant"],[data-turn-id],article[data-testid^="conversation-turn"]',
         );
-      const key = grouped ? turnKey(turn, role) : turnKey(node, role);
+      // In ChatGPT's shared prompt/answer wrapper the first streamed block is
+      // replaced by the final response body. Anchor its anonymous key to the
+      // wrapper, but read only the answer so the prompt stays out of the reply.
+      const responseTurn =
+        provider === CHATGPT_ID &&
+        turn?.hasAttribute('data-talvt-turn-state') &&
+        node.matches('[data-markdown-text-style],[data-response-body]')
+          ? turn
+          : null;
+      const fallback = responseTurn && !groups.has(nodeKey(responseTurn)) ? responseTurn : node;
+      const key = grouped ? turnKey(turn, role) : turnKey(node, role, fallback);
       if (grouped && groups.has(key)) continue;
       if (grouped) groups.add(key);
       const liveRoot =
@@ -1770,6 +1780,7 @@ export function createAdapter(
         roots.map(readableRoot).filter(Boolean).join('\n\n') ||
         (hasLiveResult ? 'Interactive result' : '');
       if (!content) continue;
+      if (responseTurn) groups.add(nodeKey(responseTurn));
       const message: SnapshotAssistantMessage = { role: 'assistant', content };
       if (formats.some(Boolean)) {
         message.format = formats.flatMap((part, i) => {
@@ -1784,7 +1795,9 @@ export function createAdapter(
       if (withKeys) {
         message.turnKey = key;
         message.liveKey = key;
-        if (grouped) message.completeTurn = true;
+        if (grouped || (responseTurn && node.hasAttribute('data-response-body'))) {
+          message.completeTurn = true;
+        }
         nextNodes.set(key, liveRoot);
       }
       result.push(message);
