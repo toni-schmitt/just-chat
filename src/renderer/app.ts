@@ -831,6 +831,10 @@ function render(next: PublicState): void {
   }
   sessionStatus.hidden = !active;
   archiveOptionsBtn.hidden = !archived;
+  chatOptions.setAttribute(
+    'aria-label',
+    archived ? 'Saved chat actions' : 'Chat details and actions',
+  );
   sessionOptionsPanel.hidden = !active;
   transcriptOptionsPanel.hidden = !archived;
   if (active && p) {

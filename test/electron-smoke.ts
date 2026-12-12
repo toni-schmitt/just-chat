@@ -1648,6 +1648,13 @@ async function openSavedChat(
       ),
     'opens saved conversation',
   );
+  assert.equal(
+    await evalString(
+      shellContents,
+      "document.querySelector('#chat-options').getAttribute('aria-label')",
+    ),
+    'Saved chat actions',
+  );
 }
 
 async function checkFormattedDelivery(
