@@ -1425,7 +1425,7 @@ async function checkAnswerFormat(
   if (provider === GEMINI_ID) {
     assert.equal(
       resumed.lastRawSnapshotTranscript?.[0]?.[1],
-      preview.replaceAll('\n> \n', '\n>\n') + followUp,
+      preview.replace(/^> $/gm, '>') + followUp,
     );
   }
   assert.deepEqual(resumed.record.messages[2], {
