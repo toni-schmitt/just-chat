@@ -112,6 +112,29 @@ export async function checkGestureFixture(context: SmokeContext, until: UntilFn)
       `document.querySelector('.inline-result[data-live] .widget-content').offsetHeight > document.querySelector('.chat-scroll').clientHeight`,
     ),
   );
+  const left =
+    "document.querySelector('[data-just-chat-result] iframe').contentDocument.querySelector('button')";
+  const separated = `(() => {
+    const buttons = document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot?.querySelectorAll('button[aria-pressed]');
+    if (buttons?.length !== 2) return null;
+    return buttons[0].getBoundingClientRect().top - buttons[1].getBoundingClientRect().top > document.querySelector('.chat-scroll').clientHeight;
+  })()`;
+  await editInlineResult(
+    guest,
+    until,
+    'separate the buttons',
+    `${left}.style.cssText = 'position:relative;top:1200px'`,
+  );
+  await until(() => evalBool(shell, separated), 'buttons are more than a viewport apart');
+  const split = { ...output, context: path.join(folder, 'fixture-gesture-separated.png') };
+  await checkGestureContrast(shell, split);
+  const separate = nativeImage.createFromPath(split.context).getSize();
+  assert.ok(
+    separate.height > group.height && separate.height < 200,
+    'distant buttons have separate rows',
+  );
+  await editInlineResult(guest, until, 'restore adjacent buttons', `${left}.style.cssText = ''`);
+  await until(() => evalBool(shell, `${separated} === false`), 'both buttons are together again');
   await assert.rejects(
     checkGesture(context, 10000),
     /Initial control sample: .*"selected":true.*"initial":false/,

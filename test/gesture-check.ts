@@ -158,17 +158,19 @@ interface GestureOutput {
   context: string;
 }
 
-// The status can be below a tall diagram. Capture two tight rows of the projected
+// The controls and status can be far apart. Capture tight rows of the projected
 // guide so the evidence never needs a screenshot of the conversation or window.
 async function captureGestureRow(
   shell: WebContents,
-  row: 'buttons' | 'status',
-): Promise<NativeImage> {
+  row: 'buttons' | 'left' | 'right' | 'status',
+): Promise<NativeImage[]> {
   const script = `(() => {
     ${controls}
     if (!left || !right || !selected || initial) return null;
-    let boxes = [left.getBoundingClientRect(), right.getBoundingClientRect()];
-    if (${JSON.stringify(row)} === 'status') {
+    const row = ${JSON.stringify(row)};
+    const targets = row === 'left' ? [left] : row === 'right' ? [right] : [left, right];
+    let boxes = targets.map(el => el.getBoundingClientRect());
+    if (row === 'status') {
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       let status;
       while (walker.nextNode()) {
@@ -189,6 +191,7 @@ async function captureGestureRow(
     const s = slot.closest('.chat-scroll'), clip = s.getBoundingClientRect(), widget = host.getBoundingClientRect();
     const x = Math.floor(Math.min(...boxes.map(b => b.left))), y = Math.floor(Math.min(...boxes.map(b => b.top)));
     const end = Math.ceil(Math.max(...boxes.map(b => b.right))), bottom = Math.ceil(Math.max(...boxes.map(b => b.bottom)));
+    if (row === 'buttons' && bottom - y > clip.height) return 'separate';
     if (y < clip.top || bottom > clip.bottom) {
       s.scrollTop += (y + bottom - clip.top - clip.bottom) / 2;
       return null;
@@ -202,22 +205,31 @@ async function captureGestureRow(
     }
     return { x, y, width: end - x, height: bottom - y };
   })()`;
-  const measure = () => evalSchema(shell, script, rect.nullable());
+  const measure = () =>
+    evalSchema(shell, script, z.union([rect, z.literal('separate')]).nullable());
   const bounds = await stable(measure, `Could not isolate the gesture ${row} in the transcript.`);
+  if (bounds === 'separate') {
+    return [
+      ...(await captureGestureRow(shell, 'left')),
+      ...(await captureGestureRow(shell, 'right')),
+    ];
+  }
   const image = await shell.capturePage(bounds);
   if (image.isEmpty() || !isDeepStrictEqual(bounds, await measure()))
     throw new Error(`The gesture ${row} moved during capture.`);
-  return image;
+  return [image];
 }
 
 async function saveGestureContext(shell: WebContents, output: string): Promise<void> {
-  const buttons = await captureGestureRow(shell, 'buttons');
-  const status = await captureGestureRow(shell, 'status');
-  const width = Math.max(buttons.getSize().width, status.getSize().width);
-  const height = buttons.getSize().height + status.getSize().height;
+  const rows = [
+    ...(await captureGestureRow(shell, 'buttons')),
+    ...(await captureGestureRow(shell, 'status')),
+  ];
+  const width = Math.max(...rows.map(image => image.getSize().width));
+  const height = rows.reduce((total, image) => total + image.getSize().height, 0);
   const pixels = Buffer.alloc(width * height * 4);
   let top = 0;
-  for (const image of [buttons, status]) {
+  for (const image of rows) {
     const size = image.getSize();
     const data = image.toBitmap({ scaleFactor: 1 });
     const stride = size.width * 4;
