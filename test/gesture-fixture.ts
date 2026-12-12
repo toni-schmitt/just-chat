@@ -75,6 +75,16 @@ export async function checkGestureFixture(context: SmokeContext, until: UntilFn)
   );
   await evalVoid(
     shell,
+    `window.cover = document.body.appendChild(document.createElement('div'));
+    cover.style.cssText = 'position:fixed;inset:0;z-index:2147483647'`,
+  );
+  await assert.rejects(
+    checkGesture(context, 600),
+    /present but could not be clicked or read.*"hit":false/,
+  );
+  await evalVoid(shell, 'cover.remove(); delete window.cover');
+  await evalVoid(
+    shell,
     `window.gestureHost = document.querySelector('.inline-result[data-live] .widget-content');
     gestureHost.style.transform = 'translateY(12px)'`,
   );

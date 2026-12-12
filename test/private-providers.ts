@@ -375,6 +375,7 @@ export async function verifyPrivateSessions(context: PrivateCheckContext): Promi
         capturedTurns: chat?.count,
         status: chat?.deliveryIssue ?? state().notice,
       });
+      // Widget errors include projection diagnostics. Keep provider text out of these logs.
       if (provider === CHATGPT_ID && process.argv.includes('--widget')) continue;
       const liveSession = context.current();
       if (chat?.verified && liveSession) {

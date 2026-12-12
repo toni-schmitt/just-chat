@@ -79,7 +79,7 @@ const buttonScript = `(() => {
 
 async function stable<T>(
   read: () => Promise<T | null>,
-  failure: string,
+  failure: string | (() => string),
   timeout = 5000,
 ): Promise<T> {
   const end = Date.now() + timeout;
@@ -93,13 +93,16 @@ async function stable<T>(
     previous = next;
     await delay(80);
   } while (Date.now() < end);
+  if (typeof failure === 'function') throw new Error(failure());
   throw new Error(`${failure} Last sample: ${JSON.stringify(previous)}`);
 }
 
 async function locateButton(shell: WebContents, timeout: number, returning = false) {
+  let last: z.infer<typeof buttonSchema> | undefined;
   return stable(
     async () => {
       const sample = await evalSchema(shell, buttonScript, buttonSchema.nullable());
+      if (sample) last = sample;
       if (sample && !sample.hit) {
         await evalVoid(
           shell,
@@ -110,9 +113,18 @@ async function locateButton(shell: WebContents, timeout: number, returning = fal
       if (returning && (!sample?.selected || sample.initial)) return null;
       return sample;
     },
-    returning
-      ? 'The widget lost its selection or did not return to the chat.'
-      : 'The guide did not finish loading both gesture controls in the transcript.',
+    () => {
+      if (!last)
+        return returning
+          ? 'The gesture controls did not return to the chat.'
+          : 'The guide did not finish loading both gesture controls in the transcript.';
+      const reason = !last.hit
+        ? 'Right edge was present but could not be clicked or read.'
+        : returning && (!last.selected || last.initial)
+          ? 'The widget lost its selection on return to the chat.'
+          : 'The gesture controls did not settle.';
+      return `${reason} Last control sample: ${JSON.stringify(last)}`;
+    },
     timeout,
   );
 }
