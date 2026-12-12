@@ -28,8 +28,6 @@ export interface SnapshotAckTarget {
   readonly seq: number;
   readonly recordId: ConversationId;
   readonly documentVersion: number;
-  readonly offset?: number;
-  readonly replaceCount?: number;
   readonly rows?: readonly SnapshotRow[];
 }
 

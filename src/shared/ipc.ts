@@ -475,8 +475,6 @@ export const providerSnapshotAcceptedPayloadSchema = z.object({
   routeKey: z.string().min(1).max(128),
   seq: z.number().int().min(1),
   recordId: conversationIdSchema,
-  offset: z.number().int().min(0).optional(),
-  replaceCount: z.number().int().min(0).optional(),
   rows: z.array(snapshotRowSchema).max(MAX_CONVERSATION_MESSAGES).optional(),
 });
 

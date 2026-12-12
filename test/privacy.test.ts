@@ -18,6 +18,7 @@ import {
 } from '../src/shared/ids.ts';
 import { isAuthURL, isProviderURL, providerFor } from '../src/shared/providers.ts';
 import { isWidgetDocument } from '../src/shared/widget-frames.ts';
+import { formattedReply, poem, program } from './answer-fixture.ts';
 
 function adapterWindow(
   window: ReturnType<typeof parseHTML>['window'],
@@ -426,6 +427,52 @@ void test('ChatGPT keeps separate response blocks distinct and prefers provider 
   assert.equal(replaced[2]?.turnKey, blocks[2]?.turnKey);
 });
 
+void test('ChatGPT keeps progress out of the reply and opens each finished body separately', () => {
+  const { document, window } = parseHTML(`<html><body>
+    <header><span>Temporary Chat</span></header>
+    <div data-talvt-turn-state>
+      <div data-user-message-bubble>List two colors.</div>
+      <div data-testid="thinking-status"><div data-markdown-text-style>Checked spelling</div></div>
+    </div>
+  </body></html>`);
+  const page = createAdapter(CHATGPT_ID, document, adapterWindow(window));
+  assert.equal(page.currentActivity(), 'Checked spelling');
+  assert.deepEqual(page.messages(), [{ role: 'user', content: 'List two colors.' }]);
+  const turn = document.querySelector('[data-talvt-turn-state]');
+  assert.ok(turn);
+  const body = '<div data-response-body><div class="markdown"><p>Red and blue.</p></div></div>';
+  turn.insertAdjacentHTML(
+    'beforeend',
+    `<div data-markdown-text-style>Red and blue.</div>
+    <div data-markdown-text-style>Reviewed the list</div>
+    <div data-markdown-text-style>Counted colors</div>${body}`,
+  );
+  const first = page.messages(true);
+  assert.deepEqual(
+    first.map(m => m.content),
+    ['List two colors.', 'Red and blue.'],
+  );
+  turn.insertAdjacentHTML(
+    'afterend',
+    `<div data-talvt-turn-state>
+    <div data-user-message-bubble>Repeat the answer.</div>
+    <div data-dil-response>Red and blue.</div>${body}</div>`,
+  );
+  const messages = page.messages(true);
+  assert.deepEqual(
+    messages.map(m => m.content),
+    ['List two colors.', 'Red and blue.', 'Repeat the answer.', 'Red and blue.'],
+  );
+  const replies = messages.filter(m => m.role === 'assistant');
+  assert.notEqual(replies[0]?.liveKey, replies[1]?.liveKey);
+  const bodies = document.querySelectorAll('[data-response-body]');
+  for (const [index, reply] of replies.entries()) {
+    assert.ok(reply.liveKey && reply.completeTurn);
+    assert.equal(page.showResult(reply.liveKey, false), bodies[index]);
+    page.closeResult();
+  }
+});
+
 void test('network guard rejects unverified chat requests and explicitly saved history', () => {
   const cases: readonly (readonly [ProviderId, string])[] = [
     [CLAUDE_ID, 'https://claude.ai/api/organizations/org/chat_conversations/chat/completion'],
@@ -536,6 +583,81 @@ void test('sign-in views allow account requests without opening known chat route
       signingIn,
     ),
     { cancel: false },
+  );
+});
+
+void test('paragraph lines and labeled code survive without provider controls', () => {
+  for (const provider of [CHATGPT_ID, GEMINI_ID, MISTRAL_ID, CLAUDE_ID]) {
+    const page = adapter(provider, formattedReply(provider));
+    assert.equal(page.composer(), undefined);
+    const [reply] = page.messages();
+    assert.ok(reply?.role === 'assistant' && reply.format, provider);
+    assert.equal(reply.hasLiveResult, undefined, provider);
+    assert.ok(reply.content.includes(program), reply.content);
+    assert.deepEqual(reply.format[0], {
+      tag: 'p',
+      children:
+        provider === CLAUDE_ID
+          ? poem
+              .split('\n')
+              .flatMap((line, i) => (i ? [{ tag: 'br', children: [] }, line] : [line]))
+          : [poem],
+    });
+    assert.doesNotMatch(reply.content, /Run|Edit code|Copy|Python/i);
+    const blocks = reply.format.filter(node => typeof node !== 'string' && node.tag === 'pre');
+    assert.deepEqual(
+      blocks,
+      [
+        {
+          tag: 'pre',
+          children: [
+            {
+              tag: 'code',
+              language: provider === GEMINI_ID || provider === MISTRAL_ID ? 'Python' : 'python',
+              children: [program],
+            },
+          ],
+        },
+      ],
+      provider,
+    );
+    const format = JSON.stringify(reply.format);
+    assert.equal(format.match(/python/gi)?.length, 1, provider);
+    assert.doesNotMatch(format, /Run|Edit code|Copy/);
+    if (provider === CHATGPT_ID) assert.match(format, /"tag":"table"/);
+  }
+});
+
+void test('ChatGPT keeps blank lines, inline code and multiple fences without editor labels', () => {
+  const [reply] = adapter(
+    CHATGPT_ID,
+    `<div data-response-body><div class="markdown">
+    <p>Use <code>print</code>.</p>
+    <div data-code-block><div data-code-block-controls><button>Run</button></div>
+      <div class="cm-content" data-language="python">
+        <div class="cm-line"><span hidden>hidden</span>start()</div>
+        <div class="cm-line"><br></div><div class="cm-line"><br></div>
+        <div class="cm-line">end()<script>ignored()</script></div>
+      </div>
+    </div>
+    <div><span>JavaScript</span><button>Copy code</button></div>
+    <pre><code>done()</code></pre>
+    <button>Show example</button>
+  </div></div>`,
+  ).messages();
+  assert.ok(reply?.role === 'assistant' && reply.hasLiveResult);
+  assert.match(reply.content, /start\(\)\n\n\nend\(\)/);
+  assert.doesNotMatch(JSON.stringify(reply), /hidden|ignored|Run|Copy code/);
+  assert.deepEqual(
+    reply.format?.filter(n => typeof n !== 'string'),
+    [
+      { tag: 'p', children: ['Use ', { tag: 'code', children: ['print'] }, '.'] },
+      {
+        tag: 'pre',
+        children: [{ tag: 'code', language: 'python', children: ['start()\n\n\nend()'] }],
+      },
+      { tag: 'pre', children: [{ tag: 'code', language: 'JavaScript', children: ['done()'] }] },
+    ],
   );
 });
 

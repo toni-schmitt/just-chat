@@ -14,6 +14,7 @@ import {
   type WidgetTreeElement,
   type WidgetTreeNode,
 } from '../shared/widget-constants.ts';
+import { codeHeader, editorCode } from './code-block.ts';
 import { type FileCardInfo } from './dom-adapter.ts';
 import {
   getElementInnerText,
@@ -293,40 +294,9 @@ export function collectWidget(
         }
       }
       if (inDiagram) continue;
-      const code = pre.querySelector('code');
-      const codeClass = code && typeof code.className === 'string' ? code.className : '';
-      let lang = /(?:language|lang)-([\w+#.-]+)/i.exec(codeClass)?.[1] ?? '';
-      const prev =
-        pre.previousElementSibling ??
-        (pre.parentElement && pre.parentElement !== root && pre.parentElement.children.length === 1
-          ? pre.parentElement.previousElementSibling
-          : null);
-      if (
-        prev &&
-        !prev.matches('pre,table,svg,p,ul,ol,h1,h2,h3,h4,h5,h6,blockquote') &&
-        !prev.querySelector('pre,table')
-      ) {
-        const btns = [...prev.querySelectorAll('button,[role="button"]')];
-        const copyOnly =
-          btns.length > 0 &&
-          btns.every(b => /^(?:copy|download)(?:\s+code)?$/i.test(buttonLabel(b)));
-        const headerText = [...prev.childNodes]
-          .filter(
-            n =>
-              isTextNode(n) ||
-              (isElement(n) &&
-                !n.matches('button,[role="button"]') &&
-                !n.querySelector('button,[role="button"]')),
-          )
-          .map(n => (n.textContent ?? '').trim())
-          .join(' ')
-          .trim();
-        if (copyOnly && headerText.length <= 32) {
-          if (!lang && headerText && !/^copy/i.test(headerText)) lang = headerText;
-          omittedHeaders.add(prev);
-        }
-      }
-      codeLanguages.set(pre, (lang || 'Code').slice(0, 40));
+      const { header, language } = codeHeader(pre, root);
+      if (header) omittedHeaders.add(header);
+      codeLanguages.set(pre, (language || 'Code').slice(0, 40));
     }
   }
   scanStructure();
@@ -586,7 +556,8 @@ export function collectWidget(
     }
 
     let rasterData: string | undefined;
-    let outputTag = name;
+    const editor = editorCode(node);
+    let outputTag = editor ? 'pre' : name;
     if (isHTMLCanvasElement(node)) {
       if (!hasPaintedCanvas(node)) {
         return originalPart(firstNonEmpty(node.getAttribute('aria-label'), getElementTitle(node)));
@@ -651,8 +622,8 @@ export function collectWidget(
     const values = widgetStyles.map(k => css.getPropertyValue(k));
     const missingBefore = missingFrames;
     const paintedBefore = paintedFrames;
-    const children: WidgetTreeNode[] = [];
-    for (const childNode of contentNodes) {
+    const children: WidgetTreeNode[] = editor ? [editor.text] : [];
+    for (const childNode of editor ? [] : contentNodes) {
       const visited = visit(childNode, depth + 1);
       if (visited !== null) children.push(visited);
     }
@@ -760,7 +731,7 @@ export function collectWidget(
     ) {
       item.citation = true;
     }
-    const codeBlock = codeLanguages.get(node);
+    const codeBlock = editor ? editor.language || 'Code' : codeLanguages.get(node);
     if (codeBlock) item.codeBlock = codeBlock;
     if (diagramCards.has(node)) item.diagramCard = true;
     const diagramBar = diagramBars.get(node);

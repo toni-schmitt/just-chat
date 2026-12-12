@@ -10,6 +10,7 @@ import {
   type SnapshotAssistantMessage,
   type SnapshotMessage,
 } from '../shared/models.ts';
+import { codeHeader, codeText, editorCode, type CodeBlock } from './code-block.ts';
 import {
   getElementInnerText,
   getElementTitle,
@@ -586,6 +587,8 @@ export function createAdapter(
     '[data-testid*="file-card"],[data-testid*="artifact"],[data-test-id*="immersive"],[data-test-id*="canvas"],[data-test-id*="artifact"],immersive-entry-chip,a[href],button,[role="button"],[tabindex],[class*="cursor-pointer"]';
   const proseSelector =
     '.markdown,.markdown-main-panel,.prose,.standard-markdown,.progressive-markdown,[data-markdown-text-style],[data-testid="message-content"],message-content';
+  const taskStatusSelector =
+    '[data-testid="thinking-status"],[data-testid="reasoning-status"],[data-testid="search-status"],[data-testid="tool-activity"]';
   const claudeStatusSelector = provider === CLAUDE_ID ? '[data-cds="TurnStatus"]' : '';
   const puaGlyph = /^[\uE000-\uF8FF\u{F0000}-\u{FFFFD}]$/u;
   const replyActionPattern =
@@ -646,11 +649,11 @@ export function createAdapter(
     if (!latest || latest.matches(userSelector)) return '';
     const turn =
       latest.closest(
-        'article[data-testid^="conversation-turn"],[data-turn="assistant"],[data-turn-id]',
+        'article[data-testid^="conversation-turn"],[data-turn="assistant"],[data-turn-id],[data-talvt-turn-state]',
       ) ?? latest;
     const statusNodes = [
       ...turn.querySelectorAll(
-        '[data-testid*="thinking" i],[data-testid*="reasoning" i],[data-testid*="thought" i],[data-testid*="tool-use" i],[data-testid*="tool-call" i],[data-testid*="search-status" i],[data-testid*="web-search-status" i],[data-test-id*="thinking" i],[data-test-id*="reasoning" i],[data-test-id*="thought-header" i],[data-test-id*="tool-use" i],[data-test-id*="tool-call" i],[data-test-id*="search-status" i],model-thoughts button,model-thoughts [role="status"],button,[role="button"],summary',
+        '[data-testid*="thinking" i],[data-testid*="reasoning" i],[data-testid*="thought" i],[data-testid*="tool-use" i],[data-testid*="tool-call" i],[data-testid*="tool-activity" i],[data-testid*="search-status" i],[data-testid*="web-search-status" i],[data-test-id*="thinking" i],[data-test-id*="reasoning" i],[data-test-id*="thought-header" i],[data-test-id*="tool-use" i],[data-test-id*="tool-call" i],[data-test-id*="search-status" i],model-thoughts button,model-thoughts [role="status"],button,[role="button"],summary',
       ),
     ].filter(el => visible(el) && !el.closest(`${proseSelector},pre,code,iframe`));
     for (const el of [...statusNodes].reverse()) {
@@ -667,6 +670,7 @@ export function createAdapter(
       }
       if (/^(?:show|hide)\s+(?:thinking|thoughts?)$/i.test(raw)) return 'Thinking';
       if (
+        (provider === CHATGPT_ID && el.matches(taskStatusSelector)) ||
         /^(?:thinking\b|thought for \d+|reasoned for \d+|reasoning\b|searching\b|searched \d+|analyzing\b|analyzed\b|(?:running|creating|reading|writing|browsing|checking|using) )/i.test(
           raw,
         )
@@ -920,9 +924,18 @@ export function createAdapter(
     );
   }
 
-  function readableWithoutOmit(root: Element, omit: ReadonlySet<Element>): string {
+  function readableWithoutOmit(
+    root: Element,
+    omit: ReadonlySet<Element>,
+    blocks: ReadonlyMap<Element, CodeBlock>,
+  ): string {
     if (isHTMLIFrameElement(root)) return root.title.trim();
     const parts: string[] = [];
+    let output = '';
+    const flush = (): void => {
+      output += parts.join('').replace(/\n{3,}/g, '\n\n');
+      parts.length = 0;
+    };
     const skipMedia = new Set([
       'canvas',
       'svg',
@@ -961,6 +974,14 @@ export function createAdapter(
       ) {
         continue;
       }
+      const block = blocks.get(node);
+      if (block) {
+        parts.push('\n');
+        flush();
+        output += block.text;
+        parts.push('\n');
+        continue;
+      }
       if (node.localName === 'iframe') {
         const title = isHTMLIFrameElement(node)
           ? node.title.trim()
@@ -983,10 +1004,8 @@ export function createAdapter(
         if (child) stack.push({ kind: 'node', node: child });
       }
     }
-    return parts
-      .join('')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
+    flush();
+    return output.trim();
   }
 
   type StaleTranscript = readonly (readonly [string, string])[];
@@ -1609,6 +1628,17 @@ export function createAdapter(
     }
     const nextNodes = new Map<string, Element>();
     const groups = new Set<string>();
+    // ChatGPT can leave both the stream and its task titles beside the final
+    // response. The enclosing turn identifies which blocks the body replaces.
+    const responseBodies = new Map<Element, Element>();
+    if (provider === CHATGPT_ID) {
+      for (const node of nodes) {
+        if (!node.hasAttribute('data-response-body')) continue;
+        const turn = node.closest('[data-talvt-turn-state]');
+        if (turn && (text(node) || node.querySelector(widgetSelector)))
+          responseBodies.set(turn, node);
+      }
+    }
     const result: SnapshotMessage[] = [];
     const resultNodes: Element[] = [];
     for (const node of nodes) {
@@ -1659,6 +1689,17 @@ export function createAdapter(
       const turn = node.closest(
         'article[data-testid^="conversation-turn"], [data-turn="assistant"], [data-turn-id], [data-talvt-turn-state]',
       );
+      if (provider === CHATGPT_ID && node.closest(taskStatusSelector)) continue;
+      const body = turn && responseBodies.get(turn);
+      if (
+        body &&
+        body !== node &&
+        node.matches(
+          '[data-response-body],[data-markdown-text-style],[data-dil-response],.markdown',
+        ) &&
+        !containsWidget(node, node, activityRoots(node))
+      )
+        continue;
       // Some layouts group the prompt and response in one turn. Keep the
       // answer itself unless its provider mounted a separate widget beside it.
       const extraWidget =
@@ -1682,6 +1723,7 @@ export function createAdapter(
       const responseTurn =
         provider === CHATGPT_ID &&
         turn?.hasAttribute('data-talvt-turn-state') &&
+        (!body || body === node) &&
         node.matches('[data-markdown-text-style],[data-response-body]')
           ? turn
           : null;
@@ -1697,7 +1739,24 @@ export function createAdapter(
       // Some replies place a named visual between two Markdown blocks.
       // Keep its provider-supplied title in the transcript and exported text.
       const omit = activityRoots(liveRoot);
-      const hasLiveResult = containsWidget(node, liveRoot, omit);
+      const blocks = new Map<Element, CodeBlock>();
+      for (const el of liveRoot.querySelectorAll('pre,[data-code-block]')) {
+        if (el.localName === 'pre') {
+          const { header, language } = codeHeader(el, liveRoot);
+          if (header) {
+            omit.add(header);
+            blocks.set(el, { language, text: codeText(el.querySelector('code') ?? el) });
+          }
+        } else {
+          const code = editorCode(el);
+          if (code) blocks.set(el, code);
+        }
+      }
+      const hasLiveResult = containsWidget(
+        node,
+        liveRoot,
+        blocks.size ? new Set([...omit, ...blocks.keys()]) : omit,
+      );
       const makeAncestorChecker = (
         set: ReadonlySet<Element>,
         stopAt: Element,
@@ -1731,7 +1790,9 @@ export function createAdapter(
         };
       };
       const rawCandidates = parts.length
-        ? [...liveRoot.querySelectorAll(`${proseSelector},iframe[title]`)].filter(visible)
+        ? [
+            ...liveRoot.querySelectorAll(`${proseSelector},iframe[title],pre,[data-code-block]`),
+          ].filter(visible)
         : [liveRoot];
       const inOmit = omit.size ? makeAncestorChecker(omit, liveRoot, true) : null;
       const candidates = inOmit ? rawCandidates.filter(el => !inOmit(el)) : rawCandidates;
@@ -1768,14 +1829,20 @@ export function createAdapter(
       const formatBudget = { remaining: 11000 };
       const formats = roots.map(root =>
         readAnswer(
-          isHTMLIFrameElement(root) ? { childNodes: [root] } : root,
+          isHTMLIFrameElement(root) || root.matches('pre,[data-code-block]')
+            ? { childNodes: [root] }
+            : root,
           answerTags,
           omit,
+          blocks,
           formatBudget,
         ),
       );
       const readableRoot = (root: Element): string =>
-        rootsWithOmit.has(root) ? readableWithoutOmit(root, omit) : readable(root);
+        blocks.get(root)?.text ??
+        (rootsWithOmit.has(root) || root.querySelector('[data-code-block]')
+          ? readableWithoutOmit(root, omit, blocks)
+          : readable(root));
       const content =
         roots.map(readableRoot).filter(Boolean).join('\n\n') ||
         (hasLiveResult ? 'Interactive result' : '');

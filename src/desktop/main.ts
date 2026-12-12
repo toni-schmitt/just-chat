@@ -91,6 +91,7 @@ import { readAppearance, saveAppearance } from './appearance.ts';
 import {
   alignSessionMessages,
   Archive,
+  chatGPTReplyRows,
   isExactSubmittedMatch,
   markdown,
   matchesSubmittedText,
@@ -1643,8 +1644,6 @@ function persistSessionRecord(
             routeKey: ack.routeKey,
             seq: ack.seq,
             recordId: saved.id,
-            ...(ack.offset !== undefined ? { offset: ack.offset } : {}),
-            ...(ack.replaceCount !== undefined ? { replaceCount: ack.replaceCount } : {}),
             ...(ack.rows ? { rows: ack.rows } : {}),
           });
         }
@@ -3835,40 +3834,12 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
     ) {
       return;
     }
-    let splicedAssistants = 0;
-    const candidateSessionMessages = [...target.sessionMessages];
-    const candidateKeys = [...oldKeys];
-    const lastSource = source.at(-1);
-    if (
-      anchor !== undefined &&
-      lastSource?.role === 'assistant' &&
-      lastSource.completeTurn === true &&
+    const aligned = alignSessionMessages(target.sessionMessages, visible, oldKeys, keys, anchor);
+    const rows =
       target.record.provider === CHATGPT_ID
-    ) {
-      // A complete provider turn supersedes the separate streaming fragments
-      // captured after the same prompt. Keep subsequent user turns intact.
-      const end = anchor + visible.length;
-      let next = end;
-      while (candidateSessionMessages[next]?.role === 'assistant') next++;
-      if (next > end) {
-        splicedAssistants = next - end;
-        candidateSessionMessages.splice(end, splicedAssistants);
-        candidateKeys.splice(end, splicedAssistants);
-      }
-    }
-    const rows = alignSessionMessages(
-      candidateSessionMessages,
-      visible,
-      candidateKeys,
-      keys,
-      anchor,
-    );
-    const nextSessionMessages = mergeSessionMessages(
-      candidateSessionMessages,
-      visible,
-      rows,
-      false,
-    );
+        ? chatGPTReplyRows(aligned, target.sessionMessages, oldKeys, source, anchor)
+        : aligned;
+    const nextSessionMessages = mergeSessionMessages(target.sessionMessages, visible, rows, false);
     const merged = mergeSnapshot(target.baseline, nextSessionMessages, '', false);
     const mergedTextLength = merged.reduce((sum, message) => sum + message.content.length, 0);
     if (
@@ -3958,7 +3929,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
     }
     target.liveKeys = {};
     target.turnKeys = rows.map((row, i) => {
-      if ('previous' in row) return candidateKeys[row.previous] ?? null;
+      if ('previous' in row) return oldKeys[row.previous] ?? null;
       const message = source[row.source];
       if (message?.role === 'assistant' && message.liveKey) {
         target.liveKeys[target.baseline.length + i] = message.liveKey;
@@ -4005,11 +3976,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
             seq: assembled.seq,
             recordId: target.record.id,
             documentVersion: target.documentVersion,
-            ...(source.length !== rawMessages.length
-              ? {}
-              : splicedAssistants > 0 && anchor !== undefined
-                ? { offset: anchor, replaceCount: source.length + splicedAssistants }
-                : { rows }),
+            ...(source.length === rawMessages.length ? { rows } : {}),
           }
         : undefined,
       supersedesOverflow && overflow ? overflow.id : undefined,
@@ -4695,8 +4662,6 @@ const actionHandlers: ActionHandlers = {
             routeKey: ack.routeKey,
             seq: ack.seq,
             recordId: ack.recordId,
-            ...(ack.offset !== undefined ? { offset: ack.offset } : {}),
-            ...(ack.replaceCount !== undefined ? { replaceCount: ack.replaceCount } : {}),
             ...(ack.rows ? { rows: ack.rows } : {}),
           });
         }
