@@ -655,12 +655,11 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       else btn.removeAttribute('aria-disabled');
       const labelPrefix = control.kind === 'model' ? 'Model' : 'Thinking';
       const name = control.label === labelPrefix ? labelPrefix : `${labelPrefix}: ${control.label}`;
-      const reason = replying
-        ? 'Wait for the reply to finish before changing this setting.'
-        : control.disabled
-          ? 'Unavailable. Check Original view.'
-          : '';
-      btn.title = reason ? `${name}. ${reason}` : name;
+      if (replying)
+        btn.title = `${name}. Wait for the reply to finish before changing this setting.`;
+      else if (!chat.controls.length) btn.title = 'Model choices aren’t available here.';
+      else if (control.disabled) btn.title = `${name}. Unavailable. Check Original view.`;
+      else btn.title = name;
       btn.setAttribute('aria-label', btn.title);
       btn.replaceChildren();
       if (control.kind === 'effort') {

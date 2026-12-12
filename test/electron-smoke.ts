@@ -1337,8 +1337,12 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
             : ['Fast', 'Think'];
     const model = `document.querySelector('.composer-pill[data-control-kind="model"]')`;
     await until(
-      () => evalBool(shellContents, `Boolean(${model})`),
-      `${provider} reserves space for the model when the composer is ready`,
+      () =>
+        evalBool(
+          shellContents,
+          `${model}?.disabled && ${model}.title === 'Model choices aren’t available here.'`,
+        ),
+      `${provider} explains the placeholder while the provider has no model picker`,
     );
     await evalVoid(
       contents,
