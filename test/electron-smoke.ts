@@ -3774,6 +3774,34 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       ),
       `${provider} leaves focus and the preview in the context picker`,
     );
+    // The provider can signal activity before the first live question appears.
+    await evalVoid(
+      resumedSession.contents,
+      `document.body.insertAdjacentHTML('beforeend', '<button id="early-stop" aria-label="Stop generating"></button>')`,
+    );
+    await until(
+      () =>
+        resumedSession.generating &&
+        evalBool(shellContents, `${model}.getAttribute('aria-disabled') === 'true'`),
+      `${provider} locks the model before a new question appears`,
+    );
+    assert.ok(
+      await evalBool(
+        shellContents,
+        `${sameModel} && document.activeElement === document.querySelector('#context-count') &&
+         document.querySelectorAll('.saved-copy .chat-turn').length === 2 &&
+         !document.querySelector('.reply-activity')`,
+      ),
+      `${provider} keeps activity out of the saved turns without moving focus`,
+    );
+    await evalVoid(resumedSession.contents, "document.querySelector('#early-stop').remove()");
+    await until(
+      () =>
+        !resumedSession.generating &&
+        evalBool(shellContents, `!${model}.hasAttribute('aria-disabled') && !${model}.disabled`),
+      `${provider} unlocks the existing model button before sending`,
+    );
+    assert.deepEqual(shellErrors, []);
     await sendText('Continue, please.');
     await until(
       () =>
@@ -3804,10 +3832,31 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       () =>
         evalBool(
           shellContents,
-          `${draftFocused} && document.querySelector('.saved-context').hidden &&
-           !${model}.disabled && !${model}.hasAttribute('aria-disabled') &&
-           ${model}.textContent === ${JSON.stringify(changedModel)}`,
+          "document.querySelector('#reply-state').textContent === 'Reply complete'",
         ),
+      `${provider} finishes the resumed reply`,
+    );
+    assert.deepEqual(shellErrors, []);
+    assert.deepEqual(
+      await evalUnknown(
+        shellContents,
+        `({
+        sameButton: ${sameModel},
+        focused: document.activeElement.id,
+        contextHidden: document.querySelector('.saved-context').hidden,
+        disabled: ${model}?.disabled,
+        ariaDisabled: ${model}?.getAttribute('aria-disabled'),
+        label: ${model}?.textContent
+      })`,
+      ),
+      {
+        sameButton: true,
+        focused: 'chat-draft',
+        contextHidden: true,
+        disabled: false,
+        ariaDisabled: null,
+        label: changedModel,
+      },
       `${provider} restores the same model button without moving focus after the resumed reply`,
     );
     await evalVoid(shellContents, 'delete window.focusedModel');
