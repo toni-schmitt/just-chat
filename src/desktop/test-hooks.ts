@@ -76,6 +76,11 @@ export interface RouteRecordState {
   readonly establishedAssistantKeys: ReadonlySet<string>;
   readonly retiredEchoKeys: ReadonlySet<string>;
   readonly submittedEchoes: ReadonlyMap<string, string>;
+  readonly blockedRequest: {
+    readonly issue: Exclude<RequestFailure, 'connection'>;
+    readonly text: string;
+    readonly start: number;
+  } | null;
   readonly prefix: string;
   readonly contextReady: boolean;
   readonly savedAt: string | null;

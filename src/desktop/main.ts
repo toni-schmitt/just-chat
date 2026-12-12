@@ -1466,6 +1466,15 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
         establishedAssistantKeys: new Set(target.establishedAssistantKeys),
         retiredEchoKeys: new Set(target.retiredEchoKeys),
         submittedEchoes: new Map(target.submittedEchoes),
+        blockedRequest:
+          !target.delivery &&
+          (target.requestIssue === 'blocked' || typeof target.requestIssue === 'object')
+            ? {
+                issue: target.requestIssue,
+                text: target.submittedText,
+                start: target.lastSubmittedStart,
+              }
+            : null,
         prefix: target.prefix,
         contextReady: target.contextReady,
         savedAt: target.savedAt,
@@ -1626,6 +1635,19 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
           ...(authPromptRecovery ? { authRecovery: true } : { routeRecovery }),
         }
       : null;
+    // A local echo can end delivery tracking before the request succeeds.
+    // Restore the warning only with its original chat and unanswered turn.
+    if (
+      !target.delivery &&
+      restoredCandidate?.record === target.record &&
+      restoredCandidate.blockedRequest
+    ) {
+      const { issue, text, start } = restoredCandidate.blockedRequest;
+      target.requestIssue = issue;
+      target.submittedText = text;
+      target.lastSubmittedStart = start;
+      target.sentAt = 0;
+    }
   } else if (target.nativeKey !== nativeKey) {
     target.routeVerified = false;
   }
@@ -3929,7 +3951,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
     // the failed turn, not evidence that the retry arrived.
     const retry = delivery?.retry;
     let visibleRetry = retry;
-    if (retry && delivery?.routeRecovery && !snapshotItems.some(m => m.turnKey === retry.key)) {
+    if (retry && delivery.routeRecovery && !snapshotItems.some(m => m.turnKey === retry.key)) {
       const restored = snapshotItems[retry.index];
       visibleRetry =
         restored?.role === 'user' && restored.turnKey && restored.content === retry.content

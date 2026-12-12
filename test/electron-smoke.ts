@@ -1144,9 +1144,10 @@ async function checkFormattedDelivery(
   await send(sample);
   await check();
   if (provider === CHATGPT_ID) {
-    const retry = async (prompt: string): Promise<void> => {
+    const showPrompt = async (prompt: string, blocked = false): Promise<void> => {
       await evalVoid(contents, 'window.holdSend = true');
       await dispatch('send', { id: record.id, text: prompt });
+      if (blocked) await blockChatGPTRequest();
       await evalVoid(
         contents,
         `window.finishSend();
@@ -1157,6 +1158,9 @@ async function checkFormattedDelivery(
         () => !session.delivery && session.record.messages.at(-1)?.content === prompt,
         'ChatGPT echoes the original prompt',
       );
+    };
+    const retry = async (prompt: string): Promise<void> => {
+      await showPrompt(prompt);
       await evalVoid(contents, "fetch('/messages/offline', { method: 'POST' }).catch(() => {})");
       await until(
         () => session.requestIssue === 'connection',
@@ -1171,6 +1175,17 @@ async function checkFormattedDelivery(
     assert.equal(state().current?.missingMessage, away);
     await evalVoid(contents, "document.querySelector('#messages').append(window.lateReply)");
     expected.push(away, 'Done');
+    await check();
+
+    const blocked = 'A blocked message.';
+    await showPrompt(blocked, true);
+    const warning = state().current?.deliveryIssue;
+    assert.ok(warning?.includes('Sending was blocked'));
+    await switchAndReturn('');
+    assert.equal(state().current?.deliveryIssue, warning);
+    assert.equal(state().current?.missingMessage, blocked);
+    await evalVoid(contents, "document.querySelector('#messages').append(window.lateReply)");
+    expected.push(blocked, 'Done');
     await check();
 
     // The original answer can arrive after a retry was blocked and echoed locally.
