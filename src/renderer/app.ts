@@ -87,7 +87,7 @@ function errorText(error: unknown): string {
 let state: PublicState | null = null;
 let selectedRecord: ConversationRecord | null = null;
 let lastScreenKey = '';
-let shownNotice = '';
+let shownNoticeId = 0;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let renameId: ConversationId | null = null;
 let busy = false;
@@ -846,9 +846,9 @@ function render(next: PublicState): void {
       : 'Text is saved on this computer as you chat.';
   }
   const message = next.error || next.notice;
-  if (!message) shownNotice = '';
-  if (message && message !== shownNotice) {
-    shownNotice = message;
+  // The same notice can arrive in both a state update and the action result.
+  if (message && next.noticeId > shownNoticeId) {
+    shownNoticeId = next.noticeId;
     toast(message, Boolean(next.error));
   }
   measureProvider();
@@ -1121,15 +1121,19 @@ renameForm.addEventListener('submit', event => {
   if (!id) return;
   void (async () => {
     try {
-      await invoke('rename', { id, title: renameInput.value });
-      selectedRecord = await invoke('read', { id });
-      render(await invoke('state'));
+      await window.justChat.invoke('rename', { id, title: renameInput.value });
+      selectedRecord = await window.justChat.invoke('read', { id });
+      render(await window.justChat.invoke('state'));
       const heading = document.querySelector('.transcript-heading h2');
       if (heading) heading.textContent = selectedRecord.title;
       renameDialog.close();
     } catch (error: unknown) {
-      renameError.textContent = errorText(error);
-      renameInput.focus();
+      if (renameDialog.open) {
+        renameError.textContent = errorText(error);
+        renameInput.focus();
+      } else {
+        toast(errorText(error), true);
+      }
     }
   })();
 });

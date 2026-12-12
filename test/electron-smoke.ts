@@ -52,6 +52,7 @@ import {
 } from './eval-helpers.ts';
 import { editInlineResult, readInlineResult } from './inline-result.ts';
 import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
+import { checkTranscriptNotices } from './notice-check.ts';
 import { checkProviderOverlay } from './provider-overlays.ts';
 import { checkFileAndDiagram } from './provider-ui.ts';
 import { checkWidgetHandoff } from './widget-check.ts';
@@ -3278,6 +3279,7 @@ async function checkSaveRecovery({
   win,
   shellContents,
   archive,
+  refresh,
 }: SmokeContext): Promise<void> {
   await dispatch('new', { provider: CHATGPT_ID });
   await until(() => Boolean(state().current?.verified), 'private chat before reload');
@@ -3368,12 +3370,17 @@ async function checkSaveRecovery({
     return Promise.resolve({ response: answer, checkboxChecked: false });
   };
   try {
+    await dispatch('panel', { id, mode: 'original' });
     for (const stop of ['quit', 'close', 'quit']) {
       const asked = questions;
+      const previousNotice = state().noticeId;
       if (stop === 'quit') app.quit();
       else win.close();
       await until(
-        () => !session.flushPromise && state().error.includes('still updating'),
+        () =>
+          !session.flushPromise &&
+          state().noticeId > previousNotice &&
+          state().error.includes('still updating'),
         'canceled shutdown',
       );
       assert.equal(questions, asked + 1, 'every quit and window close offers a choice');
@@ -3381,8 +3388,26 @@ async function checkSaveRecovery({
       assert.equal(current(), session);
       assert.equal(win.isDestroyed(), false);
       await until(
-        () => evalBool(shellContents, "!document.querySelector('#shell-notice').hidden"),
-        'canceled quit shows the save notice again',
+        () =>
+          evalBool(
+            shellContents,
+            `document.querySelector('#shell-notice.error:not([hidden]) #notice-text')?.textContent.includes('still updating')`,
+          ),
+        `canceled ${stop} shows the save error`,
+      );
+      await evalVoid(shellContents, "document.querySelector('#dismiss-notice').click()");
+      await refresh();
+      assert.ok(await evalBool(shellContents, "document.querySelector('#shell-notice').hidden"));
+    }
+    for (const attempt of [1, 2]) {
+      await evalVoid(page, `window.open('https://example.invalid/', '_blank'); void 0`);
+      await until(
+        () =>
+          evalBool(
+            shellContents,
+            `document.querySelector('#shell-notice:not(.error):not([hidden]) #notice-text')?.textContent.includes('External links')`,
+          ),
+        `blocked link ${String(attempt)} replaces the dismissed save error`,
       );
       await evalVoid(shellContents, "document.querySelector('#dismiss-notice').click()");
     }
@@ -4229,6 +4254,23 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   results.push(
     'Appearance controls persist all three modes, update native chrome, and follow emulated system scheme changes.',
   );
+
+  for (const provider of PROVIDER_IDS) {
+    const record = newConversation(provider);
+    record.title = `Export example for ${provider}`;
+    record.messages = [
+      { role: 'user', content: 'Name a color' },
+      { role: 'assistant', content: 'Blue' },
+    ];
+    await archive.save(record);
+    await refresh();
+    await openSavedChat(context, record);
+    await checkTranscriptNotices(provider, context, until);
+    await dispatch('screen', { screen: 'home' });
+    await archive.remove(record.id);
+    await refresh();
+  }
+  results.push('Each export shows one confirmation and a blank title shows one error in Rename.');
 
   for (const provider of PROVIDER_IDS) {
     await checkInterruptedReplies(provider, context);
