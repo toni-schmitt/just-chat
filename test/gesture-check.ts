@@ -36,6 +36,7 @@ const controls = `
 `;
 
 const rect = z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() });
+const rgb = z.tuple([z.number(), z.number(), z.number()]);
 const buttonSchema = z.object({
   x: z.number(),
   y: z.number(),
@@ -43,6 +44,8 @@ const buttonSchema = z.object({
   selected: z.boolean(),
   initial: z.boolean(),
   contrast: z.number(),
+  bg: rgb,
+  fg: rgb,
   label: rect,
 });
 
@@ -56,8 +59,9 @@ const buttonScript = `(() => {
   range.selectNodeContents(text);
   const label = range.getBoundingClientRect();
   const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
-  function luminance() {
-    const [r, g, b] = [...context.getImageData(0, 0, 1, 1).data].map(c => c / 255).map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const color = () => [...context.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  function luminance(channels) {
+    const [r, g, b] = channels.map(c => c / 255).map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
     return r * 0.2126 + g * 0.7152 + b * 0.0722;
   }
   const layers = [];
@@ -81,14 +85,15 @@ const buttonScript = `(() => {
     }
     paint(el);
   }
-  const bg = luminance();
+  const bg = color();
   context.fillStyle = getComputedStyle(text).color; context.fillRect(0, 0, 1, 1);
-  const fg = luminance();
+  const fg = color();
+  const dark = Math.min(luminance(bg), luminance(fg)), light = Math.max(luminance(bg), luminance(fg));
   const clip = slot.closest('.chat-scroll').getBoundingClientRect();
   return { x, y, selected, initial,
     hit: document.elementFromPoint(x, y) === host && right.contains(root.elementFromPoint(x, y)) &&
       label.left >= clip.left && label.right <= clip.right && label.top >= clip.top && label.bottom <= clip.bottom && label.width > 0 && label.height > 0,
-    contrast: (Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05),
+    bg, fg, contrast: (light + 0.05) / (dark + 0.05),
     label: { x: Math.floor(label.left), y: Math.floor(label.top), width: Math.ceil(label.width), height: Math.ceil(label.height) }
   };
 })()`;
@@ -253,7 +258,7 @@ export async function checkGestureContrast(
   }, 'The painted gesture label did not settle.');
   const failures: string[] = [];
   if (sample.button.contrast < 4.5)
-    failures.push(`Selected gesture label has low contrast: ${String(sample.button.contrast)}`);
+    failures.push(`Selected gesture label has low contrast: ${JSON.stringify(sample)}`);
   if (sample.brightest - sample.darkest < 65)
     failures.push(`Selected label blends into its painted button: ${JSON.stringify(sample)}`);
   if (output && evidence) {

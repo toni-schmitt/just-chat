@@ -173,7 +173,10 @@ export async function checkGestureFixture(context: SmokeContext, until: UntilFn)
   );
   await checkGestureContrast(shell);
   await evalVoid(shell, `gestureLabel.style.setProperty('color', '#aaa', 'important')`);
-  await assert.rejects(checkGestureContrast(shell), /low contrast/);
+  await assert.rejects(
+    checkGestureContrast(shell),
+    /low contrast: .*"bg":\[237,237,237\].*"fg":\[170,170,170\]/,
+  );
   await evalVoid(
     shell,
     'delete window.gestureLabel; delete window.gestureHost; delete window.gestureClicked',
