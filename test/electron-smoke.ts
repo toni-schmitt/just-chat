@@ -3220,14 +3220,13 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     );
     await until(
       () =>
-        evalBool(shellContents, 'document.querySelector("#context-count")?.options.length === 3'),
-      'saved messages available next to the composer',
-    );
-    assert.ok(
-      await evalBool(
-        shellContents,
-        "document.querySelector('#shell-notice').hidden && document.querySelector('#chat-status').textContent === ''",
-      ),
+        evalBool(
+          shellContents,
+          `document.querySelector('#context-count')?.options.length === 3 &&
+           document.querySelector('#shell-notice').hidden &&
+           document.querySelector('#chat-status').textContent === ''`,
+        ),
+      `${provider} shows the saved messages without a warning after verification`,
     );
     await evalVoid(
       shellContents,
