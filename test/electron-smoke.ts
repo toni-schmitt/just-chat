@@ -1955,6 +1955,61 @@ async function checkReadiness(
   ]);
   assert.match(retry.sessionMessages[1]?.content ?? '', /Select a gesture/);
   await retry.pending;
+
+  if (provider === CHATGPT_ID) {
+    // Return to the saved route after the provider has continued the answer.
+    const key = '11111111-2222-4333-8444-111111111111';
+    const route = `history.pushState({}, '', '/c/${key}')`;
+    await evalVoid(retry.contents, route);
+    await until(
+      () => retry.nativeKey === key && retry.routeVerified,
+      'ChatGPT associates the resumed question with its saved route',
+    );
+    await evalVoid(
+      retry.contents,
+      `history.pushState({}, '', '/');
+      window.cachedTurns = Array.from(document.querySelector('#messages').children).slice(-2);
+      document.querySelector('#messages').replaceChildren()`,
+    );
+    await until(
+      () => retry.nativeKey === 'new' && retry.record.id !== id,
+      'ChatGPT opens a new chat before returning to the resumed question',
+    );
+    await evalVoid(
+      retry.contents,
+      `${route};
+      window.cachedTurns[1].textContent = 'Answer continued';
+      document.querySelector('#messages').replaceChildren(...window.cachedTurns)`,
+    );
+    await until(
+      () =>
+        retry.record.id === id &&
+        retry.lastSubmittedStart === -1 &&
+        retry.sessionMessages[1]?.content === 'Answer continued',
+      'ChatGPT updates the cached answer without another send',
+    );
+    assert.equal(retry.sessionMessages[0].content, submitted);
+    await evalVoid(
+      retry.contents,
+      `document.body.insertAdjacentHTML('beforeend', '<div role="alert">Connection interrupted. Waiting for the complete answer</div>')`,
+    );
+    await until(
+      () =>
+        retry.reply.status === 'interrupted' &&
+        evalBool(shell, "document.querySelector('#edit-missing').checkVisibility()"),
+      'ChatGPT offers recovery when the cached answer is interrupted',
+    );
+    assert.equal(state().current?.missingMessage, retryPrompt);
+    await evalVoid(shell, "document.querySelector('#edit-missing').click()");
+    assert.equal(
+      await evalString(shell, "document.querySelector('#chat-draft').value"),
+      retryPrompt,
+    );
+    assert.deepEqual(await evalSchema(retry.contents, 'window.received', z.array(z.string())), [
+      submitted,
+    ]);
+    await retry.pending;
+  }
 }
 
 async function checkReload(

@@ -313,7 +313,13 @@ function requireShellContents(): WebContents {
 
 function editableQuestion(target: LiveSession, text: string): string {
   const first = target.delivery?.retry?.continuation ?? target.continuation;
-  return target.lastSubmittedStart === 0 && first?.text === text ? first.question : text;
+  if (first?.text !== text) return text;
+  // Returning to a cached route restores the turns without a submission index.
+  const index =
+    target.lastSubmittedStart < 0
+      ? target.sessionMessages.findLastIndex(message => message.role === 'user')
+      : target.lastSubmittedStart;
+  return index === 0 ? first.question : text;
 }
 
 function failedTurn(target: LiveSession): EchoRetryState | undefined {
