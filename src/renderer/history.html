@@ -14,16 +14,12 @@
     <script type="module" src="./history.js"></script>
   </head>
   <body class="history-window">
-    <aside id="history" aria-label="Conversation history" inert>
+    <aside id="history" aria-label="History" inert>
       <label class="history-search"
-        ><input
-          id="search"
-          type="search"
-          placeholder="Search history"
-          aria-label="Search local conversations"
+        ><input id="search" type="search" placeholder="Search History" aria-label="Search History"
       /></label>
-      <h2 class="history-heading">Local history <span id="chat-count"></span></h2>
-      <nav id="conversation-list" aria-label="Local conversations"></nav>
+      <h2 class="history-heading">History <span id="chat-count"></span></h2>
+      <nav id="conversation-list" aria-label="Saved chats"></nav>
       <button class="shell-tool history-folder" type="button">Open saved chats folder</button>
     </aside>
   </body>
