@@ -318,7 +318,7 @@ export const historyActionArgsSchema = z.union([
   z.tuple([z.enum(['close', 'folder']), z.undefined().optional()]),
 ]);
 
-export interface HistoryRecordItem {
+interface HistoryRecordItem {
   id: ConversationId;
   title: string;
   updatedAt: string;
