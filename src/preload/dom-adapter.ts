@@ -2885,6 +2885,8 @@ export function createAdapter(
 
   const editorRefusal =
     'The editor couldn’t take the full message. Try fewer lines or send it in parts.';
+  const unreadableDraft =
+    'Just Chat can’t read Claude’s draft. Open Original view, copy what you need, then clear the message box and try again.';
 
   async function send(value: string, expiresAt: number, expectedRouteKey?: string): Promise<void> {
     const startRoute = firstNonEmpty(
@@ -2906,7 +2908,7 @@ export function createAdapter(
     const original = composer();
     if (!original) throw new Error('Just Chat couldn’t find the message box.');
     const previous = readInputValue(original);
-    if (previous === null) throw new Error(editorRefusal);
+    if (previous === null) throw new Error(unreadableDraft);
     const editorState = (): string => {
       if (isHTMLTextAreaElement(original)) return original.value;
       // Claude can hide changes above the rendered tail. Compare the markup
@@ -2929,6 +2931,7 @@ export function createAdapter(
       if (routeStillMatches() && privateState().verified && original === composer()) {
         const current = editorState();
         if (current && current === inserted) fill(previous);
+        else if (readInputValue(original) === null) throw new Error(unreadableDraft);
       }
       throw error;
     }

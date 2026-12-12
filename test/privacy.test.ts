@@ -1693,6 +1693,27 @@ void test('a change outside the rendered tail is neither submitted nor overwritt
   assert.equal(editor.querySelector('p')?.textContent, 'Edited while waiting');
 });
 
+void test('Claude explains how to clear unreadable text after reformatting a refused draft', async () => {
+  const draft = 'Keep this text';
+  const { page, editor, received } = claudeParagraphEditor(draft, input => {
+    const row = input.querySelector('p');
+    assert.ok(row);
+    if (row.textContent === draft) {
+      queueMicrotask(() => {
+        row.innerHTML = '<strong>Keep this text</strong>';
+      });
+    }
+  });
+  const guidance = /Original view.*copy.*clear.*try again/i;
+  await assert.rejects(page.send(draft, Date.now() + 30000), guidance);
+  await assert.rejects(page.send('Shorter', Date.now() + 30000), guidance);
+  assert.equal(editor.querySelector('strong')?.textContent, draft);
+  assert.deepEqual(received, []);
+  editor.replaceChildren();
+  await page.send('Shorter', Date.now() + 30000);
+  assert.deepEqual(received, ['Shorter']);
+});
+
 void test('an expired or incomplete draft stays unsent and a retry inserts the complete text once', async t => {
   const { document, window } = parseHTML(`<html><body>
     <header><h1>Incognito chat</h1></header>
