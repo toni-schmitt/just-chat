@@ -444,7 +444,7 @@ export function restoreSubmittedText(
         // A header alone can confirm prose, but lists need visible items even inside blockquotes.
         if (item.content === draft.slice(0, draft.indexOf('\n'))) {
           const prefix = draft.slice(0, -continuation.question.length);
-          return !/^> (?:(?:You|Assistant): )?[ \t]*(?:>[ \t]*)*(?:[-*+]|\d+[.)])[ \t]/m.test(
+          return !/^> (?:(?:You|Assistant): )?[ \t]*(?:>[ \t]*)*(?:[-*+]|\d+[.)])(?:[ \t]|$)/m.test(
             prefix,
           );
         }
