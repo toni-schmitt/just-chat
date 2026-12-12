@@ -84,7 +84,7 @@ export interface ProviderDomAdapter {
   send(value: string, expiresAt: number, expectedRouteKey?: string): Promise<void>;
   generating(status?: Element | null): boolean;
   generation(status: Element | null): { generating: boolean; stopKey: string };
-  stopKey(target?: EventTarget | null): string;
+  isStopEvent(target: EventTarget | null): boolean;
   stop(key: string, expiresAt: number, expectedRouteKey: string): void;
   interruption(): ProviderStatePayload['interruption'];
   emptyReply(): boolean;
@@ -2742,11 +2742,11 @@ export function createAdapter(
     return candidates.length === 1 ? candidates[0] : undefined;
   }
 
-  function stopKey(target?: EventTarget | null): string {
-    const button = stopButton();
-    if (!button || (target !== undefined && (!isElement(target) || !button.contains(target))))
-      return '';
-    return nodeKey(button);
+  function isStopEvent(target: EventTarget | null): boolean {
+    // Original view already has a target. Only Unified view must choose a single button.
+    if (!isElement(target)) return false;
+    const button = target.closest('button,[role="button"]');
+    return Boolean(button && generationControls().includes(button));
   }
 
   function stop(key: string, expiresAt: number, expectedRouteKey: string): void {
@@ -3060,7 +3060,7 @@ export function createAdapter(
     send,
     generating,
     generation,
-    stopKey,
+    isStopEvent,
     stop,
     interruption,
     emptyReply,

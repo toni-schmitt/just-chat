@@ -904,7 +904,7 @@ if (
         IPC_CHANNELS.providerBlocked,
         'Enable the provider’s native private mode before sending. Saving a chat to provider history is disabled in just-chat.',
       );
-    } else if (event.type === 'click' && state.verified && adapter.stopKey(event.target)) {
+    } else if (event.type === 'click' && state.verified && adapter.isStopEvent(event.target)) {
       // Capture the gesture before the provider removes its button in either view.
       lastState = '';
       ipcRenderer.send(IPC_CHANNELS.providerState, { ...state, stopped: true });

@@ -588,11 +588,40 @@ async function checkInterruptedReplies(
     }
     assert.equal(session.sessionMessages.filter(m => m.content === prompt).length, 1);
   }
-  for (const mode of ['unified', 'original', 'interrupted']) {
+  for (const mode of ['unified', 'original', 'toolbar', 'duplicate', 'interrupted']) {
     const prompt = 'Stop in ' + mode;
     await send(prompt);
     await writing();
-    if (mode === 'original') {
+    if (mode === 'toolbar' || mode === 'duplicate') {
+      await evalVoid(
+        contents,
+        `(() => {
+        const stop = document.querySelector('#native-stop');
+        if (${JSON.stringify(mode)} === 'toolbar') {
+          const toolbar = document.createElement('div');
+          toolbar.setAttribute('role', 'toolbar');
+          document.body.append(toolbar);
+          toolbar.append(stop);
+        } else {
+          const duplicate = stop.cloneNode(true);
+          duplicate.removeAttribute('id');
+          duplicate.onclick = () => window.unrelatedStops++;
+          document.body.append(duplicate);
+          stop.addEventListener('click', () => duplicate.remove());
+        }
+      })()`,
+      );
+      await until(
+        () =>
+          session.generating &&
+          !state().current?.stopKey &&
+          shell(
+            "document.querySelector('#stop-reply').hidden && !document.querySelector('.typing-row').hidden",
+          ),
+        `${provider} keeps writing without clicking a ${mode} button`,
+      );
+    }
+    if (mode === 'original' || mode === 'toolbar' || mode === 'duplicate') {
       await click('[data-action="view-mode"][data-mode="original"]');
       await until(() => session.panel === 'original', 'Original opens');
       await evalVoid(contents, "document.querySelector('#native-stop').click()");

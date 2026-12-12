@@ -1068,7 +1068,7 @@ void test('the notice scan stops before reading an entire conversation wrapper',
 void test('a Stop button in a toolbar can signal generation without exposing a click', () => {
   const { adapter } = create(CLAUDE_ID, '<div role="toolbar"><button>Stop response</button></div>');
   assert.equal(adapter.generating(), true);
-  assert.equal(adapter.stopKey(), '');
+  assert.equal(adapter.generation(null).stopKey, '');
 });
 
 void test('unrelated Stop buttons neither block Send nor receive a reply click', () => {
@@ -1085,7 +1085,7 @@ void test('unrelated Stop buttons neither block Send nor receive a reply click',
     );
     for (const button of document.querySelectorAll('button')) {
       button.addEventListener('click', () => assert.fail('Unexpected click'));
-      assert.equal(adapter.stopKey(button), '', provider);
+      assert.equal(adapter.isStopEvent(button), false, provider);
     }
     assert.deepEqual(adapter.generation(null), { generating: false, stopKey: '' }, provider);
   }
@@ -1108,7 +1108,7 @@ void test('a toolbar signal does not hide the single safe reply control', () => 
   });
   const { generating, stopKey } = adapter.generation(null);
   assert.ok(generating && stopKey);
-  assert.equal(adapter.stopKey(toolbar), '');
+  assert.equal(adapter.isStopEvent(toolbar), true);
   adapter.stop(stopKey, Date.now() + 1000, 'new');
   assert.ok(clicked);
   native.remove();
@@ -1125,8 +1125,9 @@ void test('a bare ChatGPT Stop must belong to the prompt form', () => {
     <form><textarea id="prompt-textarea"></textarea><button id="reply">Stop</button></form>
     <form><button id="audio">Stop</button></form>`,
   );
-  assert.ok(adapter.stopKey(mustSelect(document, '#reply')));
-  assert.equal(adapter.stopKey(mustSelect(document, '#audio')), '');
+  assert.ok(adapter.generation(null).stopKey);
+  assert.ok(adapter.isStopEvent(mustSelect(document, '#reply')));
+  assert.equal(adapter.isStopEvent(mustSelect(document, '#audio')), false);
   mustSelect(document, '#reply').remove();
   assert.equal(adapter.generating(), false);
 });
@@ -1145,10 +1146,10 @@ void test('Stop only clicks the same enabled provider control on the verified ro
   native.addEventListener('click', () => {
     clicks++;
   });
-  const key = adapter.stopKey();
+  const key = adapter.generation(null).stopKey;
   assert.ok(key);
-  assert.equal(adapter.stopKey(mustSelect(document, '#native span')), key);
-  assert.equal(adapter.stopKey(mustSelect(document, 'div button')), '');
+  assert.equal(adapter.isStopEvent(mustSelect(document, '#native span')), true);
+  assert.equal(adapter.isStopEvent(mustSelect(document, 'div button')), false);
   const stop = () => {
     adapter.stop(key, Date.now() + 1000, 'new');
   };
@@ -1168,13 +1169,15 @@ void test('Stop only clicks the same enabled provider control on the verified ro
   const duplicate = native.cloneNode(true);
   document.body.append(duplicate);
   assert.equal(adapter.generating(), true);
-  assert.equal(adapter.stopKey(), '');
+  assert.equal(adapter.generation(null).stopKey, '');
+  assert.equal(adapter.isStopEvent(duplicate), true);
+  assert.equal(adapter.isStopEvent(native), true);
   assert.throws(stop);
   document.body.removeChild(duplicate);
   native.replaceWith(native.cloneNode(true));
-  assert.notEqual(adapter.stopKey(), key);
+  assert.notEqual(adapter.generation(null).stopKey, key);
   assert.throws(stop);
-  const current = adapter.stopKey();
+  const current = adapter.generation(null).stopKey;
   mustSelect(document, 'header').remove();
   assert.throws(() => {
     adapter.stop(current, Date.now() + 1000, 'new');
