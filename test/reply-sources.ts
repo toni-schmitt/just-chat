@@ -119,6 +119,7 @@ export async function checkReplySources(
       if (provider === GEMINI_ID) {
         await checkGeminiEditor(session, shellContents, dispatch, until);
         await checkSourceLinks(session, shellContents, until, opened);
+        await checkGeminiChip(session, shellContents, until, opened);
         opened.length = 0;
         await evalVoid(contents, "window.open('https://example.org/blocked'); void 0");
         await until(
@@ -310,4 +311,93 @@ async function checkSourceLinks(
   assert.deepEqual(opened, [url]);
   assert.equal(await evalNumber(contents, 'window.forwarded'), 0);
   assert.equal(await evalNumber(contents, 'window.toggles'), 2);
+}
+
+async function checkGeminiChip(
+  session: LiveSession,
+  shellContents: SmokeContext['shellContents'],
+  until: UntilFn,
+  opened: string[],
+): Promise<void> {
+  const { contents } = session;
+  const url = 'https://example.org/releases';
+  const chip = `${widget}?.querySelector('button[data-jc-source-chip]')`;
+  const dialog = `${widget}?.querySelector('dialog.reply-links[open]')`;
+  opened.length = 0;
+  await evalVoid(
+    contents,
+    `(() => {
+    const answer = document.querySelector('#messages').lastElementChild;
+    answer.innerHTML = '<message-content><p><response-element><link-block><a href="${url}">Node.js Releases page</a></link-block></response-element></p>' +
+      '<p><sources-carousel-inline><source-inline-chip></source-inline-chip></sources-carousel-inline></p>' +
+      '<p><a href="${url}">Same page</a><a href="https://user@example.org/">Unsupported</a></p></message-content>';
+    // Insert the block separately so the HTML parser doesn't close the paragraph before it.
+    answer.querySelector('source-inline-chip').innerHTML = '<div class="source-inline-chip-container luminous-sources">' +
+      '<button aria-haspopup="dialog" aria-expanded="false" aria-label="Node.js">Node.js</button></div>';
+    answer.querySelector('button').onclick = () => { window.forwarded++; };
+  })()`,
+  );
+  await until(
+    () => evalBool(shellContents, `${chip}?.checkVisibility()`),
+    'Gemini shows the source chip',
+  );
+  shellContents.debugger.attach();
+  try {
+    await shellContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', {
+      enabled: true,
+    });
+    const enter = async () => {
+      for (const type of ['keyDown', 'keyUp']) {
+        await shellContents.debugger.sendCommand('Input.dispatchKeyEvent', {
+          type,
+          key: 'Enter',
+          code: 'Enter',
+          windowsVirtualKeyCode: 13,
+          text: type === 'keyDown' ? '\r' : '',
+        });
+      }
+    };
+    await evalVoid(shellContents, `${chip}.focus()`);
+    await enter();
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `${dialog}?.checkVisibility() && ${dialog}.querySelectorAll('a').length === 1 &&
+      ${widget}.activeElement === ${dialog}.querySelector('a') && ${dialog}.querySelector('a').textContent.includes('Node.js Releases page')`,
+        ),
+      'the chip lists only distinct links from its own reply',
+    );
+    assert.deepEqual(opened, []);
+    await enter();
+    await until(
+      () =>
+        opened.length > 0 &&
+        evalBool(shellContents, `!${dialog} && ${widget}.activeElement === ${chip}`),
+      'choosing a link returns focus to the chip',
+    );
+    assert.deepEqual(opened, [url]);
+  } finally {
+    shellContents.debugger.detach();
+  }
+  await evalVoid(
+    contents,
+    'document.querySelectorAll(\'#messages > :last-child a[href="https://example.org/releases"]\').forEach(link => link.remove())',
+  );
+  await until(
+    () =>
+      evalBool(shellContents, `${chip}?.checkVisibility() && !${widget}.querySelector('a[href]')`),
+    'the reply has no eligible links',
+  );
+  await evalVoid(shellContents, `${chip}.click()`);
+  assert.ok(
+    await evalBool(
+      shellContents,
+      `${dialog}?.innerText.includes('Original view') && !${dialog}.querySelector('a')`,
+    ),
+  );
+  await evalVoid(shellContents, `${dialog}.querySelector('button').click()`);
+  assert.equal(await evalNumber(contents, 'window.forwarded'), 0);
+  assert.deepEqual(opened, [url]);
+  assert.equal(session.panel, 'inline');
 }

@@ -131,6 +131,15 @@ if (
   let nextLayoutAt = 0;
 
   const widgetIds = createWidgetIdRegistry();
+  if (provider === GEMINI_ID) {
+    widgetIds.sourceChip = node =>
+      node.ownerDocument === document &&
+      node.matches(
+        'sources-carousel-inline source-inline-chip .source-inline-chip-container button[aria-haspopup="dialog"]',
+      ) &&
+      !node.closest('a[href]') &&
+      !node.querySelector('a[href]');
+  }
   widgetIds.fileCardInfo = node =>
     node.ownerDocument === document ? adapter.fileCardInfo(node) : null;
   widgetIds.standardProse = node =>

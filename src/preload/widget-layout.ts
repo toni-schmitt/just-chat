@@ -81,6 +81,7 @@ export interface WidgetIdRegistry {
   watchShadow?: (root: ShadowRoot) => void;
   fileCardInfo?: (node: Element) => FileCardInfo | null;
   standardProse?: (node: Element) => boolean;
+  sourceChip?: (node: Element) => boolean;
 }
 
 export function createWidgetIdRegistry(): WidgetIdRegistry {
@@ -764,6 +765,7 @@ export function collectWidget(
     if (node.hasAttribute('data-jc-border')) item.jcBorder = true;
     if (node.hasAttribute('data-jc-control-default')) item.jcDefaultControl = true;
     if (ids.standardProse?.(node)) item.standardProse = true;
+    if (tag === 'button' && ids.sourceChip?.(node)) item.sourceChip = true;
     const glyph = glyphImage(node, css);
     if (glyph) item.glyph = glyph;
     if (isHTMLOptionElement(node)) item.selected = node.selected;

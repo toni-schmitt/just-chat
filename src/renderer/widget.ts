@@ -147,6 +147,10 @@ export function paintWidget(
       [data-standard-prose] summary{font-weight:550!important;color:var(--text)!important}
       .jc-citation{display:inline-flex!important;align-items:center!important;gap:3px!important;background:var(--still-wash)!important;color:var(--still-ink)!important;border-radius:6px!important;padding:1px 6px!important;font-size:.82em!important;font-weight:500!important;line-height:1.45!important;text-decoration:none!important;border:0!important}
       .jc-citation:hover{filter:brightness(.94)}
+      .reply-links{width:min(420px,90vw);max-height:70vh;padding:18px;border:1px solid var(--border);border-radius:12px;background:var(--still-surface);color:var(--text);box-shadow:0 12px 40px var(--shadow);font:14px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
+      .reply-links::backdrop{background:var(--backdrop)}
+      .reply-links a{display:block;color:var(--still-ink);padding-block:6px}
+      .reply-links button{display:block;margin:12px 0 0 auto;padding:6px 12px;border:1px solid var(--border);border-radius:7px;background:var(--surface);color:var(--text)}
       .jc-code{border:1px solid var(--border);border-radius:10px;overflow:hidden;margin:12px 0;background:var(--surface)}
       .jc-code-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;background:var(--subtle);border-bottom:1px solid var(--border);font:500 12px/1.4 System,-apple-system,sans-serif;color:var(--muted)}
       .jc-code-lang{text-transform:lowercase;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -211,7 +215,7 @@ export function paintWidget(
   }
 
   const actions = new Map<Element, number>();
-  const links = new Set<Element>();
+  const links = new Set<HTMLAnchorElement>();
   // Styles are shared among many nodes in one snapshot. Keep their signatures
   // on the local elements so a streamed text change doesn't rewrite every box.
   const styles = layout.styles.map(values => ({ values, signature: JSON.stringify(values) }));
@@ -298,6 +302,7 @@ export function paintWidget(
     if (
       existing instanceof Element &&
       existing.localName === tag &&
+      existing.hasAttribute('data-jc-source-chip') === (item.sourceChip === true) &&
       !existing.classList.contains('jc-code')
     ) {
       el = existing;
@@ -536,10 +541,66 @@ export function paintWidget(
     if (imageButton && !el.getAttribute('aria-label')) {
       el.setAttribute('aria-label', 'Open image');
     }
+    if (
+      el instanceof HTMLButtonElement &&
+      item.sourceChip &&
+      !el.closest('[data-embedded-widget]')
+    ) {
+      el.setAttribute('data-jc-source-chip', '');
+      el.title = 'Show links in this reply';
+      el.setAttribute('aria-label', [el.textContent.trim(), el.title].filter(Boolean).join('. '));
+      el.setAttribute('aria-haspopup', 'dialog');
+      el.removeAttribute('aria-expanded');
+    }
     return el;
   }
 
   patch(shadow, shadow.firstChild, layout.tree, 0);
+
+  // Gemini's chip has no URL. Let the reader choose from this reply's links
+  // without guessing which destination belongs to the chip.
+  function showReplyLinks(): void {
+    if (shadow.querySelector('.reply-links[open]')) return;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'reply-links';
+    const title = document.createElement('strong');
+    title.textContent = 'Links in this reply';
+    dialog.setAttribute('aria-label', title.textContent);
+    dialog.append(title);
+    const dismiss = () => {
+      dialog.close();
+    };
+    const seen = new Set<string>();
+    for (const anchor of links) {
+      if (anchor.closest('[data-embedded-widget]')) continue;
+      const url = sourceURL(anchor.getAttribute('href'));
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      const link = document.createElement('a');
+      link.href = url;
+      link.textContent = [anchor.textContent.trim(), new URL(url).hostname]
+        .filter(Boolean)
+        .join(' · ');
+      link.onclick = anchor.onclick;
+      link.addEventListener('click', dismiss);
+      dialog.append(link);
+    }
+    if (!seen.size) {
+      const empty = document.createElement('p');
+      empty.textContent = 'No links are available here. Check the reply in Original view.';
+      dialog.append(empty);
+    }
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.textContent = 'Close';
+    close.onclick = dismiss;
+    dialog.append(close);
+    dialog.onclose = () => {
+      dialog.remove();
+    };
+    shadow.append(dialog);
+    dialog.showModal();
+  }
 
   function openDiagramModal(el: HTMLElement, diagram: Element): void {
     const dialog = document.createElement('dialog');
@@ -630,7 +691,21 @@ export function paintWidget(
     const path = event.composedPath();
     // Links can also have tabindex or sit inside a button. Only the local
     // link handler may open them, even when it rejects the destination.
-    if (path.some(node => node instanceof Element && links.has(node))) return;
+    if (path.some(node => node instanceof HTMLAnchorElement && links.has(node))) return;
+    const chip = path.find(
+      node => node instanceof HTMLButtonElement && node.hasAttribute('data-jc-source-chip'),
+    );
+    if (chip instanceof HTMLButtonElement) {
+      if (
+        event.type === 'click' &&
+        !chip.disabled &&
+        chip.getAttribute('aria-disabled') !== 'true'
+      ) {
+        event.preventDefault();
+        showReplyLinks();
+      }
+      return;
+    }
     const largePhoto = (node: Element | undefined): HTMLImageElement | null => {
       if (!node || node.closest('a[href], dialog')) return null;
       const imgs: HTMLImageElement[] =
