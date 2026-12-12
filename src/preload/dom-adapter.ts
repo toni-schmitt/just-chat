@@ -7,6 +7,7 @@ import {
   type ComposerControl,
   type ComposerControlKind,
   type ComposerControlOption,
+  type ProviderOverlay,
   type SnapshotAssistantMessage,
   type SnapshotMessage,
 } from '../shared/models.ts';
@@ -35,6 +36,7 @@ import { readAnswer } from './provider-answer.ts';
 interface PrivateStateInfo {
   readonly verified: boolean;
   readonly evidence: string;
+  readonly overlay?: ProviderOverlay;
 }
 
 export interface FileCardInfo {
@@ -126,9 +128,11 @@ export function createAdapter(
     const style = win.getComputedStyle?.(node);
     return !style || (style.display !== 'none' && style.visibility !== 'hidden');
   };
+  const chatContent = `${messageSelector}, article[data-testid^="conversation-turn"], [contenteditable="true"], textarea, [data-just-chat-result]`;
+  const viewerHeader = 'header[data-viewer-density][data-testid]';
   const chrome = (node: Element): boolean =>
     !node.closest(
-      `${messageSelector}, article[data-testid^="conversation-turn"], [contenteditable="true"], textarea, dialog, [role="dialog"], [aria-modal="true"], [data-just-chat-result]`,
+      `${chatContent}, ${viewerHeader}, dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]`,
     );
   const all = (selector: string): Element[] => [...doc.querySelectorAll(selector)].filter(visible);
   const firstMatching = (selectors: readonly string[]): Element | undefined => {
@@ -412,12 +416,54 @@ export function createAdapter(
         return { verified: true, evidence: text(label) };
       }
     }
+    return unverifiedState();
+  }
+
+  // An overlay can explain a missing private mode indicator, never replace it.
+  function unverifiedState(): PrivateStateInfo {
+    const buttonLabel = (el: Element): string =>
+      firstNonEmpty(el.getAttribute('aria-label'), getElementTitle(el), text(el)).trim();
+    if (provider === CHATGPT_ID) {
+      // The narrow spreadsheet viewer can show just its header and download action.
+      const viewer =
+        all(viewerHeader).some(header => !header.closest(chatContent)) ||
+        all('button, [role="button"]').some(
+          button => !button.closest(chatContent) && /^close viewer$/i.test(buttonLabel(button)),
+        );
+      if (viewer) return { verified: false, overlay: 'file-viewer', evidence: 'File viewer open' };
+    }
+    if (provider === CLAUDE_ID) {
+      for (const dialog of all(
+        'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]',
+      )) {
+        if (
+          dialog.closest(chatContent) ||
+          !/download\s+file/i.test(`${dialog.getAttribute('aria-label') ?? ''} ${text(dialog)}`)
+        )
+          continue;
+        const buttons = [...dialog.querySelectorAll('button, [role="button"]')]
+          .filter(visible)
+          .map(buttonLabel);
+        if (
+          buttons.some(label => /^cancel$/i.test(label)) &&
+          buttons.some(label => /^download$/i.test(label))
+        ) {
+          return {
+            verified: false,
+            overlay: 'download-confirmation',
+            evidence: 'Download pending',
+          };
+        }
+      }
+    }
     return { verified: false, evidence: 'Waiting for a native private-mode indicator' };
   }
 
   function enablePrivate(): boolean {
     deferAnnouncement();
-    if (privateState().verified) return true;
+    const state = privateState();
+    if (state.verified) return true;
+    if (state.overlay) return false;
     if (announcementButton()) return false;
     if (provider === GEMINI_ID) {
       const signedOut = all('button, a, [role="button"]').some(

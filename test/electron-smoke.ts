@@ -46,6 +46,7 @@ import {
   evalVoid,
 } from './eval-helpers.ts';
 import { editInlineResult, readInlineResult } from './inline-result.ts';
+import { checkProviderOverlay } from './provider-overlays.ts';
 import { checkFileAndDiagram } from './provider-ui.ts';
 import { checkWidgetHandoff } from './widget-check.ts';
 
@@ -1281,6 +1282,13 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   results.push(
     'Appearance controls persist all three modes, update native chrome, and follow emulated system scheme changes.',
   );
+
+  for (const choice of ['Close viewer', 'Cancel', 'Download'] as const) {
+    await checkProviderOverlay(context, until, choice);
+    results.push(
+      `${choice} in Original view preserves the draft and allows a follow-up after verification.`,
+    );
+  }
 
   await checkRepeatedReplyControls({ dispatch, current, archive });
   await checkSavedRepeat({ dispatch, current });
