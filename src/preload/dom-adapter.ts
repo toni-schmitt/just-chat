@@ -2650,9 +2650,19 @@ export function createAdapter(
     const notices =
       '[role="alert"], [role="status"], [aria-live], [data-testid*="error" i], [data-test-id*="error" i], simple-snack-bar';
     const retry = provider === GEMINI_ID ? ',button,[role="button"]' : '';
-    for (const node of doc.querySelectorAll(`${notices}, p, span, div${retry}`)) {
-      if (node.childElementCount > 4 || node.textContent.length > 200) continue;
-      const label = cleanUI(node.textContent);
+    const controls = notices + retry;
+    for (const node of doc.querySelectorAll(`${controls}, p, span, div`)) {
+      if (node.childElementCount > 4) continue;
+      // Only explicit notices and controls need text from nested elements.
+      const first = node.firstChild;
+      const raw =
+        node.childElementCount && node.matches(controls)
+          ? node.textContent
+          : isTextNode(first)
+            ? first.data
+            : '';
+      if (!raw || raw.length > 200) continue;
+      const label = cleanUI(raw);
       const lost =
         /^(?:checking for a response[.…]*|connection interrupted[.\s]+waiting for the complete answer[.…]*|you appear to be offline\b.*)$/i.test(
           label,
