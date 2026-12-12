@@ -531,7 +531,13 @@ async function checkInterruptedReplies(
   assert.ok(session);
   const { contents } = session;
   const ready = () => session.verified && session.composerReady && !session.loading;
-  await until(ready, `${provider} is ready for interruptions`);
+  await until(
+    () =>
+      ready() &&
+      shell(`document.querySelector('#chat-draft')?.checkVisibility() &&
+        document.querySelector('#chat-status')?.textContent === ''`),
+    `${provider} renders the ready composer before the first interruption test`,
+  );
   await evalVoid(
     contents,
     `
