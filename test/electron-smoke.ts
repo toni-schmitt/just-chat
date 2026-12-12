@@ -660,8 +660,29 @@ async function checkInterruptedReplies(
   }
   for (const mode of ['unified', 'original', 'toolbar', 'nested', 'duplicate', 'interrupted']) {
     const prompt = 'Stop in ' + mode;
+    const holdFollowUp = mode === 'original' && provider === CLAUDE_ID;
+    if (holdFollowUp) await evalVoid(contents, 'window.holdSend = true');
     await send(prompt);
+    if (holdFollowUp) {
+      await until(
+        async () =>
+          (await evalBool(contents, "typeof window.resumeSend === 'function'")) &&
+          shell(`document.querySelector('#reply-state').textContent === 'Waiting for a reply' &&
+            Array.from(document.querySelectorAll('.current-task')).at(-1)?.textContent === 'Reply stopped' &&
+            !document.querySelector('.reply-activity.active')`),
+        'Claude keeps the previous stopped status while waiting for the next prompt',
+      );
+      await evalVoid(contents, 'window.resumeSend()');
+    }
     await writing();
+    if (holdFollowUp) {
+      assert.ok(
+        await shell(
+          "Array.from(document.querySelectorAll('.current-task')).at(-2)?.textContent === 'Reply stopped'",
+        ),
+        'Claude gives the next reply its own activity row',
+      );
+    }
     const nativeOnly = mode === 'toolbar' || mode === 'nested' || mode === 'duplicate';
     if (nativeOnly) {
       await evalVoid(

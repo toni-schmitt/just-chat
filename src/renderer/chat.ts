@@ -458,9 +458,12 @@ export function createChat(
   ): HTMLDetailsElement | null {
     if (!chat || !provider) return null;
     const promptIndex = displayed.findLastIndex(message => message.role === 'user');
-    // Saved turns belong to the History section. Wait for a live question
-    // before placing its activity row in the new chat.
-    if (chat.baselineCount && promptIndex < chat.baselineCount) {
+    // Wait for this question before placing activity. The previous turn may
+    // be in History or have a stopped reply that should keep its own status.
+    if (
+      (chat.baselineCount && promptIndex < chat.baselineCount) ||
+      ((pending || chat.sending) && promptIndex < echoIndex)
+    ) {
       stopActivity(false);
       return null;
     }
@@ -802,6 +805,7 @@ export function createChat(
       displayedControls = [];
       composerMissingAt = 0;
       echo = null;
+      echoIndex = 0;
       restored = '';
       failedText = '';
       closeControlMenu();
