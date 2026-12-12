@@ -1051,6 +1051,18 @@ void test('reply notices can start with icons and span inline elements without a
   }
 });
 
+void test('the notice scan skips ordinary paragraphs in earlier turns', () => {
+  const { document, adapter } = create(
+    CHATGPT_ID,
+    `
+    <article data-turn="assistant"><p id="old">Earlier reply</p></article>
+    <article data-turn="assistant"><div role="alert">Connection interrupted. Waiting for the complete answer</div></article>`,
+  );
+  const old = mustSelect(document, '#old');
+  Object.defineProperty(old, 'firstChild', { get: () => assert.fail('Read an old paragraph') });
+  assert.equal(adapter.interruption(), 'reply');
+});
+
 void test('the notice scan stops before reading an entire conversation wrapper', () => {
   const { document, adapter } = create(
     CHATGPT_ID,

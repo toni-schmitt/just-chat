@@ -2796,8 +2796,11 @@ export function createAdapter(
     const notices =
       '[role="alert"], [role="status"], [aria-live], [data-testid*="error" i], [data-test-id*="error" i], simple-snack-bar';
     const retry = provider === GEMINI_ID ? ',button,[role="button"]' : '';
+    // Inside turns only explicit alerts, statuses and retry controls can be notices.
+    const turn = `:is(${messageSelector})`;
+    const outsideTurns = `:is(p,span,div):not(${turn}, ${turn} *)`;
     let pageNotice = false;
-    for (const node of doc.querySelectorAll(`${notices}${retry}, p, span, div`)) {
+    for (const node of doc.querySelectorAll(`${notices}${retry}, ${outsideTurns}`)) {
       if (node.childElementCount > 4) continue;
       const label = noticeText(node);
       if (!label) continue;
