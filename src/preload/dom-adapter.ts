@@ -3,6 +3,7 @@ import { CHATGPT_ID, CLAUDE_ID, GEMINI_ID, MISTRAL_ID, type ProviderId } from '.
 import { nativeConversationKey } from '../shared/providers.ts';
 import { firstNonEmpty, matchesSubmittedText } from '../shared/strings.ts';
 import {
+  DELIVERY_TIMEOUT_MS,
   type ComposerControl,
   type ComposerControlKind,
   type ComposerControlOption,
@@ -508,14 +509,29 @@ export function createAdapter(
   }
 
   const keys = new WeakMap<Element, string>();
-  let submission: { text: string; existing: WeakSet<Element> } | undefined;
+  let submission:
+    | {
+        text: string;
+        existing: WeakSet<Element>;
+        last: Element | undefined;
+        expiresAt: number;
+      }
+    | undefined;
   let sequence = 0;
   let liveNodes = new Map<string, Element>();
   const documentKey = win.crypto?.randomUUID?.() ?? String(Math.random());
   function observeSend(): void {
     const input = composer();
     const text = input && readInputValue(input);
-    if (text) submission = { text, existing: new WeakSet(messageNodes()) };
+    if (!text || generating()) return;
+    const nodes = messageNodes();
+    // Only the next delivery window can belong to this gesture.
+    submission = {
+      text,
+      existing: new WeakSet(nodes),
+      last: nodes.at(-1),
+      expiresAt: Date.now() + DELIVERY_TIMEOUT_MS,
+    };
   }
 
   function nodeKey(node: Element): string {
@@ -1888,24 +1904,20 @@ export function createAdapter(
         disjointAssistant: disjointNodes.has(node),
       });
     }
+    if (submission && Date.now() >= submission.expiresAt) submission = undefined;
     if (withKeys && submission) {
-      // Pages without native IDs can replace all their DOM nodes. Only mark a
-      // new prompt as a distinct submission when we saw the send gesture.
       const index = result.findLastIndex(m => m.role === 'user');
       const message = result[index];
       const node = resultNodes[index];
-      if (
-        node &&
-        message &&
-        !submission.existing.has(node) &&
-        matchesSubmittedText(message.content, submission.text)
-      ) {
-        // A provider can ignore Enter and leave the draft in the composer.
-        const input = composer();
+      if (node && message && !submission.existing.has(node)) {
+        // Clearing the draft doesn't prove the provider accepted it. Look for
+        // a prompt after the old last row or a reply that just started.
+        const last = submission.last;
+        const appended = last && resultNodes.slice(0, index).includes(last);
         if (
           message.turnKey === keys.get(node) &&
-          input &&
-          !matchesSubmittedText(readInputValue(input), submission.text)
+          matchesSubmittedText(message.content, submission.text) &&
+          (appended || generating())
         ) {
           message.turnKey = `${documentKey}/sent/${String(++sequence)}`;
           keys.set(node, message.turnKey);

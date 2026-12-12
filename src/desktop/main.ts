@@ -62,6 +62,7 @@ import {
 } from '../shared/ipc.ts';
 import {
   composerControlKindSchema,
+  DELIVERY_TIMEOUT_MS,
   MAX_CONVERSATION_MESSAGES,
   MAX_CONVERSATION_TEXT,
   type AppScreen,
@@ -4333,7 +4334,7 @@ const actionHandlers: ActionHandlers = {
           delivery.missing = true;
           target.sending = false;
           publish();
-        }, 12000);
+        }, DELIVERY_TIMEOUT_MS);
       }
     }
     return publicState();

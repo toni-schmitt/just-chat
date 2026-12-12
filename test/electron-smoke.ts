@@ -424,6 +424,44 @@ async function checkRepeatedReplyControls({
   assert.ok(session.liveKeys[1] && session.liveKeys[3], 'restored replies have live controls');
   assert.notEqual(session.liveKeys[1], session.liveKeys[3]);
   assert.notEqual(session.liveKeys[3], lastKey);
+
+  // The provider accepts another repeat before clearing the composer. It then
+  // replaces all the nodes while the new prompt is still waiting for a reply.
+  await evalVoid(
+    contents,
+    `(() => {
+    const input = document.querySelector('textarea,[contenteditable]');
+    if ('value' in input) input.value = 'Same'; else input.textContent = 'Same';
+    const button = document.querySelector('[aria-label="Send message"]');
+    button.onclick = () => document.querySelector('#messages').insertAdjacentHTML(
+      'beforeend', '<user-query>Same</user-query>');
+    button.click();
+  })()`,
+  );
+  await until(() => session.record.messages.length === 5, 'the repeat is saved before its reply');
+  assert.match(session.turnKeys[4] ?? '', /\/sent\//);
+  await session.pending;
+  assert.equal((await archive.get(id)).messages.length, 5);
+  await evalVoid(
+    contents,
+    `(() => {
+    const input = document.querySelector('textarea,[contenteditable]');
+    if ('value' in input) input.value = ''; else input.textContent = '';
+    document.querySelector('#messages').innerHTML =
+      '<user-query>Same</user-query><model-response><message-content>Reply</message-content></model-response>';
+  })()`,
+  );
+  await until(
+    () => session.lastRawSnapshotTranscript?.[1]?.[1] === 'Reply',
+    'the new reply arrives',
+  );
+  const complete = (await dispatch('read', { id })).messages;
+  assert.deepEqual(
+    complete.map(m => m.content),
+    ['Same', 'OK', 'Same', 'OK', 'Same', 'Reply'],
+  );
+  assert.deepEqual(Object.keys(session.liveKeys), ['5']);
+  assert.deepEqual((await archive.get(id)).messages, complete);
 }
 
 async function checkReload(

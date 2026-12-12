@@ -273,39 +273,82 @@ void test('Claude keeps prompt and reply identities when spacers replace earlier
   );
 });
 
-void test('a send on a page without message IDs distinguishes a repeat from a remount', () => {
+function repeatedQuestion() {
   const { document, window } = parseHTML(`<html><body>
     <div contenteditable="true" role="textbox">Same question</div>
     <div id="thread"></div></body></html>`);
-  const page = createAdapter(CLAUDE_ID, document, adapterWindow(window));
+  const page = createAdapter(GEMINI_ID, document, adapterWindow(window));
   const thread = document.querySelector('#thread');
-  assert.ok(thread);
+  const input = document.querySelector('[role="textbox"]');
+  assert.ok(thread && input);
+  const exchange =
+    '<user-query>Same question</user-query><model-response><message-content>Same answer</message-content></model-response>';
   const render = () => {
-    thread.innerHTML =
-      '<div data-testid="user-message">Same question</div><div data-testid="assistant-message">Same answer</div>';
+    thread.innerHTML = exchange;
     return page.messages(true);
   };
   const first = render();
-  const remount = render();
-  assert.equal(mergeSessionMessages(first, remount).length, 2);
-  const input = document.querySelector('[role="textbox"]');
-  assert.ok(input);
+  const startReply = () => {
+    const stop = document.createElement('button');
+    stop.setAttribute('aria-label', 'Stop generating');
+    document.body.append(stop);
+    return stop;
+  };
+  return { page, first, input, thread, exchange, render, startReply };
+}
+
+void test('an ignored send and a changed draft do not turn an old prompt into a repeat', () => {
+  for (const draft of ['', 'Different', 'Same question']) {
+    const { page, first, input, render } = repeatedQuestion();
+    page.observeSend();
+    page.messages(true);
+    input.textContent = draft;
+    const remount = render();
+    assert.equal(mergeSessionMessages(first, remount).length, 2);
+    input.textContent = '';
+    assert.equal(mergeSessionMessages(remount, render()).length, 2);
+  }
+});
+
+void test('a new generation identifies a repeat even before the composer clears or returns', () => {
+  for (const state of ['filled', 'absent', 'cleared']) {
+    const { page, first, input, render, startReply } = repeatedQuestion();
+    page.observeSend();
+    if (state === 'absent') input.remove();
+    if (state === 'cleared') input.textContent = '';
+    const stop = startReply();
+    const repeated = render();
+    assert.equal(mergeSessionMessages(first, repeated).length, 4, state);
+    input.textContent = '';
+    stop.remove();
+    assert.deepEqual(page.messages(true), repeated);
+  }
+});
+
+void test('pressing Enter during an existing reply does not identify a new send', () => {
+  const { page, first, input, render, startReply } = repeatedQuestion();
+  startReply();
   page.observeSend();
-  const ignored = render();
-  assert.equal(mergeSessionMessages(remount, ignored).length, 2, 'the draft was never sent');
   input.textContent = '';
-  const afterClear = render();
-  assert.equal(
-    mergeSessionMessages(ignored, afterClear).length,
-    2,
-    'clearing a draft is not a send',
-  );
-  input.textContent = 'Same question';
+  assert.equal(mergeSessionMessages(first, render()).length, 2);
+});
+
+void test('a send gesture expires before an unrelated generation', t => {
+  const { page, first, render, startReply } = repeatedQuestion();
+  const clock = t.mock.method(Date, 'now', () => 1000);
   page.observeSend();
-  input.textContent = '';
-  const repeated = render();
-  assert.equal(mergeSessionMessages(afterClear, repeated).length, 4);
-  assert.deepEqual(page.messages(true), repeated);
+  clock.mock.mockImplementation(() => 14000);
+  startReply();
+  assert.equal(mergeSessionMessages(first, render()).length, 2);
+});
+
+void test('a prompt appended after the previous reply identifies a fast repeat', () => {
+  const { page, thread, exchange } = repeatedQuestion();
+  page.observeSend();
+  thread.insertAdjacentHTML('beforeend', exchange);
+  const turns = page.messages(true);
+  assert.match(turns[2]?.turnKey ?? '', /\/sent\//);
+  assert.deepEqual(page.messages(true), turns);
 });
 
 void test('ChatGPT combines streamed blocks and detects their HTML file action', () => {
