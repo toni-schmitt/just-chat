@@ -135,8 +135,15 @@
 .chat-table table {
   border-collapse: collapse;
   width: 100%;
+  overflow-wrap: normal;
   font-size: 14px;
   line-height: 1.5;
+}
+.chat-table > table:has(tr > :nth-child(6)) {
+  min-width: max-content;
+}
+.chat-table > table:has(tr > :nth-child(6)) :is(th, td) {
+  max-width: 24rem;
 }
 .chat-table th {
   font-size: 12px;

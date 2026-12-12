@@ -53,6 +53,7 @@ export interface WidgetTreeElement {
   file?: string | undefined;
   fileMeta?: string | undefined;
   citation?: true | undefined;
+  sourceChip?: true | undefined;
   codeBlock?: string | undefined;
   diagramCard?: true | undefined;
   diagramBar?: string | undefined;
@@ -89,6 +90,7 @@ const widgetTreeElementSchema: z.ZodType<WidgetTreeElement> = z.lazy(() =>
     file: z.string().optional(),
     fileMeta: z.string().optional(),
     citation: z.literal(true).optional(),
+    sourceChip: z.literal(true).optional(),
     codeBlock: z.string().optional(),
     diagramCard: z.literal(true).optional(),
     diagramBar: z.string().optional(),

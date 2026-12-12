@@ -2821,7 +2821,7 @@ function configureNavigation(
         },
       };
     }
-    notify('To open an external link, copy it into your browser.');
+    notify('This link was blocked.');
     return { action: 'deny' };
   });
   contents.on('did-create-window', popup => {
@@ -3475,10 +3475,7 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
       if (!parsed.success) return;
       const [replyId, replyError, replyData] = parsed.data;
       if (replyId === id) {
-        finish(
-          replyError || undefined,
-          replyData?.options ? { options: replyData.options } : undefined,
-        );
+        finish(replyError || undefined, replyData);
       }
     }
     const timer = setTimeout(
@@ -4776,24 +4773,27 @@ const actionHandlers: ActionHandlers = {
     return publicState();
   },
   'widget-control': async payload => {
-    if (
-      !current?.verified ||
-      current.sessionId !== payload.sessionId ||
-      screen !== 'provider' ||
-      current.panel !== 'inline' ||
-      current.resultKey !== payload.key ||
-      current.panelVersion !== payload.version
-    ) {
-      return undefined;
-    }
     const target = current;
+    if (!target) return undefined;
+    const active = (): boolean =>
+      current === target &&
+      target.verified &&
+      target.sessionId === payload.sessionId &&
+      screen === 'provider' &&
+      target.panel === 'inline' &&
+      target.resultKey === payload.key &&
+      target.panelVersion === payload.version;
+    if (!active()) return undefined;
     target.activatingKey = payload.key;
     try {
-      await providerCommand(target, 'widget-control', {
+      const reply = await providerCommand(target, 'widget-control', {
         key: payload.key,
         control: payload.control,
         value: (payload.value ?? '').slice(0, 10000),
       });
+      if (reply?.showSources && target.record.provider === MISTRAL_ID && active()) {
+        await actionHandlers.panel({ id: target.record.id, mode: 'original' });
+      }
     } finally {
       target.activatingKey = null;
     }

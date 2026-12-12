@@ -17,6 +17,7 @@ import {
 import { codeHeader, editorCode } from './code-block.ts';
 import { type FileCardInfo } from './dom-adapter.ts';
 import {
+  anchorDestination,
   getElementInnerText,
   getElementTitle,
   isElement,
@@ -83,6 +84,7 @@ export interface WidgetIdRegistry {
   watchShadow?: (root: ShadowRoot) => void;
   fileCardInfo?: (node: Element) => FileCardInfo | null;
   standardProse?: (node: Element) => boolean;
+  sourceChip?: (node: Element) => boolean;
 }
 
 export function createWidgetIdRegistry(): WidgetIdRegistry {
@@ -586,7 +588,7 @@ export function collectWidget(
       return originalPart(firstNonEmpty(node.getAttribute('aria-label'), getElementTitle(node)));
     }
     let href: string | undefined = isHTMLAnchorElement(node)
-      ? node.href
+      ? anchorDestination(node)
       : name === 'use'
         ? firstNonEmpty(node.getAttribute('href'), node.getAttribute('xlink:href')) || undefined
         : undefined;
@@ -815,6 +817,7 @@ export function collectWidget(
     if (node.hasAttribute('data-jc-border')) item.jcBorder = true;
     if (node.hasAttribute('data-jc-control-default')) item.jcDefaultControl = true;
     if (ids.standardProse?.(node)) item.standardProse = true;
+    if (tag === 'button' && ids.sourceChip?.(node)) item.sourceChip = true;
     if (node.childNodes.length === 1 && isTextNode(node.firstChild)) {
       const glyph = glyphImage(node, css, node.firstChild.data.trim(), 'text');
       if (glyph) item.glyph = glyph;

@@ -60,6 +60,7 @@ import { checkTranscriptNotices, observeNotices } from './notice-check.ts';
 import { checkProviderOverlay } from './provider-overlays.ts';
 import { checkFileAndDiagram } from './provider-ui.ts';
 import { checkGestureFixture } from './gesture-fixture.ts';
+import { checkReplySources } from './reply-sources.ts';
 import { checkWidgetHandoff } from './widget-check.ts';
 import { checkWidgetSelection } from './widget-selection.ts';
 
@@ -3426,7 +3427,7 @@ async function checkSaveRecovery({
           evalBool(
             shellContents,
             `window.noticeCount >= ${String(expected)} &&
-            document.querySelector('#shell-notice:not(.error):not([hidden]) #notice-text')?.textContent === 'To open an external link, copy it into your browser.'`,
+            document.querySelector('#shell-notice:not(.error):not([hidden]) #notice-text')?.textContent === 'This link was blocked.'`,
           ),
         `blocked link ${String(attempt)} shows a new notice`,
       );
@@ -4360,6 +4361,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   await checkChatGPTProgress(context);
   for (const provider of PROVIDER_IDS) await checkWidgetSelection(provider, context, until);
   await checkGestureFixture(context, until);
+  await checkReplySources(context, until);
   for (const provider of PROVIDER_IDS) await checkAnswerFormat(provider, context);
   for (const provider of [CHATGPT_ID, MISTRAL_ID, GEMINI_ID, CLAUDE_ID]) {
     if (provider === CLAUDE_ID || provider === CHATGPT_ID)

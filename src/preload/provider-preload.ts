@@ -137,6 +137,15 @@ if (
   let nextLayoutAt = 0;
 
   const widgetIds = createWidgetIdRegistry();
+  if (provider === GEMINI_ID) {
+    widgetIds.sourceChip = node =>
+      node.ownerDocument === document &&
+      node.matches(
+        'sources-carousel-inline source-inline-chip .source-inline-chip-container button[aria-haspopup="dialog"]',
+      ) &&
+      !node.closest('a[href]') &&
+      !node.querySelector('a[href]');
+  }
   widgetIds.fileCardInfo = node =>
     node.ownerDocument === document ? adapter.fileCardInfo(node) : null;
   widgetIds.standardProse = node =>
@@ -1022,7 +1031,17 @@ if (
                 ipcRenderer.send(IPC_CHANNELS.providerReply, request.id, '');
                 return;
               }
+              // Mistral opens its source list outside the projected reply.
+              const showSources =
+                provider === MISTRAL_ID &&
+                handle.matches('button[type="button"]:not([aria-controls],[aria-expanded])') &&
+                !handle.closest('pre,code,table,.markdown-container-style') &&
+                /^sources$/i.test(getElementInnerText(handle).trim());
               activateWidgetControl(handle, value);
+              if (showSources) {
+                ipcRenderer.send(IPC_CHANNELS.providerReply, request.id, '', { showSources });
+                return;
+              }
             }
             nextLayoutAt = 0;
             scheduleLayout();
