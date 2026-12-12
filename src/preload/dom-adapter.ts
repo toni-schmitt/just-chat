@@ -2221,11 +2221,12 @@ export function createAdapter(
       const index = result.findLastIndex(m => m.role === 'user');
       const message = result[index];
       const node = resultNodes[index];
-      if (node && message && !submission.existing.has(node)) {
+      const { existing, last } = submission;
+      if (node && message && !existing.has(node)) {
         // Clearing the draft doesn't prove the provider accepted it. Look for
         // a prompt after the old last row or a reply that just started.
-        const last = submission.last;
-        const appended = last && resultNodes.slice(0, index).includes(last);
+        const preceding = resultNodes.slice(0, index);
+        const appended = last && preceding.includes(last);
         const matches =
           message.turnKey === keys.get(node) &&
           matchesRenderedPrompt(message.content, submission.text);
@@ -2233,7 +2234,12 @@ export function createAdapter(
           message.turnKey = `${documentKey}/sent/${String(++sequence)}`;
           keys.set(node, message.turnKey);
           submission = undefined;
-        } else if (!matches || !last || index !== result.length - 1) {
+        } else if (
+          !matches ||
+          !last ||
+          index !== result.length - 1 ||
+          preceding.some(row => !existing.has(row))
+        ) {
           // A matching prompt can replace the old rows before generation starts.
           // If the answer also returns without generation, treat it as a redraw.
           submission = undefined;

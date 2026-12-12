@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseHTML } from 'linkedom';
-import { mergeSessionMessages, turnOffset } from '../src/desktop/archive.ts';
+import { alignSessionMessages, mergeSessionMessages, turnOffset } from '../src/desktop/archive.ts';
 import { requestDecision } from '../src/desktop/network-policy.ts';
 import {
   createAdapter,
@@ -430,35 +430,41 @@ void test('a new generation identifies a repeat even before the composer clears 
 });
 
 void test('Original view keeps both exchanges when a repeat appears before generation starts', () => {
-  for (const answer of ['Same answer', 'Different answer']) {
-    const { page, first, thread, startReply } = repeatedQuestion();
-    page.observeSend();
-    thread.innerHTML = '<user-query>Same question</user-query>';
-    const waiting = page.messages(true);
-    assert.equal(waiting.length, 1);
-    assert.match(waiting[0]?.turnKey ?? '', /\/node\//);
-    assert.deepEqual(page.messages(true), waiting);
-    const saved = mergeSessionMessages(first, waiting);
-    assert.deepEqual(
-      saved.map(m => m.content),
-      ['Same question', 'Same answer'],
-    );
-    const before = [waiting[0]?.turnKey ?? null, first[1]?.turnKey ?? null];
+  for (const restoreEarlier of [false, true]) {
+    for (const answer of ['Same answer', 'Different answer']) {
+      const { page, first, thread, exchange, startReply } = repeatedQuestion();
+      let saved = mergeSessionMessages([], first);
+      let before = first.map(m => m.turnKey ?? null);
+      const capture = () => {
+        const visible = page.messages(true);
+        const keys = visible.map(m => m.turnKey ?? null);
+        const offset = turnOffset(before, keys, saved, visible);
+        const rows = alignSessionMessages(saved, visible, before, keys, offset);
+        saved = mergeSessionMessages(saved, visible, rows);
+        before = rows.map(row =>
+          'source' in row ? (keys[row.source] ?? null) : (before[row.previous] ?? null),
+        );
+        return saved.map(m => m.content);
+      };
 
-    const stop = startReply();
-    thread.insertAdjacentHTML(
-      'beforeend',
-      `<model-response><message-content>${answer}</message-content></model-response>`,
-    );
-    const repeated = page.messages(true);
-    const keys = repeated.map(m => m.turnKey ?? null);
-    const offset = turnOffset(before, keys, saved, repeated);
-    assert.deepEqual(
-      mergeSessionMessages(saved, repeated, offset).map(m => m.content),
-      ['Same question', 'Same answer', 'Same question', answer],
-    );
-    stop.remove();
-    assert.deepEqual(page.messages(true), repeated);
+      page.observeSend();
+      thread.innerHTML = '<user-query>Same question</user-query>';
+      assert.deepEqual(capture(), ['Same question', 'Same answer']);
+      if (restoreEarlier) {
+        thread.insertAdjacentHTML('afterbegin', exchange);
+        capture();
+      }
+
+      const stop = startReply();
+      thread.insertAdjacentHTML(
+        'beforeend',
+        `<model-response><message-content>${answer}</message-content></model-response>`,
+      );
+      const expected = ['Same question', 'Same answer', 'Same question', answer];
+      assert.deepEqual(capture(), expected);
+      stop.remove();
+      assert.deepEqual(capture(), expected);
+    }
   }
 });
 
