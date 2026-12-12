@@ -9,6 +9,7 @@ import {
 
 interface SampledColor {
   readonly neutral: boolean;
+  readonly plainLabel: boolean;
   readonly light: number;
 }
 
@@ -35,6 +36,92 @@ const stateAttrs: readonly string[] = [
 // A generated choice can live directly in the answer or in a preview.
 export function isWidgetArtwork(root: Element, el: Element): boolean {
   return root.localName === 'body' || Boolean(el.closest('button[data-d-component][data-variant]'));
+}
+
+const widgetButton =
+  ':is(button,[role=button]):not([aria-pressed],[aria-selected],[aria-checked],[role=switch])';
+
+function createColorSampler(root: Element): (value: string) => SampledColor | null {
+  const colors = new Map<string, SampledColor | null>();
+  let sampler: CanvasRenderingContext2D | null = null;
+  function color(value: string): SampledColor | null {
+    if (!value) return null;
+    const cached = colors.get(value);
+    if (cached !== undefined) return cached;
+    // Chromium can serialize a computed color as oklch(), color(srgb …)
+    // or color-mix() as well as rgb(). Sample each distinct value only once.
+    const match = /^rgba?\(([^)]+)\)$/.exec(value)?.[1];
+    let channels: readonly number[] | Uint8ClampedArray;
+    if (match) {
+      channels = match.split(',').map(Number);
+    } else {
+      sampler ??= root.ownerDocument
+        .createElement('canvas')
+        .getContext('2d', { willReadFrequently: true });
+      if (!sampler) return null;
+      sampler.clearRect(0, 0, 1, 1);
+      sampler.fillStyle = value;
+      sampler.fillRect(0, 0, 1, 1);
+      channels = sampler.getImageData(0, 0, 1, 1).data;
+    }
+    const r = channels[0] ?? 0;
+    const g = channels[1] ?? 0;
+    const b = channels[2] ?? 0;
+    const alpha = channels[3];
+    const spread = Math.max(r, g, b) - Math.min(r, g, b);
+    const result: SampledColor | null =
+      alpha === 0
+        ? null
+        : {
+            neutral: spread < 24,
+            // Include slightly tinted grays such as #374151 on transparent controls.
+            plainLabel: spread < 32,
+            light: r * 0.213 + g * 0.715 + b * 0.072,
+          };
+    if (colors.size >= 512) colors.clear();
+    colors.set(value, result);
+    return result;
+  }
+  return color;
+}
+
+// A button's fill and label can finish transitioning after the last mutation.
+// Choose ink from each snapshot without overriding the provider's transition.
+// Visit parents first so a badge or colored panel protects its own descendants.
+export function createWidgetLabelReader(
+  root: Element,
+): (el: Element, style: CSSStyleDeclaration) => boolean {
+  const color = createColorSampler(root);
+  const painted = new WeakSet<Element>();
+  return (el, style) => {
+    if (el.parentElement && painted.has(el.parentElement)) {
+      painted.add(el);
+      return false;
+    }
+    const button = isWidgetArtwork(root, el) && el.closest(widgetButton);
+    const bg = color(style.backgroundColor);
+    if (
+      (style.backgroundImage && style.backgroundImage !== 'none') ||
+      (bg && (button || !bg.neutral))
+    ) {
+      painted.add(el);
+      return false;
+    }
+    if (!button) return false;
+    for (const side of ['::before', '::after']) {
+      const layer = el.ownerDocument.defaultView?.getComputedStyle(el, side);
+      if (
+        layer &&
+        layer.content !== 'none' &&
+        layer.display !== 'none' &&
+        (layer.backgroundImage !== 'none' || color(layer.backgroundColor))
+      ) {
+        painted.add(el);
+        return false;
+      }
+    }
+    return color(style.color)?.plainLabel === true;
+  };
 }
 
 // Tag neutral UI surfaces in the live answer. Never recolor artwork or the
@@ -109,42 +196,7 @@ export function themeAnswer(
     load();
   }
 
-  const colors = new Map<string, SampledColor | null>();
-  let sampler: CanvasRenderingContext2D | null = null;
-  function color(value: string): SampledColor | null {
-    const cached = colors.get(value);
-    if (cached !== undefined) return cached;
-    // Chromium can serialize a computed color as oklch(), color(srgb …)
-    // or color-mix() as well as rgb(). Sample each distinct value only once.
-    const match = /^rgba?\(([^)]+)\)$/.exec(value)?.[1];
-    let channels: readonly number[] | Uint8ClampedArray;
-    if (match) {
-      channels = match.split(',').map(Number);
-    } else {
-      sampler ??= root.ownerDocument
-        .createElement('canvas')
-        .getContext('2d', { willReadFrequently: true });
-      if (!sampler) return null;
-      sampler.clearRect(0, 0, 1, 1);
-      sampler.fillStyle = value;
-      sampler.fillRect(0, 0, 1, 1);
-      channels = sampler.getImageData(0, 0, 1, 1).data;
-    }
-    const r = channels[0] ?? 0;
-    const g = channels[1] ?? 0;
-    const b = channels[2] ?? 0;
-    const alpha = channels[3];
-    const result: SampledColor | null =
-      alpha === 0
-        ? null
-        : {
-            neutral: Math.max(r, g, b) - Math.min(r, g, b) < 24,
-            light: r * 0.213 + g * 0.715 + b * 0.072,
-          };
-    if (colors.size >= 512) colors.clear();
-    colors.set(value, result);
-    return result;
-  }
+  const color = createColorSampler(root);
 
   function choiceTokens(el: Element): Set<string> {
     const tokens = new Set(el.classList);
@@ -318,16 +370,6 @@ export function themeAnswer(
     readonly defaultControl: boolean;
   }
 
-  function paintsSurface(view: Window, button: Element): boolean {
-    const filled = (style: CSSStyleDeclaration): boolean =>
-      style.backgroundImage !== 'none' || color(style.backgroundColor) !== null;
-    if (filled(view.getComputedStyle(button))) return true;
-    return ['::before', '::after'].some(side => {
-      const layer = view.getComputedStyle(button, side);
-      return layer.content !== 'none' && layer.display !== 'none' && filled(layer);
-    });
-  }
-
   function paint(nodes: Iterable<Element>): void {
     for (const el of nodes) {
       if (isHTMLElement(el) && marked.has(el)) clean(el);
@@ -351,33 +393,11 @@ export function themeAnswer(
       if (!isHTMLElement(el)) continue;
       colored.delete(el);
       const style = view.getComputedStyle(el);
-      // A generated drawing can use neutral fills for its frame and a
-      // parent selector for its current choice. Recoloring those buttons
-      // makes both look idle, especially on returning from Original view.
-      if (isWidgetArtwork(root, el)) {
-        const button = el.closest(
-          ':is(button,[role=button]):not([aria-pressed],[aria-selected],[aria-checked],[role=switch])',
-        );
-        if (button) {
-          // A transparent label needs the chat's text color when the page
-          // behind it changes theme. Keep filled choices and labels together.
-          if (
-            !paintsSurface(view, button) &&
-            !(button.parentElement && colored.has(button.parentElement))
-          ) {
-            tokens.push({
-              el,
-              paper: false,
-              ink: 'ink',
-              border: false,
-              layers: [],
-              eager: false,
-              defaultControl: false,
-            });
-          }
-          continue;
-        }
-        if (!el.textContent.trim() && !el.matches(buttonsSelector)) continue;
+      if (
+        isWidgetArtwork(root, el) &&
+        (el.closest(widgetButton) || (!el.textContent.trim() && !el.matches(buttonsSelector)))
+      ) {
+        continue;
       }
       const bg = color(style.backgroundColor);
       const fg = color(style.color);

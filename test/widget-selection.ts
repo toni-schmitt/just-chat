@@ -23,6 +23,8 @@ function gestureGuide(provider: ProviderId): string {
   ${choices}
   section { position: relative }
   section::after { content: ""; position: absolute; inset: 0; z-index: 3; pointer-events: none; border: 1px solid #999 }
+  #tabs button { background: transparent; color: #6b7280; transition: color 150ms }
+  #tabs button.active { color: #2563eb }
   #left i::before { content: "←" }
   #right i::before { content: "→" }
   #phone { position: relative; width: 200px; height: 360px; border: 2px solid #222; border-radius: 12px }
@@ -47,8 +49,15 @@ function gestureGuide(provider: ProviderId): string {
   </svg></div>
   <output id="status">Left edge selected</output>
 </section>
-<button id="plain" style="background:transparent;color:#374151">Help</button>
+<button id="plain" style="background:transparent;color:#374151">
+  Help <span id="badge" style="background:#e5e7eb;color:#111"><b id="count">3</b></span>
+</button>
+<div id="tabs"><button class="active">One</button><button>Two</button></div>
 <script>
+  const tabs = document.querySelectorAll('#tabs button');
+  for (const tab of tabs) tab.onclick = () => {
+    for (const peer of tabs) peer.classList.toggle('active', peer === tab);
+  };
   const buttons = document.querySelectorAll('section button');
   function select(button) {
     if (${String(provider === CLAUDE_ID)}) {
@@ -125,8 +134,7 @@ export async function checkWidgetSelection(
       if (${String(nested)}) {
         const box = active.querySelector(':scope > span');
         const pill = root === document ? getComputedStyle(active, '::before') : box && getComputedStyle(box);
-        const idleInk = root !== document ? getComputedStyle(root.host).color :
-          document.documentElement.hasAttribute('data-jc-frame') ? getComputedStyle(document.body).color : 'rgb(237, 237, 237)';
+        const idleInk = root === document ? 'rgb(237, 237, 237)' : getComputedStyle(root.host).color;
         return pill?.backgroundColor === 'rgb(237, 237, 237)' &&
           css(chosen).color === 'rgb(13, 13, 13)' && css(idle).color === idleInk &&
           !inactive.querySelector(':scope > span');
@@ -178,15 +186,20 @@ export async function checkWidgetSelection(
       row.id = 'choices'; row.dataset.dComponent = '';
       row.innerHTML = \`
         <style>
-          #choices button { position: relative; z-index: 0; background: transparent; color: #ededed }
-          #choices [data-variant=solid] { color: #0d0d0d }
-          #choices [data-variant=solid]::before {
-            content: ""; position: absolute; inset: 0; z-index: -1; background: #ededed;
+          #choices button {
+            position: relative; z-index: 0; background: transparent; color: #ededed;
+            transition: opacity 150ms, color 150ms;
           }
+          #choices button::before {
+            content: ""; position: absolute; inset: 0; z-index: -1;
+            background: transparent; transition: background-color 150ms;
+          }
+          #choices [data-variant=solid] { color: #0d0d0d }
+          #choices [data-variant=solid]::before { background: #ededed }
         </style>
         <img alt="Guide" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Ccircle cx='12' cy='12' r='8'/%3E%3C/svg%3E">
-        <button data-d-component data-variant="solid">First</button>
-        <button data-d-component data-variant="plain">Second</button>\`;
+        <button data-d-component data-variant="solid"><span>First</span></button>
+        <button data-d-component data-variant="plain"><span>Second</span></button>\`;
       const buttons = row.querySelectorAll('button');
       for (const button of buttons) button.onclick = () => {
         for (const peer of buttons) peer.dataset.variant = peer === button ? 'solid' : 'plain';
@@ -194,51 +207,65 @@ export async function checkWidgetSelection(
       document.querySelector('[data-just-chat-result=inline]').append(row);
     })()`,
     );
-    const row = `${root}?.querySelector('#choices')`;
-    await until(
-      () => evalBool(shell, `Boolean(${row}?.querySelector('button:first-of-type > span'))`),
-      'initial inline choice',
-    );
-    await evalVoid(shell, `${row}.querySelector('button:last-of-type').click()`);
   }
-  const checkChoice = async (): Promise<void> => {
+  const checkChoice = async (selected: number): Promise<void> => {
     if (provider !== CHATGPT_ID) return;
+    const matchesChoice = (scope: string): string => `(() => {
+      const area = ${scope};
+      const buttons = area?.querySelectorAll('#choices button');
+      if (buttons?.length !== 2) return false;
+      const chosen = buttons[${String(selected)}], idle = buttons[${String(1 - selected)}];
+      const fill = button => area === document ? getComputedStyle(button, '::before').backgroundColor :
+        getComputedStyle(button.querySelector('[aria-hidden=true]')).backgroundColor;
+      const ink = (button, color) => getComputedStyle(button).color === color &&
+        getComputedStyle(button.lastElementChild).color === color;
+      return fill(chosen) === 'rgb(237, 237, 237)' && fill(idle) === 'rgba(0, 0, 0, 0)' &&
+        ink(chosen, 'rgb(13, 13, 13)') && ink(idle, area === document ? 'rgb(237, 237, 237)' : getComputedStyle(area.host).color);
+    })()`;
+    await until(() => evalBool(guest, matchesChoice('document')), 'source choice settles');
     await until(
-      () =>
-        evalBool(
-          shell,
-          `(() => {
-      const [first, second] = ${root}?.querySelectorAll('#choices button') ?? [];
-      const pill = second?.querySelector('span');
-      return pill && !first.querySelector('span') && getComputedStyle(pill).backgroundColor === 'rgb(237, 237, 237)' &&
-        getComputedStyle(second).color === 'rgb(13, 13, 13)' && getComputedStyle(first).color === getComputedStyle(${root}.host).color;
-    })()`,
-        ),
+      () => evalBool(shell, matchesChoice(root)),
       'the filled choice and its label stay together',
     );
   };
-  await checkChoice();
-  if (provider === CHATGPT_ID) {
-    const previous = nativeTheme.themeSource;
-    try {
-      for (const mode of ['dark', 'light'] as const) {
-        await dispatch('appearance', { mode });
+  await checkChoice(0);
+  const previous = nativeTheme.themeSource;
+  try {
+    for (const mode of ['dark', 'light'] as const) {
+      await dispatch('appearance', { mode });
+      const ink = mode === 'dark' ? 'rgb(237, 236, 232)' : 'rgb(41, 45, 42)';
+      const tabs = `${root}.querySelectorAll('#tabs button')`;
+      for (const index of [1, 0]) {
+        await evalVoid(shell, `${tabs}[${String(index)}].click()`);
         await until(
           () =>
             evalBool(
               shell,
               `(() => {
-          const label = ${root}?.querySelector('#plain');
-          return label && getComputedStyle(label).color === '${mode === 'dark' ? 'rgb(237, 236, 232)' : 'rgb(41, 45, 42)'}';
-        })()`,
+              const css = selector => getComputedStyle(${root}.querySelector(selector));
+              const buttons = ${tabs};
+              return css('#plain').color === '${ink}' &&
+                css('#badge').backgroundColor === 'rgb(229, 231, 235)' &&
+                css('#badge').color === 'rgb(17, 17, 17)' && css('#count').color === 'rgb(17, 17, 17)' &&
+                getComputedStyle(buttons[${String(index)}]).color === 'rgb(37, 99, 235)' &&
+                getComputedStyle(buttons[${String(1 - index)}]).color === '${ink}';
+            })()`,
             ),
-          `transparent label follows the ${mode} theme`,
+          `plain labels follow the ${mode} theme while badges and selected tabs keep their colors`,
         );
-        await checkChoice();
       }
-    } finally {
-      await dispatch('appearance', { mode: previous });
+      if (provider === CHATGPT_ID) {
+        for (const index of [1, 0, 1]) {
+          await evalVoid(
+            shell,
+            `${root}.querySelectorAll('#choices button')[${String(index)}].click()`,
+          );
+          await checkChoice(index);
+        }
+      }
     }
+  } finally {
+    await dispatch('appearance', { mode: previous });
   }
 
   const point = await evalSchema(
@@ -315,5 +342,5 @@ export async function checkWidgetSelection(
     'follow-up completes',
   );
   await settled(true);
-  await checkChoice();
+  await checkChoice(1);
 }

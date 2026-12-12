@@ -33,7 +33,7 @@ import {
   isTextNode,
   tryClickElement,
 } from './dom-guards.ts';
-import { isWidgetArtwork } from './provider-theme.ts';
+import { createWidgetLabelReader, isWidgetArtwork } from './provider-theme.ts';
 
 interface CachedRaster {
   readonly src: string;
@@ -116,6 +116,7 @@ export function collectWidget(
     return { pending: true };
   }
   const unsupported = 'video,audio,object,embed,[contenteditable=true]';
+  const usesThemeInk = createWidgetLabelReader(root);
   const styles: string[][] = [];
   const seen = new Map<string, number>();
   const controls = new Map<number, WidgetControlHandle>();
@@ -663,6 +664,7 @@ export function collectWidget(
         : widgetHTML.includes(outputTag) || outputTag === 'input'
           ? outputTag
           : 'div';
+    const plainLabel = isHTMLElement(node) && usesThemeInk(node, css);
     const values = widgetStyles.map(k => css.getPropertyValue(k));
     const missingBefore = missingFrames;
     const paintedBefore = paintedFrames;
@@ -807,7 +809,7 @@ export function collectWidget(
     if (isHTMLElement(node)) {
       const jcPaper = node.dataset['jcPaper'];
       if (jcPaper) item.jcPaper = jcPaper;
-      const jcText = node.dataset['jcText'];
+      const jcText = plainLabel ? 'ink' : node.dataset['jcText'];
       if (jcText) item.jcText = jcText;
     }
     if (node.hasAttribute('data-jc-border')) item.jcBorder = true;
