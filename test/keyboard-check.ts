@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import type { WebContents } from 'electron';
+import { IPC_CHANNELS } from '../src/shared/ipc.ts';
 import { evalBool, evalString, evalVoid } from './eval-helpers.ts';
 import { type UntilFn } from './inline-result.ts';
 
@@ -58,30 +59,50 @@ export async function checkDiagramKeyboard(
   await evalVoid(shell, `${expand}.focus(); ${expand}.click()`);
   const inside = `Boolean(${root}.activeElement?.closest('dialog:modal'))`;
   await until(() => evalBool(shell, inside), `${provider} focuses the enlarged diagram`);
-  // Wait for both shortcuts to reach the renderer before checking that neither took effect.
+  // Observe the attempts themselves. A modal can silently reject focus, and
+  // navigation and the History flyout can finish after the shortcuts arrive.
   await evalVoid(
     shell,
-    `
-    window.receivedShortcuts = [];
-    window.stopListening = window.justChat.onShortcut(command => window.receivedShortcuts.push(command));
-    void 0;
-  `,
+    `(() => {
+      const log = window.diagramKeys = [];
+      const listeners = new AbortController();
+      const { signal } = listeners;
+      window.addEventListener('keydown', event => {
+        if (event.key === 'F6') log.push(event.defaultPrevented ? 'intercepted' : 'F6');
+      }, { signal });
+      document.querySelector('#new-chat').addEventListener('click', () => log.push('clicked'), { capture: true, signal });
+      const unsubscribe = window.justChat.onShortcut(command => log.push(command));
+      window.stopListening = () => { unsubscribe(); listeners.abort(); };
+    })()`,
   );
-  press(shell, 'F6');
-  press(shell, 'k', true);
-  press(shell, 'n', true);
-  await until(
-    () => evalBool(shell, "receivedShortcuts.join() === 'search,new'"),
-    `${provider} receives both shortcuts`,
-  );
-  await evalVoid(
-    shell,
-    'stopListening(); delete window.stopListening; delete window.receivedShortcuts',
-  );
-  assert.equal(
-    await evalString(shell, "window.justChat.invoke('state').then(state => state.screen)"),
-    'provider',
-  );
+  let historyRequested = false;
+  const recordHistory = (): void => {
+    historyRequested = true;
+  };
+  shell.ipc.on(IPC_CHANNELS.appHistoryToggle, recordHistory);
+  try {
+    press(shell, 'F6');
+    await until(() => evalBool(shell, 'diagramKeys.length > 0'), `${provider} receives F6`);
+    press(shell, 'k', true);
+    press(shell, 'n', true);
+    await until(
+      () => evalBool(shell, "diagramKeys.includes('new')"),
+      `${provider} receives the New conversation shortcut`,
+    );
+    assert.equal(await evalString(shell, 'diagramKeys.join()'), 'F6,search,new');
+    // Round-trip to the main process after the renderer handled both commands.
+    assert.equal(
+      await evalString(shell, "window.justChat.invoke('state').then(state => state.screen)"),
+      'provider',
+    );
+    assert.equal(historyRequested, false, `${provider} never requests History over the diagram`);
+  } finally {
+    shell.ipc.off(IPC_CHANNELS.appHistoryToggle, recordHistory);
+    await evalVoid(
+      shell,
+      'stopListening(); delete window.stopListening; delete window.diagramKeys',
+    );
+  }
   assert.ok(
     await evalBool(
       shell,
