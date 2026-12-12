@@ -312,8 +312,9 @@ function editableQuestion(target: LiveSession, text: string): string {
 }
 
 function canRetryContinuation(target: LiveSession): boolean {
+  const failed = target.delivery?.missing ? target.delivery.retry : undefined;
   return (
-    target.accountChanged &&
+    (target.accountChanged || failed?.key === target.turnKeys[0]) &&
     target.baseline.length > 0 &&
     target.lastSubmittedStart === 0 &&
     target.sessionMessages.length === 1 &&
@@ -374,7 +375,7 @@ function publicState(): PublicState {
               : '',
         deliveryIssue:
           current.deliveryIssue ||
-          (canRetryContinuation(current)
+          (current.accountChanged && canRetryContinuation(current)
             ? 'Your ChatGPT account changed. Choose which saved messages to include before sending again.'
             : needsResend
               ? 'Your ChatGPT account changed. Send your message again.'
@@ -4333,8 +4334,7 @@ const actionHandlers: ActionHandlers = {
     const failed = target.sessionMessages[last];
     const failedTurnKey = target.turnKeys[last];
     const retry =
-      target.accountChanged &&
-      (retryFirst || target.submittedText === text) &&
+      (retryFirst || (target.accountChanged && target.submittedText === text)) &&
       target.lastSubmittedStart === last &&
       failed?.role === 'user' &&
       failedTurnKey
@@ -4385,7 +4385,10 @@ const actionHandlers: ActionHandlers = {
       const msg = errorMessage(error);
       if (msg !== 'The private chat didn’t respond.') {
         if (!target.sessionMessages.length) target.continuation = null;
-        target.delivery = null;
+        // The account alert can disappear while the editor is still inserting.
+        // Keep the failed turn available until its replacement is confirmed.
+        if (retry?.continuation) delivery.missing = true;
+        else target.delivery = null;
         target.sending = false;
         target.deliveryIssue ||= msg;
         publish();

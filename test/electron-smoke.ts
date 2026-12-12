@@ -1324,7 +1324,12 @@ async function checkDrafts(
     }
   }
   if (provider === CHATGPT_ID) {
-    for (const included of [0, 2]) {
+    for (const { included, failure } of [
+      { included: 0, failure: null },
+      { included: 2, failure: null },
+      { included: 2, failure: 'refusal' },
+      { included: 0, failure: 'timeout' },
+    ] as const) {
       const before = (await archive.get(record.id)).messages;
       await dispatch('resume', { id: record.id });
       const retry = current();
@@ -1355,7 +1360,71 @@ async function checkDrafts(
         await evalString(shellContents, 'document.querySelector("#chat-draft").value'),
         'Try this question again',
       );
-      if (included) await select(included);
+      const question = failure ? 'Which saved lines matter?' : 'Try this question again';
+      if (failure) {
+        await type(question);
+        await select(before.length);
+        // The alert disappears as soon as the user tries again. Neither a partial
+        // insert nor an ignored click should retire the original failed turn.
+        await evalVoid(
+          retry.contents,
+          `
+        box.addEventListener('input', () => document.querySelector('#fixture-alert')?.remove(), {once: true});
+      `,
+        );
+        if (failure === 'refusal') {
+          await evalVoid(
+            retry.contents,
+            `
+          box.addEventListener('input', () => { box.value = box.value.slice(0, 6); }, {once: true});
+        `,
+          );
+        } else {
+          await evalVoid(
+            retry.contents,
+            `
+          document.querySelector('[aria-label="Send message"]').addEventListener('click',
+            event => event.stopImmediatePropagation(), {capture: true, once: true});
+        `,
+          );
+        }
+        await send();
+        if (failure === 'refusal') {
+          await until(
+            () =>
+              evalBool(
+                shellContents,
+                'document.querySelector("#chat-status").textContent.includes("fewer lines")',
+              ),
+            'editor refuses the incomplete retry',
+          );
+        } else {
+          await until(
+            () =>
+              Boolean(retry.delivery?.missing) &&
+              evalBool(shellContents, '!document.querySelector("#edit-missing").hidden'),
+            'ignored retry times out without an echo',
+            20000,
+          );
+          await ui("document.querySelector('#edit-missing').click()");
+        }
+        await until(
+          () =>
+            evalBool(
+              shellContents,
+              `
+          document.querySelector('#chat-draft').value === ${JSON.stringify(question)} &&
+          !document.querySelector('.saved-context').hidden &&
+          !document.querySelector('.send-chat').disabled
+        `,
+            ),
+          'retry keeps the edited question and lets the user choose saved messages again',
+        );
+        assert.equal(await evalNumber(retry.contents, 'window.received.length'), 1);
+        assert.equal(retry.record.messages.length, before.length + 1);
+        assert.equal(retry.record.messages.at(-1)?.content, 'Try this question again');
+      }
+      await select(included);
       await send();
       await until(
         () => retry.record.messages.at(-1)?.content === 'Answered' && !retry.sending,
@@ -1364,15 +1433,17 @@ async function checkDrafts(
       await retry.pending;
       assert.deepEqual(await evalSchema(retry.contents, 'window.received', z.array(z.string())), [
         savedContext(before, 2) + 'Try this question again',
-        savedContext(before, included) + 'Try this question again',
+        savedContext(before, included) + question,
       ]);
       const archived = (await archive.get(record.id)).messages;
       assert.equal(archived.length, before.length + 2);
       assert.deepEqual(archived[before.length], {
         role: 'user',
-        content: 'Try this question again',
+        content: question,
         includedMessages: included,
       });
+      assert.equal(retry.delivery, null);
+      assert.ok(await evalBool(shellContents, 'document.querySelector(".saved-context").hidden'));
     }
   }
 }
