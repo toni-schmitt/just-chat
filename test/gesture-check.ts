@@ -215,6 +215,7 @@ export async function checkGestureScroll(shell: WebContents): Promise<void> {
 
 export async function checkGesture(
   { shellContents: shell, dispatch }: Pick<PrivateCheckContext, 'shellContents' | 'dispatch'>,
+  // ChatGPT can finish the text minutes before controls replace the placeholder.
   timeout = 210000,
   output?: string,
 ): Promise<void> {
