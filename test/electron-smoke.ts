@@ -4227,6 +4227,9 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   await capture('home.png');
   results.push('Desktop home renders with four native-mode provider choices.');
   await checkChatLayout(context, until);
+  results.push(
+    'All four providers passed checks for the dark emblem, mixed text direction, prompt folding, selection, reply progress and steps.',
+  );
   await checkAppearance(win, shellContents, dispatch, capture);
   results.push(
     'Appearance controls persist all three modes, update native chrome, and follow emulated system scheme changes.',
@@ -4240,6 +4243,9 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   }
   for (const provider of PROVIDER_IDS) {
     await checkDrafts(provider, context);
+    results.push(
+      `${provider} kept the reading position through Settings and original answers. The continued chat fit at 980 × 660.`,
+    );
     results.push(
       `${provider} received complete drafts once with all, none or two saved messages. History kept the questions and replies.`,
     );
@@ -4986,6 +4992,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       ),
       `${provider} stays visible below session details`,
     );
+    results.push(`${provider} stayed visible below session details in Original view.`);
     await click('#session-status');
     await checkBounds();
     await click('[data-action="view-mode"][data-mode="unified"]');
