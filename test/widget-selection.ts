@@ -21,6 +21,8 @@ function gestureGuide(provider: ProviderId): string {
   return `<!doctype html><meta charset="utf-8"><style>
   button { border-radius: 8px; padding: 8px }
   ${choices}
+  section { position: relative }
+  section::after { content: ""; position: absolute; inset: 0; z-index: 3; pointer-events: none; border: 1px solid #999 }
   #left i::before { content: "←" }
   #right i::before { content: "→" }
   #phone { position: relative; width: 200px; height: 360px; border: 2px solid #222; border-radius: 12px }
@@ -150,7 +152,9 @@ export async function checkWidgetSelection(
       shell,
       `(() => {
     const guide = ${root}, phone = guide.querySelector('#phone');
-    return getComputedStyle(guide.querySelector('#bezel')).fill === 'rgb(34, 34, 34)' &&
+    const overlay = guide.querySelector('section > span[aria-hidden=true]');
+    return overlay && getComputedStyle(overlay).pointerEvents === 'none' &&
+      getComputedStyle(guide.querySelector('#bezel')).fill === 'rgb(34, 34, 34)' &&
       getComputedStyle(guide.querySelector('#screen')).fill === 'rgb(238, 238, 238)' &&
       getComputedStyle(guide.querySelector('#notch')).fill === 'rgb(102, 102, 102)' &&
       getComputedStyle(phone).borderTopColor === 'rgb(34, 34, 34)' &&

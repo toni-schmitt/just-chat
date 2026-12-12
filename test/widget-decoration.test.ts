@@ -19,7 +19,10 @@ function frame(html: string): HTMLElement {
         visibility: 'visible',
         content: side ? node.getAttribute(side) : 'none',
         maskImage: node.hasAttribute('masked') && side ? 'url("#mask")' : 'none',
-        getPropertyValue: (key: string) => (side && key === 'color' ? 'rgb(1, 2, 3)' : ''),
+        getPropertyValue(key: string) {
+          if (side && key === 'pointer-events') return 'none';
+          return side && key === 'color' ? 'rgb(1, 2, 3)' : '';
+        },
       };
     },
   });
@@ -48,6 +51,7 @@ void test('generated icons and boxes share the passive style and control boundar
     assert.equal(part.control, 0);
     assert.deepEqual(part.attrs, { 'aria-hidden': 'true' });
     assert.equal(layout.styles[part.style]?.[widgetStyles.indexOf('color')], 'rgb(1, 2, 3)');
+    assert.equal(layout.styles[part.style]?.[widgetStyles.indexOf('pointer-events')], 'none');
   }
   for (const item of others) {
     assert.ok(typeof item !== 'string');
