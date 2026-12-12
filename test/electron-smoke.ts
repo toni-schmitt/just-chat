@@ -175,7 +175,12 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         user.dataset.messageAuthorRole = 'user';
         user.textContent = userText;
       }
-      if (window.replayOnSend) {
+      if (window.redrawOnSend) {
+        // Keep the new elements in place when the pending question arrives.
+        delete window.redrawOnSend;
+        root.replaceChildren(root.lastElementChild.cloneNode(true));
+        window.resumeSend = deliver;
+      } else if (window.replayOnSend) {
         const current = [...root.children];
         root.innerHTML = window.replayOnSend;
         delete window.replayOnSend;
@@ -598,22 +603,29 @@ async function checkReload(
   const savedTurns = async (id: ConversationId): Promise<string[]> =>
     (await archive.get(id)).messages.map(message => message.content);
   const expected: string[] = [];
-  const send = async (text: string, reply: string, split = false, replay = ''): Promise<void> => {
+  const send = async (
+    text: string,
+    reply: string,
+    split = false,
+    replay?: 'previous' | 'redraw',
+  ): Promise<void> => {
     await evalVoid(
       contents,
       `window.fixtureDelay = 0; window.fixtureReply = ${JSON.stringify(reply)}; window.fixtureSplit = ${String(split)}`,
     );
     const staleCountBeforeSend = session.staleTurnKeys.size;
-    if (replay) await evalVoid(contents, `window.replayOnSend = ${JSON.stringify(replay)}`);
+    if (replay === 'previous') {
+      await evalVoid(contents, `window.replayOnSend = ${JSON.stringify(previousTurns)}`);
+    } else if (replay === 'redraw') await evalVoid(contents, 'window.redrawOnSend = true');
     await dispatch('send', { id: session.record.id, text });
     if (replay) {
-      // The old first exchange and a copy of the pending question arrive
-      // together. Only the real send can acknowledge this repeated question.
+      // Neither a copy of the pending prompt from the old chat nor a redraw
+      // of the current exchange can acknowledge the new question.
       await until(
         () => session.staleTurnKeys.size > staleCountBeforeSend || !session.delivery,
-        'ChatGPT processes the previous chat while the new question is pending',
+        'ChatGPT processes the earlier exchange before the new question arrives',
       );
-      assert.ok(session.delivery, 'The previous chat cannot acknowledge a new question');
+      assert.ok(session.delivery, 'An earlier exchange cannot acknowledge a new question');
       assert.deepEqual(turns(), expected);
       await evalVoid(contents, 'window.resumeSend()');
     }
@@ -747,7 +759,7 @@ async function checkReload(
   }
   // Repeat both prompts. Gemini returns the first pair together.
   await send(word, 'January', provider !== GEMINI_ID);
-  if (provider === CHATGPT_ID) await send(number, '58', true, previousTurns);
+  if (provider === CHATGPT_ID) await send(number, '58', true, 'previous');
   else await send(number, '37');
   if (provider === CHATGPT_ID) {
     // ChatGPT hides the second exchange, then redraws just that exchange with
@@ -809,6 +821,11 @@ async function checkReload(
   await send('Name the third month.', 'March');
   await send(word, 'January');
   await send(number, '89', true);
+  if (provider === CHATGPT_ID) {
+    // The old and current chats share this number question. Let the app
+    // process the redrawn exchange in a separate snapshot before the send.
+    await send('Name the fourth month.', 'April', true, 'redraw');
+  }
   await session.pending;
   assert.deepEqual(await savedTurns(finalId), expected);
   assert.equal((await archive.list()).length, before + (provider === CLAUDE_ID ? 1 : 3));

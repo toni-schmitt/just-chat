@@ -3601,6 +3601,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       target.sessionMessages[0]?.role === 'user' ? target.sessionMessages[0].content : undefined;
     if (target.staleTurnKeys.size > 0 || target.staleRouteTranscripts.length > 0) {
       let overlapsStaleKey = false;
+      const confirmedRemounts: string[] = [];
       for (const [idx, raw] of rawMessages.entries()) {
         const key = raw.turnKey;
         if (typeof key !== 'string' || !key.length) continue;
@@ -3614,6 +3615,12 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         }
         if (staleKeyEntry.contentOnly) {
           const msgContent = validatedMessages[idx]?.content ?? '';
+          // A redraw can arrive before the send that locates it in this chat.
+          // Reconsider only text matches, and only if the whole snapshot passes.
+          if (idx < remountedCount && msgContent === staleKeyEntry.content) {
+            confirmedRemounts.push(key);
+            continue;
+          }
           if (
             staleKeyEntry.content !== undefined &&
             msgContent !== staleKeyEntry.content &&
@@ -3713,6 +3720,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         }
         return;
       }
+      for (const key of confirmedRemounts) target.staleTurnKeys.delete(key);
       for (const idx of staleContent.establishedNativeAssistantIndices) {
         const key = rawMessages[idx]?.turnKey;
         if (typeof key === 'string' && key.length > 0) {
