@@ -1245,17 +1245,32 @@ async function checkComposerControlsAndLimits(
       `${provider} opens the model menu`,
     );
   };
-  if (provider === MISTRAL_ID) {
+  const delayNextDismissal = () =>
+    evalVoid(guest, "document.querySelector('#jc-controls-fixture').dataset.delayClose = 'true'");
+  const countClicksDuringDismissal = async () => {
+    assert.ok(
+      await evalBool(
+        guest,
+        `Boolean(document.querySelector('[data-owner="model"][data-state="closed"]'))`,
+      ),
+      'the previous provider popup is still closing',
+    );
     await evalVoid(
       guest,
-      `document.querySelector('#jc-controls-fixture').dataset.delayClose = 'true';
-       document.querySelector('#jc-fix-effort').hidden = true;`,
+      `delete document.querySelector('#jc-controls-fixture').dataset.delayClose;
+       document.querySelector('#jc-controls-fixture').dataset.modelClicks = '0';`,
     );
+  };
+  const modelClicks = () =>
+    evalString(guest, "document.querySelector('#jc-controls-fixture').dataset.modelClicks");
+  if (provider === MISTRAL_ID) {
+    await evalVoid(guest, "document.querySelector('#jc-fix-effort').hidden = true");
     await until(
       () =>
         evalBool(shell, `!document.querySelector('.composer-pill[data-control-kind="effort"]')`),
       'Mistral shows only the model picker',
     );
+    await delayNextDismissal();
     await openMenu();
     assert.ok(
       await evalBool(
@@ -1271,18 +1286,7 @@ async function checkComposerControlsAndLimits(
       'Escape returns focus to the Mistral model button',
     );
     await new Promise(resolve => setTimeout(resolve, 230));
-    assert.ok(
-      await evalBool(
-        guest,
-        `Boolean(document.querySelector('[data-owner="model"][data-state="closed"]'))`,
-      ),
-      'the previous provider popup is still closing',
-    );
-    await evalVoid(
-      guest,
-      `delete document.querySelector('#jc-controls-fixture').dataset.delayClose;
-       document.querySelector('#jc-controls-fixture').dataset.modelClicks = '0';`,
-    );
+    await countClicksDuringDismissal();
     await evalVoid(
       shell,
       `(() => {
@@ -1303,7 +1307,7 @@ async function checkComposerControlsAndLimits(
       8500,
     );
     assert.equal(
-      await evalString(guest, "document.querySelector('#jc-controls-fixture').dataset.modelClicks"),
+      await modelClicks(),
       '1',
       'the three clicks trigger just one new read after the old menu closes',
     );
@@ -1407,7 +1411,9 @@ async function checkComposerControlsAndLimits(
     `${provider} leaves focus in the draft when the user moved there during the choice`,
   );
   await evalVoid(guest, "delete document.querySelector('#jc-controls-fixture').dataset.refuse");
+  if (provider === MISTRAL_ID) await delayNextDismissal();
   await openMenu();
+  if (provider === MISTRAL_ID) await countClicksDuringDismissal();
   if (provider === CHATGPT_ID) {
     await dispatch('appearance', { mode: 'dark' });
     await until(
@@ -1449,6 +1455,8 @@ async function checkComposerControlsAndLimits(
     spec.models[1],
     `${provider} forwards model selection to the hidden provider page`,
   );
+  if (provider === MISTRAL_ID)
+    assert.equal(await modelClicks(), '1', 'choosing a model waits for the old popup to close');
 
   // Switch effort (toggle for Mistral, menu for Claude/ChatGPT)
   if (spec.effortKind === 'toggle') {
