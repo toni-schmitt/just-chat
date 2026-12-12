@@ -735,7 +735,7 @@ function render(next: PublicState): void {
   const changed = key !== lastScreenKey;
   if (signInDialog.open && (changed || (!currentAuth && active?.verified))) closeSignIn();
   if (state?.screen === 'provider' && next.screen !== 'provider' && state.current) {
-    chatUI.dismissMenu();
+    chatUI.hide();
     returnPosition = { session: state.current.sessionId, top: chatScroll.scrollTop };
   }
   state = next;

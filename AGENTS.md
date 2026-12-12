@@ -32,13 +32,19 @@ Never introduce any of the following in source or test files:
 - Type assertions (`as Type` or `<Type>x`), except `as const`; narrow with type guards or Zod instead
 - Weakening any `tsconfig` flag, ESLint rule, CSP policy, or Electron security setting (`nodeIntegration: false`, `contextIsolation: true`, `sandbox: true`, `webSecurity: true`)
 
-## Required Verification Commands
+## Verification
 
-Run all three before finishing any change:
+Run targeted regression tests locally. For changes that affect a provider, also run the packaged app locally against that provider as described in [Unified Chat regression checks](#unified-chat-regression-checks).
+
+### Full suite on GitHub Actions
+
+The [pull request workflow](.github/workflows/ci.yml) runs all three commands below. A passing run counts as full verification for that revision. You can push a pull request branch without running the full suite locally.
 
 1. `npm run check` — Runs `npm run build`, `tsc -b`, `eslint . --max-warnings 0`, `prettier --check .`, and `knip`.
 2. `npm test` — Runs unit, privacy, archive, storage, and Electron security/IPC schema tests via `node --test test/*.test.ts`.
 3. `npm run test:desktop` — Runs the hidden-window Electron smoke test suite against built `dist/` assets.
+
+Before merging, confirm that CI passed on the latest revision, complete the review and get the user's explicit approval to merge.
 
 # UI text
 

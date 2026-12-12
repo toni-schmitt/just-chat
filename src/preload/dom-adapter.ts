@@ -1,5 +1,6 @@
 import { answerTags } from '../shared/answer-format.ts';
 import { CHATGPT_ID, CLAUDE_ID, GEMINI_ID, MISTRAL_ID, type ProviderId } from '../shared/ids.ts';
+import { type ProviderStatePayload } from '../shared/ipc.ts';
 import { nativeConversationKey } from '../shared/providers.ts';
 import { firstNonEmpty, matchesRenderedPrompt, matchesSubmittedText } from '../shared/strings.ts';
 import {
@@ -87,6 +88,11 @@ export interface ProviderDomAdapter {
   fill(value: string): boolean;
   send(value: string, expiresAt: number, expectedRouteKey?: string): Promise<void>;
   generating(status?: Element | null): boolean;
+  generation(status: Element | null): { generating: boolean; stopKey: string };
+  isStopEvent(target: EventTarget | null): boolean;
+  stop(key: string, expiresAt: number, expectedRouteKey: string): void;
+  interruption(): ProviderStatePayload['interruption'];
+  emptyReply(): boolean;
   accountChanged(): boolean;
   usageLimit(): string;
   composerControls(): ComposerControl[];
@@ -117,6 +123,8 @@ export function createAdapter(
 ): ProviderDomAdapter {
   const baseMessages =
     '[data-message-author-role], [data-message-role], [data-testid="user-message"], [data-testid="assistant-message"], .font-user-message, .font-claude-message, [data-testid="user-message-content"], [data-testid="assistant-message-content"], [data-message-author="assistant"], [data-message-author="user"]';
+  const userSelector =
+    '[data-message-author-role="user"],[data-message-role="user"],[data-message-author="user"],[data-testid^="user-message"],[data-turn="user"],[data-user-message-bubble],.bg-user-message,.font-user-message,user-query,[data-test-id="user-query"]';
   const chatgptTurns =
     '[data-user-message-bubble], [data-response-body], [data-dil-response], [data-markdown-text-style], .thread-scroll-container .bg-user-message, .thread-scroll-container [data-turn="assistant"], .thread-scroll-container .markdown, [data-turn="user"], [data-turn="assistant"]';
   const geminiMessages =
@@ -697,8 +705,6 @@ export function createAdapter(
 
   function claudeStatus(): Element | undefined {
     if (!claudeStatusSelector) return undefined;
-    const userSelector =
-      '[data-message-author-role="user"],[data-message-role="user"],[data-message-author="user"],[data-testid^="user-message"],.font-user-message';
     const allMsgs = all(messageSelector).filter(
       node => !node.parentElement?.closest(messageSelector),
     );
@@ -738,8 +744,6 @@ export function createAdapter(
 
   function currentActivity(group: Element | null | undefined = claudeStatus()): string {
     if (provider === CLAUDE_ID) return claudeActivity(group ?? undefined);
-    const userSelector =
-      '[data-message-author-role="user"],[data-message-role="user"],[data-message-author="user"],[data-testid^="user-message"],[data-user-message-bubble],.bg-user-message,.font-user-message,user-query,[data-test-id="user-query"]';
     const allMsgs = all(messageSelector).filter(
       node => !node.parentElement?.closest(messageSelector),
     );
@@ -3072,8 +3076,158 @@ export function createAdapter(
     throw unchanged;
   }
 
+  function generationControls(): Element[] {
+    return all('button,[role="button"]').filter(node => {
+      if (
+        !chrome(node) ||
+        node.closest(
+          'a, nav, [role="link"], [role="navigation"], [role="menu"], [role="menubar"]',
+        ) ||
+        isDisabledElement(node) ||
+        node.getAttribute('aria-disabled') === 'true'
+      )
+        return false;
+      const label = firstNonEmpty(
+        node.getAttribute('aria-label'),
+        getElementTitle(node),
+        text(node),
+      ).trim();
+      if (/^stop (generating|response|streaming|generation)$/i.test(label)) return true;
+      if (label && !/^stop$/i.test(label)) return false;
+      if (node.matches('[data-testid="stop-button"], [data-test-id="stop-button"]')) return true;
+      // ChatGPT also uses a bare “Stop” in the prompt form. Elsewhere it could stop playback.
+      if (provider !== CHATGPT_ID || !label || node.closest('[role="toolbar"]')) return false;
+      const input = composer();
+      return Boolean(input && node.closest('form')?.contains(input));
+    });
+  }
+
+  function stopButton(controls = generationControls()): Element | undefined {
+    // A toolbar can indicate generation without being a safe target for a click.
+    const candidates = controls.filter(
+      button =>
+        !button.closest('[role="toolbar"]') &&
+        !isSendEvent({ target: button }) &&
+        !isSaveEvent({ target: button }),
+    );
+    return candidates.length === 1 ? candidates[0] : undefined;
+  }
+
+  function isStopEvent(target: EventTarget | null): boolean {
+    // Original view already has a target. Only Unified view must choose a single button.
+    return isElement(target) && generationControls().some(button => button.contains(target));
+  }
+
+  function stop(key: string, expiresAt: number, expectedRouteKey: string): void {
+    const button = stopButton();
+    if (
+      !button ||
+      nodeKey(button) !== key ||
+      Date.now() >= expiresAt ||
+      nativeConversationKey(win.location?.pathname ?? '', provider) !== expectedRouteKey ||
+      !privateState().verified ||
+      !tryClickElement(button)
+    ) {
+      throw new Error('This reply can’t be stopped.');
+    }
+  }
+
+  // Notices can start with an icon or split a sentence across inline elements.
+  // Bound both the walk and the text so wrappers never read an entire transcript.
+  function noticeText(root: Element): string {
+    const first = root.firstChild;
+    if (!first) return '';
+    if (isTextNode(first) && !first.nextSibling) {
+      return first.data.length <= 200 ? cleanUI(first.data) : '';
+    }
+    let remaining = 16;
+    let raw = '';
+    function read(node: Element): boolean {
+      for (const child of node.childNodes) {
+        if (--remaining < 0) return false;
+        if (isTextNode(child)) {
+          if (raw.length + child.data.length > 200) return false;
+          raw += child.data;
+        } else if (
+          isElement(child) &&
+          // A sibling Retry action is separate from the notice. Gemini's own
+          // Try again button is still read when it is the root of this scan.
+          !child.matches(
+            'svg, mat-icon, [hidden], [aria-hidden="true"], button, [role="button"]',
+          ) &&
+          !read(child)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }
+    return read(root) ? cleanUI(raw) : '';
+  }
+
+  function interruption(): ProviderStatePayload['interruption'] {
+    const notices =
+      '[role="alert"], [role="status"], [aria-live], [data-testid*="error" i], [data-test-id*="error" i], simple-snack-bar';
+    const retry = provider === GEMINI_ID ? ',button,[role="button"]' : '';
+    // Inside turns only explicit alerts, statuses and retry controls can be notices.
+    const turn = `:is(${messageSelector})`;
+    const outsideTurns = `:is(p,span,div):not(${turn}, ${turn} *)`;
+    let pageNotice = false;
+    for (const node of doc.querySelectorAll(`${notices}${retry}, ${outsideTurns}`)) {
+      if (node.childElementCount > 4) continue;
+      const label = noticeText(node);
+      if (!label) continue;
+      const replyNotice =
+        /^(?:checking for a response[.…]*|connection interrupted[.\s]+waiting for the complete answer[.…]*)$/i.test(
+          label,
+        );
+      const tryAgain =
+        provider === GEMINI_ID &&
+        /^try again$/i.test(label) &&
+        node.matches('button,[role="button"]');
+      if (!replyNotice && !tryAgain && !/^you appear to be offline\b/i.test(label)) continue;
+      if (
+        !visible(node) ||
+        node.closest(
+          `${proseSelector}, pre, code, textarea, [contenteditable="true"], [data-just-chat-result], message-actions, nav, ${userSelector}`,
+        ) ||
+        node.querySelector(
+          `${messageSelector}, ${proseSelector}, textarea, [contenteditable="true"]`,
+        )
+      )
+        continue;
+      if (node.closest(messageSelector)) {
+        if ((tryAgain || node.closest(notices)) && messageNodes().at(-1)?.contains(node))
+          return 'reply';
+      } else if (replyNotice) return 'reply';
+      else pageNotice = true;
+    }
+    return pageNotice ? 'page' : undefined;
+  }
+
+  function emptyReply(): boolean {
+    if (provider !== MISTRAL_ID) return false;
+    const latest = messageNodes().at(-1);
+    if (!latest || latest.matches(userSelector) || latest.querySelector(proseSelector))
+      return false;
+    return [...latest.querySelectorAll('button,[role="button"]')].some(
+      button =>
+        visible(button) &&
+        !button.closest('pre,code') &&
+        /^(?:try again|retry|regenerate)$/i.test(
+          firstNonEmpty(button.getAttribute('aria-label'), text(button)).trim(),
+        ),
+    );
+  }
+
   function generating(status: Element | null | undefined = claudeStatus()): boolean {
-    return (
+    return generation(status ?? null).generating;
+  }
+
+  function generation(status: Element | null): { generating: boolean; stopKey: string } {
+    const buttons = generationControls();
+    const button = stopButton(buttons);
+    const busy =
       Boolean(status) ||
       all('[data-is-streaming="true"]').some(node =>
         Boolean(node.closest(messageSelector) ?? node.querySelector(messageSelector)),
@@ -3082,26 +3236,8 @@ export function createAdapter(
         all(
           'pending-response, thinking-dots-animation, model-response[aria-busy="true"], model-response .response-container[aria-busy="true"], model-response [data-test-id="loading-spinner"], model-response .avatar_spinner_animation, model-response mat-spinner, model-response mat-progress-spinner, pending-response mat-progress-spinner',
         ).length > 0) ||
-      all('button,[role="button"]').some(
-        node =>
-          chrome(node) &&
-          !isDisabledElement(node) &&
-          node.getAttribute('aria-disabled') !== 'true' &&
-          [
-            node.getAttribute('data-testid'),
-            node.getAttribute('data-test-id'),
-            node.getAttribute('aria-label'),
-            getElementTitle(node),
-            text(node),
-          ].some(
-            label =>
-              typeof label === 'string' &&
-              /^(stop generating|stop response|stop streaming|stop-button|stop generation|stop)$/i.test(
-                label.trim(),
-              ),
-          ),
-      )
-    );
+      buttons.length > 0;
+    return { generating: busy, stopKey: button ? nodeKey(button) : '' };
   }
 
   function decoratedChatGPTLink(input: Element, rendered: string): string | null {
@@ -3562,6 +3698,11 @@ export function createAdapter(
     fill,
     send,
     generating,
+    generation,
+    isStopEvent,
+    stop,
+    interruption,
+    emptyReply,
     accountChanged,
     usageLimit,
     composerControls,

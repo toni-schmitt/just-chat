@@ -785,13 +785,19 @@ if (
       if (provider === GEMINI_ID) adapter.dismissSidebar();
       const baseState = adapter.privateState();
       const activity = adapter.claudeStatus() ?? null;
-      const isGenerating = adapter.generating(activity);
+      const { generating: isGenerating, stopKey } = adapter.generation(activity);
       const activityLabel =
         baseState.verified && (activity ?? isGenerating) ? adapter.currentActivity(activity) : '';
+      const pageIssue = navigator.onLine ? adapter.pageIssue() : 'offline';
       const state: ProviderStatePayload = {
         ...baseState,
-        pageIssue: navigator.onLine ? adapter.pageIssue() : 'offline',
+        pageIssue,
         generating: isGenerating,
+        stopKey,
+        interruption:
+          (baseState.verified ? adapter.interruption() : undefined) ??
+          (pageIssue === 'offline' ? 'page' : undefined),
+        emptyReply: baseState.verified && !isGenerating && adapter.emptyReply(),
         ...(activityLabel ? { activity: activityLabel } : {}),
         accountChanged: baseState.verified && adapter.accountChanged(),
         usageLimit: baseState.verified ? adapter.usageLimit() : '',
@@ -921,9 +927,14 @@ if (
         IPC_CHANNELS.providerBlocked,
         'Enable the provider’s native private mode before sending. Saving a chat to provider history is disabled in just-chat.',
       );
+    } else if (event.type === 'click' && state.verified && adapter.isStopEvent(event.target)) {
+      // Capture the gesture before the provider removes its button in either view.
+      lastState = '';
+      ipcRenderer.send(IPC_CHANNELS.providerState, { ...state, stopped: true });
     } else if (adapter.isSendEvent(eventLike)) {
       // Recheck synchronously at the gesture, before the site handles sending.
       adapter.observeSend();
+      lastState = '';
       markRouteVerified(nativeConversationKey(location.pathname, provider));
       ipcRenderer.send(IPC_CHANNELS.providerState, state);
     }
@@ -940,6 +951,9 @@ if (
       const request = parsed.data;
       try {
         switch (request.action) {
+          case 'stop':
+            adapter.stop(request.value.key, request.expiresAt, request.value.expectedRouteKey);
+            break;
           case 'send':
             await adapter.send(
               request.value.text,
