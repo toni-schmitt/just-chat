@@ -276,6 +276,7 @@ let screen: AppScreen = 'setup';
 let setup: SetupState = { step: 'welcome', confirmed: [] };
 let auth: AuthSession | null = null;
 let records: RecordSummary[] = [];
+let noticeId = 0;
 let notice = '';
 let lastError = '';
 let allowQuit = false;
@@ -286,11 +287,6 @@ function requestShutdown(event: ElectronEvent): void {
   event.preventDefault();
   if (shutdownInProgress) return;
   shutdownInProgress = true;
-  if (lastError || notice) {
-    lastError = '';
-    notice = '';
-    publish();
-  }
   flushCurrent()
     .then(() => {
       allowQuit = true;
@@ -298,7 +294,7 @@ function requestShutdown(event: ElectronEvent): void {
     })
     .catch((error: unknown) => {
       shutdownInProgress = false;
-      fail(error);
+      notify(errorMessage(error), true);
     });
 }
 const configuredSessions = new Set<string>();
@@ -448,6 +444,7 @@ function publicState(): PublicState {
     providers: Object.values(PROVIDERS),
     records,
     screen,
+    noticeId,
     notice,
     error: lastError,
     archivePath: archive.directory,
@@ -485,19 +482,18 @@ function updateSavedRecord(record: ConversationRecord): void {
   publish();
 }
 
-function notify(message: string): void {
-  // A second click on the provider page can repeat a dismissed notice without a shell action.
-  if (notice === message) {
-    notice = '';
-    publish();
-  }
-  notice = message;
+function notify(message: string, error = false): void {
+  noticeId++;
+  notice = error ? '' : message;
+  lastError = error ? message : '';
   publish();
 }
 
 function fail(error: unknown): void {
-  lastError = errorMessage(error);
-  publish();
+  // A streaming reply can hit the same save error on every update.
+  const message = errorMessage(error);
+  if (message === lastError) publish();
+  else notify(message, true);
 }
 
 function setVisible(): void {
@@ -4944,9 +4940,9 @@ const actionHandlers: ActionHandlers = {
     return publicState();
   },
   rename: async payload => {
-    await flushRecordForRead(payload.id);
     const title = payload.title.trim().slice(0, 160);
     if (!title) throw new Error('Please enter a chat title.');
+    await flushRecordForRead(payload.id);
     const applyRename = async (): Promise<ConversationRecord> => {
       let saved: ConversationRecord;
       try {
