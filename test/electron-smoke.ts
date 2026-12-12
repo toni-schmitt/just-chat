@@ -1904,6 +1904,10 @@ async function checkFormattedDelivery(
         ),
       `${provider} shows the submitted text without a resend prompt`,
     );
+    // The mixed continuation below quotes completed answers. A direct test
+    // dispatch can otherwise send again while the previous reply is settling.
+    if (scenario === 'mixed')
+      await until(() => session.reply.status === 'complete', 'Claude finishes the quoted answer');
     await session.pending;
     assert.deepEqual(
       (await archive.get(record.id)).messages.map(m => m.content),
