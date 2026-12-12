@@ -2832,7 +2832,9 @@ function configureNavigation(
       };
     }
     notify(
-      'External links are disabled inside the provider view. You can copy the link to your browser.',
+      current?.contents === contents && current.panel === 'inline'
+        ? 'This link was blocked. You can check the source in Original view.'
+        : 'External links are disabled inside the provider view. You can copy the link to your browser.',
     );
     return { action: 'deny' };
   });

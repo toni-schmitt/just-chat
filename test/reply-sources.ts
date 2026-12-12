@@ -14,7 +14,7 @@ const orders = `<table>
 </table>`;
 
 export async function checkReplySources(
-  { dispatch, current, shellContents }: SmokeContext,
+  { dispatch, current, shellContents, state }: SmokeContext,
   until: UntilFn,
 ): Promise<void> {
   const open = Object.getOwnPropertyDescriptor(shell, 'openExternal');
@@ -88,6 +88,14 @@ export async function checkReplySources(
       if (provider === GEMINI_ID) {
         await checkGeminiEditor(session, shellContents, dispatch, until);
         await checkSourceLinks(session, shellContents, until, opened);
+        opened.length = 0;
+        await evalVoid(contents, "window.open('https://example.org/blocked'); void 0");
+        await until(
+          () => state().notice.includes('Original view'),
+          'blocked popups explain where to check the source',
+        );
+        assert.doesNotMatch(state().notice, /provider view|copy/i);
+        assert.deepEqual(opened, []);
       }
     }
   } finally {
@@ -109,6 +117,7 @@ async function checkMistralSources(
     const details = document.createElement('p');
     details.textContent = 'Orders are grouped by delivery address. '.repeat(400);
     answer.querySelector('p').before(details);
+    answer.insertAdjacentHTML('afterend', '<div data-message-author-role="user">More details</div><div data-message-author-role="assistant">' + 'A later reply. '.repeat(600) + '</div>');
     answer.querySelector('[aria-controls]').onclick = () => {
       answer.querySelector('#list').hidden = false;
     };
@@ -130,7 +139,7 @@ async function checkMistralSources(
   );
   await evalVoid(shellContents, `${widget}.querySelector('[aria-controls]').click()`);
   await until(
-    () => evalBool(contents, "!document.querySelector('#list').hidden"),
+    () => evalBool(shellContents, `${widget}?.querySelector('#list')?.checkVisibility()`),
     'inline accordion opens',
   );
   assert.equal(session.panel, 'inline');
@@ -171,7 +180,12 @@ async function checkGeminiEditor(
     contents,
     `
     document.querySelector('#messages').firstElementChild.innerHTML =
-      '<div contenteditable="true">List orders with sources.</div><button>Cancel</button><button>Update</button>';
+      '<span class="user-query-container"><user-query-content class="user-query-container edit-mode">' +
+      '<div class="user-query-container edit-mode"><div class="query-content edit-mode"><div class="edit-container">' +
+      '<div class="edit-form rich-edit-form"><rich-textarea class="edit-rich-textarea ql-container">' +
+      '<div class="ql-editor textarea" role="textbox" contenteditable="true" aria-label="Edit"><p>List orders with sources.</p></div>' +
+      '</rich-textarea></div><div class="edit-button-area"><gem-button class="cancel-button"><button>Cancel</button></gem-button>' +
+      '<gem-button><button>Update</button></gem-button></div></div></div></div></user-query-content></span>';
     window.fixtureDelay = 0;
     window.fixtureReply = 'Second answer';
   `,
