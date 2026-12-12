@@ -259,6 +259,10 @@ function uniquePositions(keys: readonly (string | null)[]): Map<string, number |
   return positions;
 }
 
+function sameDocument(before: string, after: string): boolean {
+  return before.slice(0, before.indexOf('/') + 1) === after.slice(0, after.indexOf('/') + 1);
+}
+
 // Only a provider ID or an observed submission distinguishes a repeated prompt
 // from a remounted DOM node. All keys expire with the provider document.
 function distinctTurns(
@@ -266,11 +270,7 @@ function distinctTurns(
   after: string | null | undefined,
 ): boolean {
   return Boolean(
-    before &&
-    after &&
-    before !== after &&
-    !after.includes('/node/') &&
-    before.slice(0, before.indexOf('/') + 1) === after.slice(0, after.indexOf('/') + 1),
+    before && after && before !== after && !after.includes('/node/') && sameDocument(before, after),
   );
 }
 
@@ -629,6 +629,15 @@ export function alignSessionMessages(
   const prompt = snapshot[promptIndex];
   const promptKey = keys[promptIndex];
   const replyKey = keys.at(-1);
+  const unansweredKey = previousKeys.at(-1);
+  // A reload can restore only the beginning of a chat if the last send failed.
+  // Its last visible reply belongs to that saved prefix, not to the missing send.
+  const restoredPrefix =
+    unansweredKey &&
+    promptKey &&
+    !sameDocument(unansweredKey, promptKey) &&
+    snapshot.length < previous.length &&
+    snapshot.every((m, i) => m.role === previous[i]?.role && m.content === previous[i].content);
   const finishesPending =
     unanswered?.role === 'user' &&
     prompt?.role === 'user' &&
@@ -636,7 +645,8 @@ export function alignSessionMessages(
     snapshot.at(-1)?.role === 'assistant' &&
     !(promptKey && positions.has(promptKey)) &&
     !(replyKey && positions.has(replyKey)) &&
-    !distinctTurns(previousKeys.at(-1), promptKey);
+    !distinctTurns(unansweredKey, promptKey) &&
+    !restoredPrefix;
 
   if (
     !finishesPending &&

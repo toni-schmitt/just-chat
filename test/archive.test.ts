@@ -231,6 +231,37 @@ void test('an updated reply can be located even when a prompt repeats or a promp
   }
 });
 
+void test('a shorter reload cannot use a saved exchange to answer a missing repeat', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'OK' },
+    { role: 'user', content: 'Same' },
+  ];
+  const before = ['old/sent/1', 'old/node/2', 'old/sent/3'];
+  const keys = ['new/node/1', 'new/node/2'];
+  const visible = saved.slice(0, 2);
+  const rows = alignSessionMessages(saved, visible, before, keys);
+  assert.deepEqual(mergeSessionMessages(saved, visible, rows), saved);
+  assert.deepEqual(rows[1], { source: 1 });
+  assert.deepEqual(rows.at(-1), { previous: 2 });
+
+  const tail: ChatMessage[] = [
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Reply' },
+  ];
+  const answered = alignSessionMessages(saved, tail, before, keys);
+  assert.deepEqual(mergeSessionMessages(saved, tail, answered), [...saved, tail[1]]);
+  const full = [...visible, ...visible];
+  const restored = alignSessionMessages(
+    saved,
+    full,
+    before,
+    [...keys, 'new/node/3', 'new/node/4'],
+    0,
+  );
+  assert.deepEqual(mergeSessionMessages(saved, full, restored), full);
+});
+
 void test('a remounted repeat can finish its unanswered turn without rewriting an earlier reply', () => {
   const question = { role: 'user', content: 'Same' } as const;
   const first = { role: 'assistant', content: 'OK' } as const;
