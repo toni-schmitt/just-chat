@@ -663,6 +663,14 @@ async function checkReadiness(
     () => ready() && !session.panel,
     `${provider} returns to chat after the account step`,
   );
+  const consentURL = provider === GEMINI_ID;
+  await contents.loadURL(consentURL ? 'https://consent.google.com/' : new URL('/login', url).href);
+  await until(
+    () => (consentURL ? status('Review', 'Review choices') : status('Sign in', 'Sign in')),
+    `${provider} recognizes an account redirect without page controls`,
+  );
+  await contents.loadURL(url.href);
+  await until(ready, `${provider} verifies the chat after returning from the account page`);
   await evalVoid(
     shell,
     `(() => {
@@ -756,6 +764,11 @@ async function checkReadiness(
     () => !session.verified && session.sending,
     `${provider} loses verification during submission`,
   );
+  await until(
+    () => status('check private mode', 'Open provider setup'),
+    `${provider} ends pending progress when verification stays unavailable`,
+  );
+  assert.equal(session.verified, false);
   assert.ok(
     await evalBool(
       contents,
