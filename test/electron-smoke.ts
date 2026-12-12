@@ -927,7 +927,21 @@ async function checkFormattedDelivery(
         const user = document.createElement('div');
         user.dataset.messageAuthorRole = 'user';
         user.style.whiteSpace = 'pre-wrap';
-        user.textContent = draft.length > 10240 ? draft.slice(0, 10240) : draft.replace(/[\x60*]/g, '').replace('[guide](https://example.org)', 'guide');
+        const echo = draft.length > 10240 ? draft.slice(0, 10240) : draft.replace(/[\x60*]/g, '').replace('[guide](https://example.org)', 'guide');
+        if (${String(provider === CLAUDE_ID)} && echo.includes('\\n\\n')) {
+          user.dataset.testid = 'user-message';
+          for (const paragraph of echo.split('\\n\\n')) {
+            const block = document.createElement('p');
+            block.className = 'whitespace-pre-wrap';
+            block.textContent = paragraph;
+            user.append(block);
+          }
+          const hidden = user.lastElementChild.cloneNode(true);
+          hidden.style.display = 'none';
+          user.append(hidden);
+        } else {
+          user.textContent = echo;
+        }
         window.finishSend = () => {
           if (window.replaceTurns) {
             root.replaceChildren();
