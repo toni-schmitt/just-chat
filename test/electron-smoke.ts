@@ -863,6 +863,21 @@ async function checkReadiness(
     `${provider} can recover the blocked message`,
   );
   await checkDelayedReply('after a blocked send');
+  const blockedVersion = session.documentVersion;
+  await dispatch('reload');
+  await until(
+    () =>
+      session.documentVersion > blockedVersion &&
+      ready() &&
+      evalBool(
+        shell,
+        `document.querySelector('#chat-status').textContent.includes('for this message') &&
+         document.querySelector('#edit-missing').checkVisibility()`,
+      ),
+    `${provider} still identifies a blocked send after reload`,
+  );
+  assert.equal(session.requestIssue, 'blocked');
+  assert.equal(state().current?.missingMessage, 'Retry this message');
   await evalVoid(shell, "document.querySelector('#edit-missing').click()");
   await evalVoid(shell, "document.querySelector('.send-chat').click()");
   await until(

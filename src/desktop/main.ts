@@ -1010,7 +1010,7 @@ function pushStaleRouteTranscript(
   if (!transcript.length) return;
   const last = transcript.at(-1);
   const endsInFailedPrompt =
-    target.requestIssue === 'retry' &&
+    target.requestIssue !== '' &&
     last?.[0] === 'user' &&
     isExactSubmittedMatch(last[1], target.submittedText);
   target.staleRouteTranscripts.push({ originRouteKey, transcript, endsInFailedPrompt });
@@ -4702,7 +4702,7 @@ const actionHandlers: ActionHandlers = {
       current.overflows.clear();
       current.crashed = false;
       current.pageIssue = '';
-      if (current.requestIssue) current.requestIssue = 'retry';
+      if (current.requestIssue === 'connection') current.requestIssue = 'retry';
       current.sendRequests.clear();
       current.reloadPending = current.sessionMessages.length > 0;
       current.everVerified = false;
