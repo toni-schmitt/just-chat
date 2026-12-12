@@ -2230,6 +2230,9 @@ export function createAdapter(
         const matches =
           message.turnKey === keys.get(node) &&
           matchesRenderedPrompt(message.content, submission.text);
+        // A first send in an empty chat can't be a repeat. Otherwise keep waiting
+        // while a matching prompt is last and no earlier rows have been redrawn.
+        // Changing its key after those rows return can add the same exchange twice.
         if (matches && (appended || generating())) {
           message.turnKey = `${documentKey}/sent/${String(++sequence)}`;
           keys.set(node, message.turnKey);
@@ -2240,8 +2243,6 @@ export function createAdapter(
           index !== result.length - 1 ||
           preceding.some(row => !existing.has(row))
         ) {
-          // A matching prompt can replace the old rows before generation starts.
-          // If the answer also returns without generation, treat it as a redraw.
           submission = undefined;
         }
       }
