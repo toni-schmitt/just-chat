@@ -22,7 +22,14 @@ export async function checkBlockedDownload(
     pane.id = 'export';
     pane.innerHTML = '<span data-viewer-header-overflow-action="download"><button aria-label="Download">Download</button></span>';
     document.body.prepend(pane);
-    if (pane.showModal) pane.showModal();
+    if (pane.showModal) {
+      const menu = document.createElement('button');
+      menu.id = 'export-menu';
+      menu.setAttribute('aria-haspopup', 'dialog');
+      menu.textContent = 'Download as HTML';
+      menu.onclick = () => { menu.remove(); pane.showModal(); };
+      document.body.prepend(menu);
+    }
   })()`,
   );
   const button = "document.querySelector('#export button')";
@@ -33,6 +40,14 @@ export async function checkBlockedDownload(
       `!document.querySelector('#shell-notice').hidden &&
     document.querySelector('#notice-text').textContent.includes('can’t save downloads')`,
     );
+  if (provider === CLAUDE_ID) {
+    await clickElement(guest, "document.querySelector('#export-menu')");
+    await until(
+      () => evalBool(guest, "document.querySelector('#export').open"),
+      'export dialog opens',
+    );
+    assert.equal(await notice(), false, 'opening the export dialog does not warn about a download');
+  }
   await clickElement(guest, button);
   await until(notice, `${provider} explains when Download starts nothing`);
   await evalVoid(shell, "document.querySelector('#dismiss-notice').click()");

@@ -894,7 +894,10 @@ if (
   function guard(event: Event): void {
     if (event.type === 'click' && !fileAttempt && isElement(event.target)) {
       const button = event.target.closest('button,[role="button"],[role="menuitem"],a[download]');
-      if (button) {
+      if (
+        button &&
+        !button.matches('[aria-haspopup]:not([aria-haspopup="false"]),[aria-expanded]')
+      ) {
         const label = firstNonEmpty(
           button.getAttribute('aria-label'),
           getElementTitle(button),
