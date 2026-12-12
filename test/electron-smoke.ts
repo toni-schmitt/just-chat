@@ -736,7 +736,7 @@ async function checkReadiness(
           `document.querySelector('#edit-missing').checkVisibility() &&
            document.querySelector('#edit-missing').textContent === 'Edit message' &&
            document.querySelector('#shell-notice').hidden &&
-           document.querySelector('#chat-status').textContent === 'Reload opened an empty chat. Edit your message to try again.' &&
+           document.querySelector('#chat-status').textContent === 'Reload opened a new chat with no previous messages. Edit your message to try again.' &&
            document.querySelector('.send-chat').disabled`,
         ),
       `${provider} keeps the failed message available after an empty reload`,

@@ -1580,7 +1580,7 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
     target.submittedText = preservedPrompt;
     target.deliveryIssue = preservedPrompt
       ? restarted
-        ? 'Reload opened an empty chat. Edit your message to try again.'
+        ? 'Reload opened a new chat with no previous messages. Edit your message to try again.'
         : onSignInRoute
           ? 'Sign in first, then send your message again.'
           : authPromptRecovery
