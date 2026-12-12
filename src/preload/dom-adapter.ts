@@ -3105,8 +3105,8 @@ export function createAdapter(
   }
 
   function decoratedChatGPTLink(input: Element, rendered: string): string | null {
-    // ChatGPT's URL decoration can put a layout break after "](". Only
-    // discount that one break inside a single paragraph with no real breaks.
+    // ChatGPT can put a layout break after each "](" in a single paragraph.
+    // Accept only the breaks accounted for by the visible URL decorations.
     if (
       provider !== CHATGPT_ID ||
       !rendered.includes('](\nhttp') ||
@@ -3114,15 +3114,13 @@ export function createAdapter(
       input.childNodes.length !== 1 ||
       !input.firstElementChild?.matches('p') ||
       input.querySelector('br, a') ||
-      /[\r\n]/.test(input.textContent) ||
-      rendered.replace('\n', '') !== input.textContent
+      /[\r\n]/.test(input.textContent)
     ) {
       return null;
     }
     const spans = [...input.querySelectorAll('span')];
     const controls = spans.filter(span => span.contentEditable === 'false');
     if (
-      controls.length !== 2 ||
       controls.some(control => control.textContent) ||
       !controls.some(control => control.querySelector('svg')) ||
       spans.some(
@@ -3136,37 +3134,45 @@ export function createAdapter(
       return null;
 
     const matchesLink = (prefix: string, url: string): boolean =>
-      /\[[^[\]]+\]\($/.test(prefix) &&
-      /^https?:\/\/[^\s)]+$/.test(url) &&
-      rendered.startsWith(prefix + '\n' + url + ')');
+      /\[[^[\]]+\]\($/.test(prefix) && /^https?:\/\/[^\s)]+$/.test(url);
     // ChatGPT can wrap the surrounding text in spans or leave it as
     // text nodes on either side of the decorated URL.
     const paragraph = input.firstElementChild;
     if (isTextNode(paragraph.firstChild)) {
-      const [wrapper, link, control, icon, spacer] = spans;
-      if (
-        paragraph.childNodes.length === 3 &&
-        isTextNode(paragraph.lastChild) &&
-        spans.length === 5 &&
-        wrapper &&
-        wrapper === paragraph.firstElementChild &&
-        link?.parentElement === wrapper &&
-        wrapper.textContent === link.textContent &&
-        control &&
-        control === controls[0] &&
-        control.parentElement === link &&
-        icon &&
-        icon === controls[1] &&
-        icon.parentElement === control &&
-        icon.querySelector('svg') &&
-        spacer?.parentElement === control &&
-        matchesLink(paragraph.firstChild.data, link.textContent)
-      )
-        return input.textContent;
-      return null;
+      let before = paragraph.firstChild;
+      const expected = [before.data];
+      if (controls.length !== 2 * paragraph.children.length) return null;
+      for (const wrapper of paragraph.children) {
+        const after = wrapper.nextSibling;
+        const [link, control, icon, spacer, extra] = wrapper.querySelectorAll('span');
+        if (
+          wrapper.previousSibling !== before ||
+          !isTextNode(after) ||
+          !after.data.startsWith(')') ||
+          !wrapper.matches('span') ||
+          extra ||
+          link?.parentElement !== wrapper ||
+          wrapper.textContent !== link.textContent ||
+          control?.parentElement !== link ||
+          control.contentEditable !== 'false' ||
+          icon?.parentElement !== control ||
+          icon.contentEditable !== 'false' ||
+          !icon.querySelector('svg') ||
+          spacer?.parentElement !== control ||
+          !matchesLink(before.data, link.textContent)
+        )
+          return null;
+        expected.push('\n', link.textContent, after.data);
+        before = after;
+      }
+      return before === paragraph.lastChild && rendered === expected.join('')
+        ? input.textContent
+        : null;
     }
     const [before, outer, middle, url] = spans;
     if (
+      controls.length === 2 &&
+      rendered.replace('\n', '') === input.textContent &&
       before &&
       outer &&
       middle &&
@@ -3175,7 +3181,8 @@ export function createAdapter(
       url.parentElement === middle &&
       outer.textContent === url.textContent &&
       middle.textContent === url.textContent &&
-      matchesLink(before.textContent, url.textContent)
+      matchesLink(before.textContent, url.textContent) &&
+      rendered.startsWith(before.textContent + '\n' + url.textContent + ')')
     ) {
       return input.textContent;
     }

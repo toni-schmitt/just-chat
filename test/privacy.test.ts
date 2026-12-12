@@ -1499,7 +1499,7 @@ void test('adapter.send refuses to click while a quarantined outgoing transcript
   assert.equal(page.snapshot(true).stale, true);
 });
 
-void test('ChatGPT can decorate a Markdown URL between two plain text nodes', async () => {
+void test('ChatGPT can decorate each Markdown URL between plain text nodes', async () => {
   const { document, window } = parseHTML(`<html><body>
     <header><span>Temporary Chat</span></header>
     <form><div id="prompt-textarea" contenteditable="true" role="textbox"></div>
@@ -1511,7 +1511,8 @@ void test('ChatGPT can decorate a Markdown URL between two plain text nodes', as
   const page = createAdapter(CHATGPT_ID, document, adapterWindow(window));
   const received: string[] = [];
   button.addEventListener('click', () => received.push(editor.textContent));
-  const rendered = linkPrompt.replace('](https:', '](\nhttps:');
+  const pair = 'Read [one](https://example.com) and [two](https://example.org).';
+  let rendered = '';
   let variant = '';
   Object.defineProperty(editor, 'innerText', { get: () => (editor.firstChild ? rendered : '') });
   Object.defineProperty(document, 'execCommand', {
@@ -1519,16 +1520,24 @@ void test('ChatGPT can decorate a Markdown URL between two plain text nodes', as
       editor.replaceChildren();
       if (command === 'delete') return true;
       const paragraph = document.createElement('p');
-      const [before, after] = value.split('https://example.com');
-      assert.ok(before && after);
-      paragraph.innerHTML =
-        '<span><span>https://example.com<span contenteditable="false"><span contenteditable="false"><svg><path></path></svg></span><span></span></span></span></span>';
-      paragraph.prepend(before);
-      paragraph.append(after);
-      const wrapper = paragraph.firstElementChild;
+      rendered = value.replaceAll('](https:', '](\nhttps:');
+      for (const part of value.split(/(https:\/\/example\.(?:com|org))/)) {
+        if (!part.startsWith('https:')) {
+          paragraph.append(part);
+          continue;
+        }
+        const outer = document.createElement('span');
+        outer.innerHTML =
+          '<span><span contenteditable="false"><span contenteditable="false"><svg><path></path></svg></span><span></span></span></span>';
+        outer.firstElementChild?.prepend(part);
+        paragraph.append(outer);
+      }
+      const wrapper = paragraph.lastElementChild;
       assert.ok(wrapper);
       if (variant === 'break') wrapper.before(document.createElement('br'));
-      if (variant === 'newline') paragraph.firstChild?.replaceWith(before + '\n');
+      if (variant === 'newline') wrapper.before('\n');
+      if (variant === 'misplaced')
+        rendered = rendered.replace('](\nhttps://example.org', ']\n(https://example.org');
       if (variant === 'controls') wrapper.querySelector('svg')?.remove();
       if (variant === 'edited') wrapper.querySelector('span')?.prepend('x');
       if (variant === 'hidden text') wrapper.querySelector('[contenteditable]')?.append('extra');
@@ -1545,13 +1554,17 @@ void test('ChatGPT can decorate a Markdown URL between two plain text nodes', as
       return true;
     },
   });
-  for (variant of ['break', 'newline', 'controls', 'edited', 'hidden text', 'hidden URL']) {
-    await assert.rejects(page.send(linkPrompt, Date.now() + 30000), /full message/, variant);
-    assert.deepEqual(received, []);
+  const invalid = ['break', 'newline', 'controls', 'edited', 'hidden text', 'hidden URL'];
+  for (const prompt of [linkPrompt, pair]) {
+    received.length = 0;
+    for (variant of prompt === pair ? [...invalid, 'misplaced'] : invalid) {
+      await assert.rejects(page.send(prompt, Date.now() + 30000), /full message/, variant);
+      assert.deepEqual(received, []);
+    }
+    variant = 'decoration';
+    await page.send(prompt, Date.now() + 30000);
+    assert.deepEqual(received, [prompt]);
   }
-  variant = 'decoration';
-  await page.send(linkPrompt, Date.now() + 30000);
-  assert.deepEqual(received, [linkPrompt]);
 });
 
 void test('a paragraph editor must keep every line, including blank lines, before Send', async () => {
