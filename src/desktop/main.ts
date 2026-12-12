@@ -93,6 +93,7 @@ import {
   alignSessionMessages,
   Archive,
   chatGPTReplyRows,
+  type EchoRetryState,
   isExactSubmittedMatch,
   markdown,
   matchesSubmittedText,
@@ -312,16 +313,18 @@ function editableQuestion(target: LiveSession, text: string): string {
   return target.lastSubmittedStart === 0 && first?.text === text ? first.question : text;
 }
 
+function failedTurn(target: LiveSession): EchoRetryState | undefined {
+  const index = target.sessionMessages.length - 1;
+  const message = target.sessionMessages[index];
+  const key = target.turnKeys[index];
+  if (!key || message?.role !== 'user' || target.lastSubmittedStart !== index) return undefined;
+  const retry = target.delivery?.missing ? target.delivery.retry : undefined;
+  if (!target.accountChanged && retry?.key !== key) return undefined;
+  return { index, key, content: message.content };
+}
+
 function canRetryContinuation(target: LiveSession): boolean {
-  const failed = target.delivery?.missing ? target.delivery.retry : undefined;
-  return (
-    (target.accountChanged || failed?.key === target.turnKeys[0]) &&
-    target.baseline.length > 0 &&
-    target.lastSubmittedStart === 0 &&
-    target.sessionMessages.length === 1 &&
-    target.sessionMessages[0]?.role === 'user' &&
-    Boolean(target.turnKeys[0])
-  );
+  return target.baseline.length > 0 && failedTurn(target)?.index === 0;
 }
 
 function publicState(): PublicState {
@@ -4321,18 +4324,11 @@ const actionHandlers: ActionHandlers = {
     const count = payload.context?.count ?? 0;
     const context = savedContext(target.baseline, count);
     const text = context + payload.text;
-    const last = target.sessionMessages.length - 1;
-    const failed = target.sessionMessages[last];
-    const failedTurnKey = target.turnKeys[last];
+    const failed = failedTurn(target);
     const retry =
-      (retryFirst || (target.accountChanged && target.submittedText === text)) &&
-      target.lastSubmittedStart === last &&
-      failed?.role === 'user' &&
-      failedTurnKey
+      failed && (retryFirst || target.submittedText === text)
         ? {
-            key: failedTurnKey,
-            content: failed.content,
-            index: last,
+            ...failed,
             ...(retryFirst ? { continuation: { text, count, question: payload.text } } : {}),
           }
         : undefined;
@@ -4378,7 +4374,7 @@ const actionHandlers: ActionHandlers = {
         if (!target.sessionMessages.length) target.continuation = null;
         // The account alert can disappear while the editor is still inserting.
         // Keep the failed turn available until its replacement is confirmed.
-        if (retry?.continuation) delivery.missing = true;
+        if (retry) delivery.missing = true;
         else target.delivery = null;
         target.sending = false;
         target.deliveryIssue ||= msg;

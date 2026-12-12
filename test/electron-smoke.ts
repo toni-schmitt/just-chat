@@ -1751,6 +1751,60 @@ async function checkDrafts(
       assert.equal(retry.delivery, null);
       assert.ok(await evalBool(shellContents, 'document.querySelector(".saved-context").hidden'));
     }
+    const later = current();
+    assert.ok(later);
+    const previousCount = later.record.messages.length;
+    const followUp = 'Check the next line too';
+    await evalVoid(
+      later.contents,
+      "window.received = []; window.fixtureAccountChanged = true; window.fixtureReply = 'Checked'",
+    );
+    await type(followUp);
+    await send();
+    await until(
+      () =>
+        !later.sending &&
+        later.record.messages.length === previousCount + 1 &&
+        evalBool(shellContents, '!document.querySelector("#edit-missing").hidden'),
+      'account change after a follow-up',
+    );
+    await ui("document.querySelector('#edit-missing').click()");
+    await evalVoid(
+      later.contents,
+      `
+      box.addEventListener('input', () => {
+        document.querySelector('#fixture-alert')?.remove();
+        box.value = box.value.slice(0, 6);
+      }, {once: true});
+    `,
+    );
+    await send();
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `
+      document.querySelector('#chat-status').textContent.includes('fewer lines') &&
+      document.querySelector('#chat-draft').value === ${JSON.stringify(followUp)} &&
+      document.querySelector('.saved-context').hidden
+    `,
+        ),
+      'refused follow-up stays editable without reopening the context picker',
+    );
+    await send();
+    await until(
+      () => later.record.messages.at(-1)?.content === 'Checked',
+      'retried follow-up answered',
+    );
+    await later.pending;
+    assert.deepEqual(await evalSchema(later.contents, 'window.received', z.array(z.string())), [
+      followUp,
+      followUp,
+    ]);
+    assert.deepEqual(
+      (await archive.get(record.id)).messages.slice(previousCount).map(message => message.content),
+      [followUp, 'Checked'],
+    );
   }
 }
 
