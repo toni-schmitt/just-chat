@@ -180,6 +180,10 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
   assert.equal(historyToggleArgsSchema.safeParse([true, Number.POSITIVE_INFINITY]).success, false);
   assert.equal(historyToggleArgsSchema.safeParse([true, 48]).success, true);
 
+  assert.equal(historyActionArgsSchema.safeParse(['search', 'Oslo']).success, true);
+  assert.equal(historyActionArgsSchema.safeParse(['search', 12]).success, false);
+  assert.equal(historyActionArgsSchema.safeParse(['search', 'x'.repeat(1025)]).success, false);
+  assert.equal(historyActionArgsSchema.safeParse(['select', undefined]).success, false);
   assert.equal(historyActionArgsSchema.safeParse(['delete', undefined]).success, false);
   assert.equal(historyActionArgsSchema.safeParse(['select', '../bad']).success, false);
   assert.equal(

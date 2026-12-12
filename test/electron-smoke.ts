@@ -51,6 +51,7 @@ import {
   evalUnknown,
   evalVoid,
 } from './eval-helpers.ts';
+import { checkSavedChats } from './history-check.ts';
 import { editInlineResult, readInlineResult } from './inline-result.ts';
 import { checkComposerCycle, checkOptionsKeyboard } from './keyboard-check.ts';
 import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
@@ -1656,7 +1657,7 @@ async function openSavedChat(
   assert.equal(
     await evalString(
       shellContents,
-      "document.querySelector('#chat-options').getAttribute('aria-label')",
+      "document.querySelector('.transcript-heading [role=group]').getAttribute('aria-label')",
     ),
     'Saved chat actions',
   );
@@ -4235,6 +4236,14 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     'back returns to the provider section',
   );
   assert.equal(state().screen, 'privacy');
+  // Hidden checks distinguish a stub from a native dialog by function identity.
+  const historyDialogs = () => [
+    Object.getOwnPropertyDescriptor(dialog, 'showMessageBox'),
+    Object.getOwnPropertyDescriptor(dialog, 'showSaveDialog'),
+  ];
+  const originalDialogs = historyDialogs();
+  await checkSavedChats(context, until);
+  assert.deepEqual(historyDialogs(), originalDialogs, 'History restores the original dialogs');
   await confirmProvider(CHATGPT_ID);
   await until(
     () =>
@@ -4939,6 +4948,10 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         hvContents,
         "search.value = 'Local-only smoke'; search.dispatchEvent(new Event('input'))",
       );
+      await until(
+        () => evalBool(hvContents, 'Boolean(document.querySelector(".history-row"))'),
+        'search found the saved chat',
+      );
       await evalVoid(hvContents, 'document.querySelector(".history-row").click()');
       await until(
         () =>
@@ -4954,7 +4967,12 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         marker,
       );
       await capture('archive.png');
-      await click('#archive-options');
+      assert.ok(
+        await evalBool(
+          shellContents,
+          `document.querySelector('.transcript-note').innerText.includes('Continue in new chat')`,
+        ),
+      );
       await click('[data-action="rename"]');
       await evalVoid(
         shellContents,

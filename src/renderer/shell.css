@@ -91,8 +91,7 @@ html[data-platform='darwin'] .shell-bar {
   background: var(--hover, #e9eae5);
 }
 .shell-settings,
-.history-folder,
-#archive-options {
+.history-folder {
   color: var(--muted, #60645f);
 }
 #history-toggle {
@@ -262,6 +261,7 @@ html[data-platform='darwin'] .shell-bar {
   font-weight: 600;
 }
 #chat-count,
+.history-preview,
 .history-detail {
   color: var(--muted, #60645f);
   font-size: 11px;
@@ -291,12 +291,17 @@ html[data-platform='darwin'] .shell-bar {
   background: var(--surface, #ffffff);
   box-shadow: inset 2px 0 var(--accent, #555c85);
 }
-.history-title {
+.history-title,
+.history-preview {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 13px;
+}
+.history-preview {
+  margin-top: 3px;
+  font-size: 12px;
 }
 .history-detail {
   display: block;
@@ -383,7 +388,7 @@ html[data-platform='darwin'] .shell-bar {
   font-weight: 550;
 }
 .transcript-heading h2 {
-  font-size: clamp(28px, 3.5vw, 45px);
+  font-size: clamp(22px, 2.5vw, 30px);
   font-weight: 500;
   line-height: 1.15;
   letter-spacing: -0.055em;
@@ -398,6 +403,15 @@ html[data-platform='darwin'] .shell-bar {
 }
 .transcript-heading p {
   margin: 0;
+}
+.transcript-heading .panel-controls {
+  margin-top: 12px;
+}
+.transcript-heading .shell-tool {
+  border-color: var(--border);
+}
+.transcript-heading + .transcript-turn {
+  margin-top: 32px;
 }
 .transcript-note {
   display: flex;

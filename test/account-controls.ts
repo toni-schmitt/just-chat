@@ -40,8 +40,7 @@ export async function checkAccountControls(
        document.querySelector('.shell-actions [data-action=providers]').textContent.trim() === 'Sign in' &&
        document.querySelectorAll('[data-action=policy] .chat-sr').length === 4 &&
        [...document.querySelectorAll('[data-action=policy] .chat-sr')].every(cue => cue.textContent === '(opens in browser)') &&
-       document.querySelector('#archive-options').getAttribute('aria-label') === 'Saved chat actions' &&
-       document.querySelector('[data-action=delete]').textContent.trim() === 'Delete saved chat' &&
+       document.querySelector('#chat-options').getAttribute('aria-label') === 'Chat details and actions' &&
        document.querySelector('#rename-heading').textContent === 'Rename chat' &&
        document.querySelector('[data-action=paste-link]').textContent.trim() === 'Paste sign-in link' &&
        document.querySelector('#claude-link-title').textContent === 'Paste sign-in link'`,

@@ -71,18 +71,6 @@
         </button>
         <button class="shell-tool shell-primary" data-action="providers" hidden>Sign in</button>
         <button
-          class="shell-tool"
-          id="archive-options"
-          data-action="options"
-          aria-controls="chat-options"
-          aria-expanded="false"
-          aria-label="Saved chat actions"
-          title="Saved chat actions"
-          hidden
-        >
-          <span data-icon="more"></span>
-        </button>
-        <button
           class="shell-tool shell-settings"
           data-action="privacy"
           aria-label="Settings"
@@ -98,7 +86,7 @@
     </header>
     <div class="shell-body">
       <div class="shell-content">
-        <section id="chat-options" class="shell-panel" hidden>
+        <section id="chat-options" class="shell-panel" aria-label="Chat details and actions" hidden>
           <div id="session-options">
             <p id="provider-instruction"></p>
             <p id="provider-retention"></p>
@@ -111,17 +99,6 @@
                 <span data-icon="reload"></span>Reload website
               </button>
             </div>
-          </div>
-          <div id="transcript-options" class="panel-controls">
-            <button class="shell-tool" data-action="rename">
-              <span data-icon="edit"></span>Rename
-            </button>
-            <button class="shell-tool" data-action="export">
-              <span data-icon="download"></span>Export Markdown
-            </button>
-            <button class="shell-tool" data-action="delete">
-              <span data-icon="trash"></span>Delete saved chat
-            </button>
           </div>
         </section>
         <div id="shell-notice" hidden>

@@ -312,18 +312,24 @@ export function parseActionRequest(action: unknown, rawPayload: unknown): Parsed
 }
 
 // Untrusted IPC send channel schemas (renderer -> main & provider -> main)
-const historyActionNameSchema = z.enum(['select', 'close', 'folder']);
-export type HistoryActionName = z.infer<typeof historyActionNameSchema>;
+export const historyActionArgsSchema = z.union([
+  z.tuple([z.literal('select'), conversationIdSchema]),
+  z.tuple([z.literal('search'), z.string().max(1024)]),
+  z.tuple([z.enum(['close', 'folder']), z.undefined().optional()]),
+]);
 
-export interface HistoryRecordItem {
+interface HistoryRecordItem {
   id: ConversationId;
   title: string;
   updatedAt: string;
   preview: string;
   providerName: string;
+  count: number;
 }
 
 export interface HistoryRecordsPayload {
+  query: string;
+  total: number;
   records: HistoryRecordItem[];
   selected: ConversationId | null;
 }
@@ -363,10 +369,6 @@ export type VoidRendererEventChannel = typeof IPC_CHANNELS.appUnmountProvider;
 
 export const providerBoundsArgsSchema = z.tuple([z.string().min(1), boundsSchema]);
 export const historyToggleArgsSchema = z.tuple([z.boolean(), z.number()]);
-export const historyActionArgsSchema = z.tuple([
-  historyActionNameSchema,
-  conversationIdSchema.optional(),
-]);
 
 export const providerStatePayloadSchema = z.object({
   verified: z.boolean(),
@@ -785,7 +787,7 @@ export interface JustChatBridge {
   readonly onHistorySelect: (callback: (id: ConversationId) => void) => () => void;
   readonly onHistoryRecords: (callback: (payload: HistoryRecordsPayload) => void) => () => void;
   readonly onHistoryPanel: (callback: (open: boolean) => void) => () => void;
-  readonly historyAction: (name: HistoryActionName, id?: ConversationId) => void;
+  readonly historyAction: (...args: z.infer<typeof historyActionArgsSchema>) => void;
   readonly setProviderBounds: (id: string, bounds: Bounds) => void;
   readonly focusProvider: () => void;
 }
