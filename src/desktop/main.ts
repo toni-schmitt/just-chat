@@ -1002,6 +1002,12 @@ async function confirmOrRejectUnsavedClose(
   );
 }
 
+function submittedPrompt(target: LiveSession): string {
+  return target.lastSubmittedStart === 0 && target.prefix
+    ? stripResumePrefix(target.submittedText, target.prefix)
+    : target.submittedText;
+}
+
 function pushStaleRouteTranscript(
   target: LiveSession,
   originRouteKey: string | null,
@@ -1012,7 +1018,7 @@ function pushStaleRouteTranscript(
   const endsInFailedPrompt =
     target.requestIssue !== '' &&
     last?.[0] === 'user' &&
-    isExactSubmittedMatch(last[1], target.submittedText);
+    isExactSubmittedMatch(last[1], submittedPrompt(target));
   target.staleRouteTranscripts.push({ originRouteKey, transcript, endsInFailedPrompt });
   if (target.staleRouteTranscripts.length > MAX_STALE_ROUTE_TRANSCRIPTS) {
     target.staleRouteTranscripts.splice(
@@ -1509,10 +1515,7 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
     if (restarted && target.requestIssue && !preservedPrompt) {
       // Reload may open an empty temporary chat even after the failed prompt
       // appeared locally. Offer the prompt for editing without resending it.
-      preservedPrompt =
-        target.lastSubmittedStart === 0 && target.prefix
-          ? stripResumePrefix(target.submittedText, target.prefix)
-          : target.submittedText;
+      preservedPrompt = submittedPrompt(target);
     }
     target.lastRawSnapshotTranscript = null;
     target.reloadPending = false;

@@ -721,15 +721,18 @@ async function checkReadiness(
     contents.debugger.detach();
   }
   assert.equal(session.documentVersion, version);
-  const reloadEmpty = async (text: string): Promise<void> => {
-    const previous = session.record.id;
-    await reload();
+  const reloadEmpty = async (text: string, active = session): Promise<void> => {
+    const previous = active.record.id;
+    await evalVoid(shell, "document.querySelector('#recover-chat').click()");
     await until(
       () =>
-        !session.reloadPending &&
-        !session.sending &&
-        session.record.id !== previous &&
-        session.record.messages.length === 0 &&
+        active.verified &&
+        active.composerReady &&
+        !active.loading &&
+        !active.reloadPending &&
+        !active.sending &&
+        active.record.id !== previous &&
+        active.record.messages.length === 0 &&
         state().current?.missingMessage === text &&
         evalBool(
           shell,
@@ -960,6 +963,45 @@ async function checkReadiness(
     `${provider} loses connection after an exchange`,
   );
   await reloadEmpty('Follow-up');
+
+  await dispatch('resume', { id });
+  const resumed = current();
+  assert.ok(resumed);
+  await until(
+    () => resumed.verified && resumed.composerReady && !resumed.loading,
+    `${provider} opens the saved chat for a retry`,
+  );
+  await dispatch('prepare');
+  await until(
+    () => evalBool(shell, "document.querySelector('#chat-draft').value.includes('Second answer')"),
+    `${provider} includes the earlier answers in the draft`,
+  );
+  await evalVoid(resumed.contents, 'window.fixtureEchoOnly = true');
+  await sendFollowUp(resumed.prefix + 'Continue here');
+  await until(
+    () => !resumed.delivery && resumed.sessionMessages[0]?.content === 'Continue here',
+    `${provider} records the first resumed prompt without its saved context`,
+  );
+  await evalVoid(
+    resumed.contents,
+    "fetch('/messages/offline', { method: 'POST' }).catch(() => {})",
+  );
+  await until(
+    () => status('Reloading may open a new chat', 'Reload provider'),
+    `${provider} reports a failed request in a resumed chat`,
+  );
+  await reloadEmpty('Continue here', resumed);
+  await evalVoid(resumed.contents, "window.legacyTurns = true; window.fixtureReply = 'New reply'");
+  await evalVoid(shell, "document.querySelector('.send-chat').click()");
+  await until(
+    () => resumed.record.messages[1]?.content === 'New reply' && !resumed.delivery,
+    `${provider} accepts the retried prompt and answer in the same update`,
+  );
+  assert.deepEqual(
+    resumed.record.messages.map(message => message.content),
+    ['Continue here', 'New reply'],
+  );
+  await resumed.pending;
 }
 
 async function checkReload(
