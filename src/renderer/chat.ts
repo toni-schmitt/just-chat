@@ -856,21 +856,22 @@ export function createChat(invoke: JustChatInvoke): ChatController {
           `Saved on this device · ${String(chat.baselineCount)} ${chat.baselineCount === 1 ? 'message' : 'messages'}`,
         ),
       );
-      thread.append(
-        saved,
-        createEl('p', 'chat-boundary new-chat', `New chat with ${provider.name}`),
-      );
+      thread.append(saved, createEl('p', 'chat-boundary', `New chat with ${provider.name}`));
     }
     const first = chat.messages[chat.baselineCount];
     if (
       saved &&
       first?.role === 'user' &&
       first.includedMessages !== undefined &&
-      saved.nextElementSibling?.classList.contains('new-chat')
+      saved.nextElementSibling?.getAttribute('data-included') !== String(first.includedMessages)
     ) {
-      saved.nextElementSibling.replaceWith(
-        continuationDivider(chat.messages, chat.baselineCount, first.includedMessages),
+      const divider = continuationDivider(
+        chat.messages,
+        chat.baselineCount,
+        first.includedMessages,
       );
+      divider.dataset['included'] = String(first.includedMessages);
+      saved.nextElementSibling?.replaceWith(divider);
     }
     if (chat.messages.length > echoIndex || chat.missingMessage || chat.deliveryIssue) echo = null;
     const displayed = echo ? [...chat.messages, echo] : chat.messages;
@@ -1191,7 +1192,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     const note = scope?.querySelector('#context-note');
     if (!(scope instanceof HTMLElement) || !select || !details || !text || !note) return;
     const total = session.baselineCount;
-    scope.hidden = !total || session.count > total;
+    scope.hidden = !total || (session.count > total && !session.retryContinuation);
     if (scope.hidden) {
       contextCount = 0;
       preview = '';
@@ -1199,8 +1200,13 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       details.open = false;
       return;
     }
-    if (select.dataset['session'] !== session.sessionId) {
-      select.dataset['session'] = session.sessionId;
+    const choiceId = session.sessionId + (session.retryContinuation ? '/retry' : '');
+    if (select.dataset['session'] !== choiceId) {
+      select.dataset['session'] = choiceId;
+      if (session.retryContinuation) {
+        contextCount = 0;
+        preview = '';
+      }
       select.replaceChildren(new Option('None', '0'));
       if (total > 1) select.add(new Option('Last message', '1'));
       for (const n of [2, 10, 50, 100]) {
@@ -1210,7 +1216,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       details.open = false;
       select.onchange = () => {
         contextCount = Number(select.value);
-        preview = savedContext(session.messages, contextCount);
+        preview = savedContext(session.messages.slice(0, total), contextCount);
         details.open = contextCount > 0;
         updateContext(root, session, service);
         syncSend();
@@ -1229,7 +1235,11 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     if (!mounted || !chat) return;
     const editMissingEl = mounted.querySelector('#edit-missing');
     if (editMissingEl) editMissingEl.textContent = draft ? 'Copy message' : 'Edit message';
-    const issue = draftLimit(chat.messages, draft, preview.length);
+    const issue = draftLimit(
+      chat.retryContinuation ? chat.messages.slice(0, chat.baselineCount) : chat.messages,
+      draft,
+      preview.length,
+    );
     const warning = mounted.querySelector('#draft-limit');
     if (warning) warning.textContent = issue;
     const sendBtn = mounted.querySelector('.send-chat');

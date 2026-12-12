@@ -306,9 +306,19 @@ function requireShellContents(): WebContents {
 }
 
 function editableQuestion(target: LiveSession, text: string): string {
-  return target.lastSubmittedStart === 0 && target.continuation?.text === text
-    ? target.continuation.question
-    : text;
+  const first = target.delivery?.retry?.continuation ?? target.continuation;
+  return target.lastSubmittedStart === 0 && first?.text === text ? first.question : text;
+}
+
+function canRetryContinuation(target: LiveSession): boolean {
+  return (
+    target.accountChanged &&
+    target.baseline.length > 0 &&
+    target.lastSubmittedStart === 0 &&
+    target.sessionMessages.length === 1 &&
+    target.sessionMessages[0]?.role === 'user' &&
+    Boolean(target.turnKeys[0])
+  );
 }
 
 function publicState(): PublicState {
@@ -362,10 +372,15 @@ function publicState(): PublicState {
               : '',
         deliveryIssue:
           current.deliveryIssue ||
-          (needsResend ? 'Your ChatGPT account changed. Send your message again.' : ''),
+          (canRetryContinuation(current)
+            ? 'Your ChatGPT account changed. Choose which saved messages to include before sending again.'
+            : needsResend
+              ? 'Your ChatGPT account changed. Send your message again.'
+              : ''),
         savedAt: current.savedAt,
         count: current.record.messages.length,
         baselineCount: current.baseline.length,
+        retryContinuation: canRetryContinuation(current),
       }
     : null;
 
@@ -3847,6 +3862,9 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       rows,
       false,
     );
+    if (replacementOffset === 0 && delivery?.retry?.continuation) {
+      target.continuation = delivery.retry.continuation;
+    }
     const merged = mergeSnapshot(target.baseline, nextSessionMessages, target.continuation, false);
     const mergedTextLength = merged.reduce((sum, message) => sum + message.content.length, 0);
     if (
@@ -4285,11 +4303,12 @@ const actionHandlers: ActionHandlers = {
     }
     const expectedRouteKey = target.nativeKey || 'new';
     if (!payload.text.trim()) throw new Error('Enter a message.');
+    const retryFirst = canRetryContinuation(target);
     if (
       payload.context &&
       (payload.context.sessionId !== target.sessionId ||
         !target.baseline.length ||
-        target.sessionMessages.length)
+        (target.sessionMessages.length && !retryFirst))
     ) {
       throw new Error('The chat changed. Check your message before sending again.');
     }
@@ -4301,11 +4320,16 @@ const actionHandlers: ActionHandlers = {
     const failedTurnKey = target.turnKeys[last];
     const retry =
       target.accountChanged &&
-      target.submittedText === text &&
+      (retryFirst || target.submittedText === text) &&
       target.lastSubmittedStart === last &&
       failed?.role === 'user' &&
       failedTurnKey
-        ? { key: failedTurnKey, content: failed.content, index: last }
+        ? {
+            key: failedTurnKey,
+            content: failed.content,
+            index: last,
+            ...(retryFirst ? { continuation: { text, count, question: payload.text } } : {}),
+          }
         : undefined;
     const sessionIndex = retry?.index ?? target.sessionMessages.length;
     const issue = draftLimit(

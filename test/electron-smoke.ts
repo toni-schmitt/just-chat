@@ -1314,6 +1314,58 @@ async function checkDrafts(
       );
     }
   }
+  if (provider === CHATGPT_ID) {
+    for (const included of [0, 2]) {
+      const before = (await archive.get(record.id)).messages;
+      await dispatch('resume', { id: record.id });
+      const retry = current();
+      assert.ok(retry);
+      await until(() => retry.verified && retry.composerReady, 'ready before account change');
+      await evalVoid(
+        retry.contents,
+        "window.received = []; window.fixtureAccountChanged = true; window.fixtureReply = 'Answered'",
+      );
+      await select(2);
+      await type('Try this question again');
+      await send();
+      await until(
+        () =>
+          evalBool(
+            shellContents,
+            `
+        !document.querySelector('#edit-missing').hidden &&
+        !document.querySelector('.saved-context').hidden &&
+        document.querySelector('#context-count').value === '0' &&
+        document.querySelector('#chat-status').textContent.includes('account changed')
+      `,
+          ),
+        'ChatGPT asks again before sharing saved messages with a changed account',
+      );
+      await ui("document.querySelector('#edit-missing').click()");
+      assert.equal(
+        await evalString(shellContents, 'document.querySelector("#chat-draft").value'),
+        'Try this question again',
+      );
+      if (included) await select(included);
+      await send();
+      await until(
+        () => retry.record.messages.at(-1)?.content === 'Answered' && !retry.sending,
+        'retry answered',
+      );
+      await retry.pending;
+      assert.deepEqual(await evalSchema(retry.contents, 'window.received', z.array(z.string())), [
+        savedContext(before, 2) + 'Try this question again',
+        savedContext(before, included) + 'Try this question again',
+      ]);
+      const archived = (await archive.get(record.id)).messages;
+      assert.equal(archived.length, before.length + 2);
+      assert.deepEqual(archived[before.length], {
+        role: 'user',
+        content: 'Try this question again',
+        includedMessages: included,
+      });
+    }
+  }
 }
 
 export async function runSmoke(context: SmokeContext): Promise<void> {

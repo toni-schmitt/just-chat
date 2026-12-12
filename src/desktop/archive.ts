@@ -49,6 +49,7 @@ const rawArchiveRecordSchema = z.object({
 });
 
 export interface EchoRetryState {
+  readonly continuation?: Continuation;
   readonly index: number;
   readonly key: string;
   readonly content: string;
@@ -190,7 +191,7 @@ export function reconcileUserEchoes<T extends SnapshotMessage>(
   if (retry) {
     const failed = snapshot.findIndex(message => message.turnKey === retry.key);
     const failedMessage = failed >= 0 ? snapshot[failed] : undefined;
-    const expectedContent = failedMessage ? failedMessage.content : retry.content;
+    const expectedContent = retry.continuation?.text ?? failedMessage?.content ?? retry.content;
     const isReplacement = (message: T | undefined): message is T =>
       message?.role === 'user' &&
       typeof message.turnKey === 'string' &&
