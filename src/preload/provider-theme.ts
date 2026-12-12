@@ -32,6 +32,11 @@ const stateAttrs: readonly string[] = [
   'data-checked',
 ];
 
+// A generated choice can live directly in the answer or in a preview.
+export function isWidgetArtwork(root: Element, el: Element): boolean {
+  return root.localName === 'body' || Boolean(el.closest('button[data-d-component][data-variant]'));
+}
+
 // Tag neutral UI surfaces in the live answer. Never recolor artwork or the
 // foreground of a colored surface. The user stylesheet supplies the shell palette.
 export function themeAnswer(
@@ -340,7 +345,7 @@ export function themeAnswer(
       // parent selector for its current choice. Recoloring those buttons
       // makes both look idle, especially on returning from Original view.
       if (
-        root.localName === 'body' &&
+        isWidgetArtwork(root, el) &&
         (el.closest(
           ':is(button,[role=button]):not([aria-pressed],[aria-selected],[aria-checked],[role=switch])',
         ) ||

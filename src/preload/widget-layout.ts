@@ -33,6 +33,7 @@ import {
   isTextNode,
   tryClickElement,
 } from './dom-guards.ts';
+import { isWidgetArtwork } from './provider-theme.ts';
 
 interface CachedRaster {
   readonly src: string;
@@ -664,7 +665,7 @@ export function collectWidget(
       if (visited !== null) children.push(visited);
     }
     if (
-      root.localName === 'body' &&
+      isWidgetArtwork(root, node) &&
       node.namespaceURI === 'http://www.w3.org/1999/xhtml' &&
       !editor &&
       !fileInfo &&

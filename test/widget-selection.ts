@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { SmokeContext } from '../src/desktop/test-hooks.ts';
 import { CHATGPT_ID, CLAUDE_ID, type ProviderId } from '../src/shared/ids.ts';
 import { evalBool, evalSchema, evalVoid } from './eval-helpers.ts';
-import type { UntilFn } from './inline-result.ts';
+import { editInlineResult, type UntilFn } from './inline-result.ts';
 
 // Selection lives in a parent class. The status changes immediately, but the
 // drawing finishes later without a DOM mutation or resize.
@@ -159,6 +159,58 @@ export async function checkWidgetSelection(
     'the frame, notch and icons are passive drawing elements',
   );
 
+  // ChatGPT can put these choices next to an image in the answer itself.
+  if (provider === CHATGPT_ID) {
+    await editInlineResult(
+      guest,
+      until,
+      'add inline image choices',
+      `(() => {
+      const row = document.createElement('div');
+      row.id = 'choices'; row.dataset.dComponent = '';
+      row.innerHTML = \`
+        <style>
+          #choices button { position: relative; z-index: 0; background: transparent; color: #ededed }
+          #choices [data-variant=solid] { color: #0d0d0d }
+          #choices [data-variant=solid]::before {
+            content: ""; position: absolute; inset: 0; z-index: -1; background: #ededed;
+          }
+        </style>
+        <img alt="Guide" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Ccircle cx='12' cy='12' r='8'/%3E%3C/svg%3E">
+        <button data-d-component data-variant="solid">First</button>
+        <button data-d-component data-variant="plain">Second</button>\`;
+      const buttons = row.querySelectorAll('button');
+      for (const button of buttons) button.onclick = () => {
+        for (const peer of buttons) peer.dataset.variant = peer === button ? 'solid' : 'plain';
+      };
+      document.querySelector('[data-just-chat-result=inline]').append(row);
+    })()`,
+    );
+    const row = `${root}?.querySelector('#choices')`;
+    await until(
+      () => evalBool(shell, `Boolean(${row}?.querySelector('button:first-of-type > span'))`),
+      'initial inline choice',
+    );
+    await evalVoid(shell, `${row}.querySelector('button:last-of-type').click()`);
+  }
+  const checkChoice = async (): Promise<void> => {
+    if (provider !== CHATGPT_ID) return;
+    await until(
+      () =>
+        evalBool(
+          shell,
+          `(() => {
+      const [first, second] = ${root}?.querySelectorAll('#choices button') ?? [];
+      const pill = second?.querySelector('span');
+      return pill && !first.querySelector('span') && getComputedStyle(pill).backgroundColor === 'rgb(237, 237, 237)' &&
+        getComputedStyle(second).color === 'rgb(13, 13, 13)' && getComputedStyle(first).color === 'rgb(237, 237, 237)';
+    })()`,
+        ),
+      'the filled choice and its label stay together',
+    );
+  };
+  await checkChoice();
+
   const point = await evalSchema(
     shell,
     `(() => {
@@ -233,4 +285,5 @@ export async function checkWidgetSelection(
     'follow-up completes',
   );
   await settled(true);
+  await checkChoice();
 }
