@@ -798,6 +798,15 @@ function hasActiveDelivery(target: LiveSession): boolean {
   return target.sending || (target.delivery !== null && !target.delivery.missing);
 }
 
+// Keep an unconfirmed prompt editable elsewhere. Only its original chat
+// can confirm it, after the turns that were present at submission.
+function deliveryForRecord({ delivery, record }: LiveSession): ActiveDelivery | null {
+  if (delivery?.authRecovery || (delivery?.routeRecovery && delivery.routeRecovery !== record.id)) {
+    return null;
+  }
+  return delivery;
+}
+
 const MAX_STALE_ROUTE_TRANSCRIPTS = 8;
 const MAX_STALE_TURN_KEYS = 512;
 
@@ -1362,7 +1371,9 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
       (leavingActiveRoute || leavingToSignIn) &&
       target.routeVerified &&
       isPersistentRouteKey(target.nativeKey) &&
-      (target.sessionMessages.length > 0 || target.baseline.length > 0) &&
+      (target.sessionMessages.length > 0 ||
+        target.baseline.length > 0 ||
+        deliveryForRecord(target)) &&
       !isDeletionBlocked(target.record.id)
     ) {
       target.routeRecords.set(target.nativeKey, {
@@ -3517,13 +3528,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       publish();
       return;
     }
-    // Keep an unconfirmed prompt editable elsewhere. Only its original chat
-    // can confirm it, after the turns that were present at submission.
-    const delivery =
-      target.delivery?.authRecovery ||
-      (target.delivery?.routeRecovery && target.delivery.routeRecovery !== target.record.id)
-        ? null
-        : target.delivery;
+    const delivery = deliveryForRecord(target);
     const pendingDraft =
       delivery?.start === 0 && target.prefix
         ? stripResumePrefix(delivery.text, target.prefix)

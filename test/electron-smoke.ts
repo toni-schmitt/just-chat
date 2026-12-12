@@ -713,45 +713,53 @@ async function checkFormattedDelivery(
       expected,
     );
   };
+  const delayed = async (text: string): Promise<void> => {
+    await evalVoid(contents, 'window.holdSend = true');
+    await send(text);
+    await evalVoid(
+      contents,
+      `
+    window.firstChat = document.querySelector('#messages').innerHTML;
+    history.pushState({}, '', '/chat/22222222-3333-4444-8555-666666666666');
+    document.querySelector('#messages').replaceChildren();`,
+    );
+    await until(
+      () => session.record.id !== record.id && state().current?.missingMessage === text,
+      'an unconfirmed send stays editable in the other chat',
+    );
+    await evalVoid(
+      contents,
+      `
+    history.pushState({}, '', '/chat/${first}');
+    document.querySelector('#messages').innerHTML = window.firstChat;`,
+    );
+    await until(
+      () =>
+        session.record.id === record.id &&
+        (expected.length === 2 || session.lastRawSnapshotTranscript !== null),
+      'the original chat returns before the delayed delivery',
+    );
+    assert.equal(state().current?.missingMessage, text);
+    assert.deepEqual(
+      session.record.messages.map(m => m.content),
+      expected.slice(0, -2),
+    );
+    await evalVoid(contents, 'window.holdSend = false; window.finishSend()');
+    await check();
+  };
   const formatted = 'Run `npm test`.\n\nRead the [guide](https://example.org).';
-  await send(formatted);
-  await check();
+  if (provider === MISTRAL_ID) {
+    await send(formatted);
+    await check();
+  } else {
+    await delayed(formatted);
+  }
   if (provider === CHATGPT_ID) {
     await send('Keep every line.\n' + 'item 123\n'.repeat(2892) + 'End');
     await check();
   }
   // Mistral only verifies private mode on its temporary page, which has no chat ID.
-  if (provider === MISTRAL_ID) return;
-  await evalVoid(contents, 'window.holdSend = true');
-  await send(formatted);
-  await evalVoid(
-    contents,
-    `
-    window.firstChat = document.querySelector('#messages').innerHTML;
-    history.pushState({}, '', '/chat/22222222-3333-4444-8555-666666666666');
-    document.querySelector('#messages').replaceChildren();`,
-  );
-  await until(
-    () => session.record.id !== record.id && state().current?.missingMessage === formatted,
-    'an unconfirmed send stays editable in the other chat',
-  );
-  await evalVoid(
-    contents,
-    `
-    history.pushState({}, '', '/chat/${first}');
-    document.querySelector('#messages').innerHTML = window.firstChat;`,
-  );
-  await until(
-    () => session.record.id === record.id && session.lastRawSnapshotTranscript !== null,
-    'the earlier exchange returns with new nodes',
-  );
-  assert.equal(state().current?.missingMessage, formatted);
-  assert.deepEqual(
-    session.record.messages.map(m => m.content),
-    expected.slice(0, -2),
-  );
-  await evalVoid(contents, 'window.finishSend()');
-  await check();
+  if (provider !== MISTRAL_ID) await delayed(formatted);
 }
 
 async function checkReload(
