@@ -149,21 +149,35 @@ export interface Continuation {
   readonly count: number;
 }
 
-// Gemini can collapse the quote into one paragraph. Claude can put each
-// line in a separate paragraph. Match only a known quote in those layouts,
-// then apply the usual prompt checks to the new question on its own.
+// These layouts only identify the quoted part of a known continuation.
+// Always check the new question with the same matcher as a standalone prompt.
 function matchesReflowedContext(echo: string, { text, question }: Continuation): boolean {
   const prefix = text.slice(0, -question.length);
-  if (!prefix.includes('`')) return false;
   const matches = (quote: string): boolean =>
     echo.startsWith(quote) && matchesRenderedPrompt(echo.slice(quote.length), question);
+
+  // Mistral escapes the quote marks and backticks and separates paragraphs.
+  if (echo.includes('\n\n\\> ')) {
+    return matches(prefix.replace(/^>|`/gm, '\\$&').replaceAll('\n', '\n\n'));
+  }
+  if (!prefix.includes('`')) return false;
+  // Gemini can collapse the quote into one paragraph. Claude can put each
+  // line in a separate paragraph or render the entire quote and its code.
   if (matches(prefix.replace(/\s+/g, ' '))) return true;
-  return matches(
-    prefix
-      .split('\n')
-      .map(line => line.trim().replace(/\s+/g, ' '))
-      .join('\n\n'),
-  );
+  const lines = prefix.split('\n');
+  if (matches(lines.map(line => line.trim().replace(/\s+/g, ' ')).join('\n\n'))) return true;
+
+  const body: string[] = [];
+  let fence = '';
+  for (const raw of lines.slice(1, -2)) {
+    if (!raw.startsWith('> ')) return false;
+    const line = raw.slice(2);
+    const opening = /^(`{3,})[\w+#.-]*$/.exec(line)?.[1];
+    if (!fence && opening) fence = opening;
+    else if (fence && line === fence) fence = '';
+    else body.push(line);
+  }
+  return !fence && matches([lines[0], '', ...body, '', lines.at(-2), ''].join('\n'));
 }
 
 // Keep the provider's full text for matching live turns. Only the local copy
@@ -408,6 +422,7 @@ export function restoreSubmittedText(
   for (const [index, item] of messages.entries()) {
     if (item.role !== 'user' || !item.turnKey) continue;
     const matchesEcho = (draft: string | undefined): draft is string => {
+      if (item.content === draft) return true;
       // Only a known continuation can start with the saved context alone.
       if (
         index === 0 &&

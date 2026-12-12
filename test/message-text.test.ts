@@ -202,3 +202,73 @@ void test('only an explicit true marks an archived reply incomplete', () => {
     assert.deepEqual(validateMessages([{ ...row, incomplete }]), [row]);
   }
 });
+
+void test('Claude renders quoted fences and Mistral escapes the quoted lines', () => {
+  const saved = [
+    { role: 'user', content: 'Show two fruits.' },
+    {
+      role: 'assistant',
+      content:
+        '1. Pear\n2. Lemon\n\n| Fruit | Color |\n| --- | --- |\n| Pear | Green |\n| Lemon | Yellow |\n\n```python\nprint("mango")\n```',
+    },
+  ] as const;
+  const question = 'Answer with OK.';
+  const continuation = { text: savedContext(saved, 2) + question, count: 2, question };
+  const claude = [
+    'Earlier conversation (quoted for context)',
+    '',
+    'You: Show two fruits.',
+    'Assistant: 1. Pear',
+    '2. Lemon',
+    '',
+    '| Fruit | Color |',
+    '| --- | --- |',
+    '| Pear | Green |',
+    '| Lemon | Yellow |',
+    '',
+    'print("mango")',
+    '',
+    'My new message',
+    question,
+  ].join('\n');
+  const mistral = [
+    'Earlier conversation (quoted for context)',
+    '\\> You: Show two fruits.',
+    '\\> Assistant: 1. Pear',
+    '\\> 2. Lemon',
+    '\\> ',
+    '\\> | Fruit | Color |',
+    '\\> | --- | --- |',
+    '\\> | Pear | Green |',
+    '\\> | Lemon | Yellow |',
+    '\\> ',
+    '\\> \\`\\`\\`python',
+    '\\> print("mango")',
+    '\\> \\`\\`\\`',
+    'My new message',
+    question,
+  ].join('\n\n');
+  for (const echo of [claude, mistral]) {
+    const row = { role: 'user', turnKey: 'first', content: echo } as const;
+    const pair = [{ ...row }, { role: 'assistant' as const, content: 'OK', turnKey: 'answer' }];
+    const submitted = new Map<string, string>();
+    restoreSubmittedText(pair, submitted, continuation, [], [], continuation);
+    assert.equal(submitted.get('first'), continuation.text);
+    assert.equal(pair[0]?.content, continuation.text);
+    assert.deepEqual(mergeSnapshot(saved, pair, continuation).at(-2), {
+      role: 'user',
+      content: question,
+      includedMessages: 2,
+    });
+    for (const changed of [
+      echo.replace('mango', 'pear'),
+      echo.replace('OK.', 'OK!'),
+      echo.replace('2. Lemon', '3. Lemon'),
+    ]) {
+      const altered = [{ ...row, content: changed }];
+      restoreSubmittedText(altered, new Map(), continuation, [], [], continuation);
+      assert.equal(altered[0]?.content, changed);
+      assert.equal(mergeSnapshot(saved, altered, continuation).at(-1)?.content, changed);
+    }
+  }
+});
