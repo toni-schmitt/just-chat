@@ -37,6 +37,7 @@ export async function checkAccountControls(
     await evalBool(
       shell,
       `document.querySelector('[data-action=privacy]').getAttribute('aria-label') === 'Settings' &&
+       document.querySelector('.shell-actions [data-action=providers]').textContent.trim() === 'Sign in' &&
        document.querySelector('#archive-options').getAttribute('aria-label') === 'Saved chat actions' &&
        document.querySelector('[data-action=delete]').textContent.trim() === 'Delete saved chat' &&
        document.querySelector('#rename-heading').textContent === 'Rename chat' &&
