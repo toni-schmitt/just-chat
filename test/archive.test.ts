@@ -6,6 +6,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  alignSessionMessages,
   Archive,
   markdown,
   matchesSubmittedText,
@@ -68,6 +69,405 @@ void test('DOM virtualization retains captured history and streaming replaces th
   assert.equal(result[3]?.content, 'Partial response finished.');
   assert.equal(mergeSessionMessages(result, result).length, 4);
   assert.deepEqual(mergeSessionMessages(result, result.slice(0, 2)), result);
+  assert.deepEqual(mergeSessionMessages(previous, visible.slice(1)), result);
+});
+
+void test('fresh DOM nodes can redisplay an exchange without adding a second copy', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'Repeat' },
+    { role: 'assistant', content: 'One' },
+  ];
+  for (const [before, after] of [
+    [
+      ['doc/node/1', 'doc/node/2'],
+      ['doc/node/3', 'doc/node/4'],
+    ],
+    [
+      ['doc/user/1', 'doc/assistant/1'],
+      ['new/user/1', 'new/assistant/1'],
+    ],
+    [
+      ['doc/user/1', 'doc/assistant/1'],
+      ['doc/user/2', 'doc/assistant/1'],
+    ],
+  ] as const) {
+    const offset = turnOffset(before, after, saved, saved);
+    const rows = alignSessionMessages(saved, saved, [...before], [...after], offset);
+    assert.deepEqual(mergeSessionMessages(saved, saved, rows), saved);
+  }
+});
+
+void test('restoring earlier nodes before a repeated send retains the matching exchange', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Reply 1' },
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Reply 2' },
+  ];
+  const visible: ChatMessage[] = [
+    ...saved,
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Rep' },
+  ];
+  const before = ['doc/sent/1', 'doc/node/2', 'doc/sent/3', 'doc/node/4'];
+  const keys = ['doc/node/5', 'doc/node/6', 'doc/sent/3', 'doc/node/4', 'doc/sent/7', 'doc/node/8'];
+  for (const delivery of [null, { text: 'Same', start: 4 }]) {
+    const offset = turnOffset(before, keys, saved, visible, delivery);
+    assert.equal(offset, 0);
+    const rows = alignSessionMessages(saved, visible, before, keys, offset);
+    assert.deepEqual(mergeSessionMessages(saved, visible, rows), visible);
+  }
+});
+
+void test('a remounted reply stays beside its prompt when later exchanges are offscreen', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'First question' },
+    { role: 'assistant', content: 'Code' },
+    { role: 'user', content: 'Second question' },
+    { role: 'assistant', content: 'Later reply' },
+  ];
+  const before = ['doc/sent/1', 'doc/node/2', 'doc/sent/3', 'doc/node/4'];
+  const visible: ChatMessage[] = [
+    { role: 'user', content: 'First question' },
+    { role: 'assistant', content: 'Code with a label' },
+  ];
+  for (const prompt of ['doc/sent/1', 'doc/node/5']) {
+    const keys = [prompt, 'doc/node/6'];
+    const offset = turnOffset(before, keys, saved, visible);
+    const rows = alignSessionMessages(saved, visible, before, keys, offset);
+    assert.deepEqual(mergeSessionMessages(saved, visible, rows), [...visible, ...saved.slice(2)]);
+  }
+});
+
+void test('a rewritten reply uses the matching prompt and an ambiguous fragment keeps its saved copies', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'One' },
+    { role: 'assistant', content: 'Reply A' },
+    { role: 'user', content: 'Two' },
+    { role: 'assistant', content: 'Reply B' },
+  ];
+  const before = ['doc/sent/1', 'doc/node/2', 'doc/sent/3', 'doc/node/4'];
+  const rewritten: ChatMessage[] = [
+    { role: 'user', content: 'One' },
+    { role: 'assistant', content: 'Reformatted answer' },
+  ];
+  const rows = alignSessionMessages(saved, rewritten, before, ['doc/sent/1', 'doc/node/5']);
+  assert.deepEqual(mergeSessionMessages(saved, rewritten, rows), [...rewritten, ...saved.slice(2)]);
+  const fragment: ChatMessage[] = [{ role: 'assistant', content: 'Reply' }];
+  const ambiguous = alignSessionMessages(saved, fragment, before, ['doc/node/6']);
+  assert.deepEqual(mergeSessionMessages(saved, fragment, ambiguous), saved);
+  assert.ok(ambiguous.every(row => 'previous' in row));
+});
+
+void test('identical replies keep known live controls and leave ambiguous controls unattached', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'First question' },
+    { role: 'assistant', content: 'OK' },
+    { role: 'user', content: 'Second question' },
+    { role: 'assistant', content: 'OK' },
+  ];
+  const before = ['doc/sent/1', 'doc/node/2', 'doc/sent/3', 'doc/node/4'];
+  const visible: ChatMessage[] = [
+    { role: 'user', content: 'First question' },
+    { role: 'assistant', content: 'OK' },
+  ];
+  for (const [key, index] of [
+    ['doc/node/4', 3],
+    ['doc/node/2', 1],
+    ['doc/node/5', -1],
+  ] as const) {
+    const keys = ['doc/sent/1', key];
+    const offset = turnOffset(before, keys, saved, visible);
+    const rows = alignSessionMessages(saved, visible, before, keys, offset);
+    assert.deepEqual(mergeSessionMessages(saved, visible, rows), saved);
+    // Only rows taken from the page receive live controls in the desktop app.
+    assert.equal(
+      rows.findIndex(row => 'source' in row && row.source === 1),
+      index,
+    );
+    assert.deepEqual(
+      rows.map(row => ('source' in row ? keys[row.source] : before[row.previous])),
+      before,
+    );
+  }
+});
+
+void test('restoring earlier rows keeps the identities of the following exchange', () => {
+  const full: ChatMessage[] = [
+    { role: 'user', content: 'One' },
+    { role: 'assistant', content: 'First reply' },
+    { role: 'user', content: 'Two' },
+    { role: 'assistant', content: 'Second reply' },
+  ];
+  const saved = full.slice(2);
+  const keys = ['doc/node/5', 'doc/node/6', 'doc/node/1', 'doc/node/2'];
+  const rows = alignSessionMessages(saved, full, keys.slice(2), keys);
+  assert.deepEqual(mergeSessionMessages(saved, full, rows), full);
+  assert.deepEqual(rows, [{ source: 0 }, { source: 1 }, { source: 2 }, { source: 3 }]);
+});
+
+void test('an updated reply can be located even when a prompt repeats or a prompt is missing', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'Repeat' },
+    { role: 'assistant', content: 'One' },
+    { role: 'user', content: 'Repeat' },
+    { role: 'assistant', content: 'Two' },
+  ];
+  const before = ['doc/sent/1', 'doc/node/2', 'doc/sent/3', 'doc/node/4'];
+  for (const [slot, text] of [
+    [1, 'One more'],
+    [3, 'Two more'],
+  ] as const) {
+    const visible: ChatMessage[] = [
+      { role: 'user', content: 'Repeat' },
+      { role: 'assistant', content: text },
+    ];
+    const keys = ['doc/node/5', 'doc/node/6'];
+    const rows = alignSessionMessages(saved, visible, before, keys);
+    assert.deepEqual(
+      mergeSessionMessages(saved, visible, rows),
+      saved.map((m, i) => (i === slot ? { ...m, content: text } : m)),
+    );
+  }
+});
+
+void test('a shorter reload cannot use a saved exchange to answer a missing repeat', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'OK' },
+    { role: 'user', content: 'Same' },
+  ];
+  const before = ['old/sent/1', 'old/node/2', 'old/sent/3'];
+  const keys = ['new/node/1', 'new/node/2'];
+  const visible = saved.slice(0, 2);
+  const rows = alignSessionMessages(saved, visible, before, keys);
+  assert.deepEqual(mergeSessionMessages(saved, visible, rows), saved);
+  assert.deepEqual(rows[1], { source: 1 });
+  assert.deepEqual(rows.at(-1), { previous: 2 });
+
+  const tail: ChatMessage[] = [
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Reply' },
+  ];
+  const answered = alignSessionMessages(saved, tail, before, keys);
+  assert.deepEqual(mergeSessionMessages(saved, tail, answered), [...saved, tail[1]]);
+  const full = [...visible, ...visible];
+  const restored = alignSessionMessages(
+    saved,
+    full,
+    before,
+    [...keys, 'new/node/3', 'new/node/4'],
+    0,
+  );
+  assert.deepEqual(mergeSessionMessages(saved, full, restored), full);
+});
+
+void test('a remounted repeat can finish its unanswered turn without rewriting an earlier reply', () => {
+  const question = { role: 'user', content: 'Same' } as const;
+  const first = { role: 'assistant', content: 'OK' } as const;
+  const saved = [question, first, question];
+  const before = ['doc/sent/1', 'doc/node/2', 'doc/sent/3'];
+  for (const content of ['Reply', 'OK', 'OK with more text']) {
+    const answer = { role: 'assistant', content } as const;
+    const visible = [question, answer];
+    const keys = ['doc/node/7', 'doc/node/8'];
+    const offset = turnOffset(before, keys, saved, visible);
+    const rows = alignSessionMessages(saved, visible, before, keys, offset);
+    const updated = mergeSessionMessages(saved, visible, rows);
+    assert.deepEqual(updated, [...saved, answer]);
+    assert.deepEqual(rows.at(-1), { source: 1 });
+    const updatedKeys = rows.map(r =>
+      'source' in r ? (keys[r.source] ?? null) : (before[r.previous] ?? null),
+    );
+    const again = alignSessionMessages(updated, visible, updatedKeys, keys);
+    assert.deepEqual(mergeSessionMessages(updated, visible, again), updated);
+  }
+
+  // One earlier reply can suggest a contiguous match even with an exchange missing.
+  const longer = [question, first, ...saved];
+  const partial = [first, question, first];
+  const priorKeys = [...before, 'doc/node/4', 'doc/sent/5'];
+  const keys = ['doc/node/2', 'doc/node/7', 'doc/node/8'];
+  const offset = turnOffset(priorKeys, keys, longer, partial);
+  const aligned = alignSessionMessages(longer, partial, priorKeys, keys, offset);
+  assert.deepEqual(mergeSessionMessages(longer, partial, aligned), [...longer, first]);
+
+  // A known older row is still part of the first exchange.
+  for (const keys of [
+    ['doc/sent/1', 'doc/node/7'],
+    ['doc/node/7', 'doc/node/2'],
+  ]) {
+    const visible = [question, first];
+    const rows = alignSessionMessages(saved, visible, before, keys);
+    assert.deepEqual(mergeSessionMessages(saved, visible, rows), saved);
+  }
+});
+
+void test('a rewritten reply after a remounted repeated prompt cannot duplicate a later exchange', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Generating…' },
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Two' },
+  ];
+  const before = ['doc/sent/1', 'doc/node/2', 'doc/sent/3', 'doc/node/4'];
+  const changed: ChatMessage[] = [
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Ready' },
+  ];
+  for (const visible of [changed, [...changed, ...saved.slice(2)]]) {
+    const keys = visible.map((_, i) => 'doc/node/' + String(i + 5));
+    const offset = turnOffset(before, keys, saved, visible);
+    const rows = alignSessionMessages(saved, visible, before, keys, offset);
+    assert.deepEqual(mergeSessionMessages(saved, visible, rows), saved);
+    assert.ok(!rows.some(row => 'source' in row && row.source === 1));
+  }
+  const known = alignSessionMessages(saved, changed, before, ['doc/sent/1', 'doc/node/5']);
+  assert.deepEqual(mergeSessionMessages(saved, changed, known), [...changed, ...saved.slice(2)]);
+});
+
+void test('a complete restored conversation refreshes keys even for repeated exchanges', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'OK' },
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'OK' },
+  ];
+  const before = saved.map((_, i) => 'first/node/' + String(i));
+  const keys = saved.map((_, i) => 'second/node/' + String(i));
+  const offset = turnOffset(before, keys, saved, saved, null, undefined, 0);
+  const rows = alignSessionMessages(saved, saved, before, keys, offset);
+  assert.deepEqual(
+    rows,
+    saved.map((_, source) => ({ source })),
+  );
+});
+
+void test('an earlier reply can gain a code label without duplicating later exchanges', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'Q1' },
+    { role: 'assistant', content: 'Reply 1' },
+    { role: 'user', content: 'Q2' },
+    { role: 'assistant', content: 'Reply 2' },
+  ];
+  const visible: ChatMessage[] = [
+    { role: 'user', content: 'Q1' },
+    { role: 'assistant', content: 'Reply 1 ts' },
+    { role: 'user', content: 'Q2' },
+    { role: 'assistant', content: 'Reply 2' },
+    { role: 'user', content: 'Q3' },
+    { role: 'assistant', content: 'Rep' },
+  ];
+  const before = ['doc/sent/1', 'doc/node/2', 'doc/sent/3', 'doc/node/4'];
+  const keys = [
+    'doc/node/5',
+    'doc/node/6',
+    'doc/node/7',
+    'doc/node/8',
+    'doc/sent/9',
+    'doc/node/10',
+  ];
+  const offset = turnOffset(before, keys, saved, visible, { text: 'Q3', start: 4 });
+  const rows = alignSessionMessages(saved, visible, before, keys, offset);
+  assert.deepEqual(mergeSessionMessages(saved, visible, rows), visible);
+});
+
+void test('a repeated send follows earlier prompts even if the earlier replies are offscreen', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'One' },
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Two' },
+  ];
+  const visible: ChatMessage[] = [
+    { role: 'user', content: 'Same' },
+    { role: 'user', content: 'Same' },
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Three' },
+  ];
+  const before = ['doc/sent/1', 'doc/node/2', 'doc/sent/3', 'doc/node/4'];
+  const keys = ['doc/node/5', 'doc/node/6', 'doc/sent/7', 'doc/node/8'];
+  const offset = turnOffset(before, keys, saved, visible, { text: 'Same', start: 4 });
+  const rows = alignSessionMessages(saved, visible, before, keys, offset);
+  assert.deepEqual(mergeSessionMessages(saved, visible, rows), [...saved, ...visible.slice(2)]);
+});
+
+void test('an ambiguous remounted key cannot move a repeat ahead of an earlier exchange', () => {
+  const saved: ChatMessage[] = [
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'One' },
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Two' },
+    { role: 'user', content: 'Same' },
+    { role: 'assistant', content: 'Three' },
+  ];
+  // The second prompt was the only one visible and matched the first by text.
+  const before = [
+    'doc/node/7',
+    'doc/node/2',
+    'doc/sent/3',
+    'doc/node/4',
+    'doc/sent/5',
+    'doc/node/6',
+  ];
+  const visible: ChatMessage[] = [...saved.slice(0, 3), ...saved.slice(4)];
+  const keys = ['doc/node/8', 'doc/node/9', 'doc/node/7', 'doc/sent/5', 'doc/node/6'];
+  const rows = alignSessionMessages(saved, visible, before, keys);
+  assert.deepEqual(mergeSessionMessages(saved, visible, rows), saved);
+});
+
+void test('older rows can return between two identical replies without shifting the next turn', () => {
+  const turns = Array.from({ length: 4 }, (_, i): SnapshotMessage[] => [
+    { role: 'user', content: 'Repeat', turnKey: `u${String(i)}` },
+    { role: 'assistant', content: 'Same', turnKey: `a${String(i)}` },
+  ]).flat();
+  const sparse = turns.filter((_, i) => i !== 2 && i !== 3);
+  const previous = turns.slice(0, 4);
+  const offset = turnOffset(
+    previous.map(m => m.turnKey ?? null),
+    sparse.map(m => m.turnKey ?? null),
+    previous,
+    sparse,
+  );
+  assert.deepEqual(mergeSessionMessages(previous, sparse, offset), validateMessages(turns));
+  assert.deepEqual(mergeSessionMessages(sparse, turns), validateMessages(turns));
+});
+
+void test('a missing reply in a long chat stays between its prompt and the next exchange', () => {
+  const turns = Array.from({ length: 12 }, (_, i): ChatMessage[] => [
+    { role: 'user', content: `Question ${String(i + 1)}` },
+    { role: 'assistant', content: `Answer ${String(i + 1)}` },
+  ]).flat();
+  let saved = turns.slice(0, 18);
+  for (const end of [20, 22, 24]) {
+    const visible = turns.slice(0, end).filter((_, i) => i < 17 || i % 2 === 0 || i === end - 1);
+    saved = mergeSessionMessages(saved, visible);
+    assert.deepEqual(saved, turns.slice(0, end));
+    assert.deepEqual(mergeSessionMessages(saved, visible), saved);
+  }
+});
+
+void test('a sparse viewport can skip both prompts and replies while the last reply streams', () => {
+  const turns = Array.from({ length: 4 }, (_, i): ChatMessage[] => [
+    { role: 'user', content: `Question ${String(i + 1)}` },
+    { role: 'assistant', content: `Answer ${String(i + 1)}` },
+  ]).flat();
+  let saved = turns.slice(0, 4);
+  for (const [end, rows] of [
+    [6, [1, 3, 4, 5]],
+    [8, [1, 5, 6, 7]],
+  ] as const) {
+    const visible = turns.filter((_, i) => rows.some(row => row === i));
+    const streaming: ChatMessage[] = [
+      ...visible.slice(0, -1),
+      { role: 'assistant', content: 'Ans' },
+    ];
+    saved = mergeSessionMessages(saved, streaming);
+    assert.deepEqual(saved, [...turns.slice(0, end - 1), streaming.at(-1)]);
+    saved = mergeSessionMessages(saved, visible);
+    assert.deepEqual(saved, turns.slice(0, end));
+    assert.deepEqual(mergeSessionMessages(saved, saved), saved);
+  }
 });
 
 void test('queued saves are atomic and retain the latest streamed snapshot', async t => {
@@ -222,6 +622,19 @@ void test('consecutive intentional repeats retain their separate identities', ()
     mergeSessionMessages([first], [second], offset),
     validateMessages([first, second]),
   );
+});
+
+void test('a repeated prompt sent in Original view keeps both exchanges after the first scrolls out', () => {
+  const first: ChatMessage[] = [
+    { role: 'user', content: 'Pick a colour' },
+    { role: 'assistant', content: 'Blue' },
+  ];
+  const second: ChatMessage[] = [
+    { role: 'user', content: 'Pick a colour' },
+    { role: 'assistant', content: 'Green' },
+  ];
+  const offset = turnOffset(['u1', 'a1'], ['u2', 'a2'], first, second);
+  assert.deepEqual(mergeSessionMessages(first, second, offset), [...first, ...second]);
 });
 
 void test('a collapsed provider echo keeps the submitted prompt across updates', () => {

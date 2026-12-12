@@ -63,6 +63,7 @@ import {
 } from '../shared/ipc.ts';
 import {
   composerControlKindSchema,
+  DELIVERY_TIMEOUT_MS,
   MAX_CONVERSATION_MESSAGES,
   MAX_CONVERSATION_TEXT,
   type AppScreen,
@@ -88,6 +89,7 @@ import {
 import { firstNonEmpty } from '../shared/strings.ts';
 import { readAppearance, saveAppearance } from './appearance.ts';
 import {
+  alignSessionMessages,
   Archive,
   isExactSubmittedMatch,
   markdown,
@@ -1643,6 +1645,7 @@ function persistSessionRecord(
             recordId: saved.id,
             ...(ack.offset !== undefined ? { offset: ack.offset } : {}),
             ...(ack.replaceCount !== undefined ? { replaceCount: ack.replaceCount } : {}),
+            ...(ack.rows ? { rows: ack.rows } : {}),
           });
         }
       }
@@ -3522,11 +3525,16 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
     const firstRawKey = rawMessages[0]?.turnKey;
     // A provider can render the saved turns and a repeated question together.
     // Their keys change on reload, so anchor the restored prefix before matching the send.
-    const previous = target.lastRawSnapshotTranscript;
+    const last = target.lastRawSnapshotTranscript;
+    // A partial viewport can omit identical exchanges. Compare the full session
+    // in that case, keeping the provider's original text when it was complete.
+    const previous =
+      target.reloadPending && last?.length !== target.sessionMessages.length
+        ? target.sessionMessages.map(m => [m.role, m.content] as const)
+        : last;
     const restoredCount =
       target.reloadPending &&
-      previous?.length === target.sessionMessages.length &&
-      previous.every(([role, content], i) => {
+      previous?.every(([role, content], i) => {
         const turn = validatedMessages[i];
         if (turn?.role !== role) return false;
         // The last reply may have continued streaming during reload.
@@ -3840,10 +3848,17 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         candidateKeys.splice(end, splicedAssistants);
       }
     }
+    const rows = alignSessionMessages(
+      candidateSessionMessages,
+      visible,
+      candidateKeys,
+      keys,
+      anchor,
+    );
     const nextSessionMessages = mergeSessionMessages(
       candidateSessionMessages,
       visible,
-      anchor,
+      rows,
       false,
     );
     const merged = mergeSnapshot(target.baseline, nextSessionMessages, '', false);
@@ -3866,8 +3881,9 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       }
       const minSessionIndex = Math.max(0, overflowMergedIndex - target.baseline.length);
       const overflowTurnKeys = new Set<string>(target.archiveLimitOverflow?.turnKeys ?? []);
-      const sourceBase = anchor ?? target.sessionMessages.length;
-      const overflowSource = source[minSessionIndex - sourceBase] ?? source.at(-1);
+      const overflowRow = rows[minSessionIndex];
+      const overflowSource =
+        overflowRow && 'source' in overflowRow ? source[overflowRow.source] : source.at(-1);
       if (typeof overflowSource?.turnKey === 'string' && overflowSource.turnKey.length > 0) {
         overflowTurnKeys.add(overflowSource.turnKey);
       }
@@ -3897,8 +3913,8 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       delivery &&
       target.sessionMessages.slice(delivery.start).some((message, relIndex) => {
         const sessionIdx = delivery.start + relIndex;
-        const sourceIdx = anchor !== undefined ? sessionIdx - anchor : -1;
-        if (sourceIdx >= 0 && reconciledAmbiguous.has(sourceIdx)) return false;
+        const row = rows[sessionIdx];
+        if (!row || !('source' in row) || reconciledAmbiguous.has(row.source)) return false;
         return (
           message.role === 'user' &&
           (isExactSubmittedMatch(message.content, expectedDeliveryText) ||
@@ -3932,26 +3948,20 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         target.sending = false;
       }
     }
-    const offset =
-      anchor ??
-      target.sessionMessages.findIndex((_, i) =>
-        visible.every(
-          (m, j) =>
-            target.sessionMessages[i + j]?.role === m.role &&
-            target.sessionMessages[i + j]?.content === m.content,
-        ),
-      );
-    if (offset >= 0) {
-      keys.forEach((key, i) => {
-        candidateKeys[offset + i] = key;
-      });
-      target.turnKeys = candidateKeys;
-    }
+    target.liveKeys = {};
+    target.turnKeys = rows.map((row, i) => {
+      if ('previous' in row) return candidateKeys[row.previous] ?? null;
+      const message = source[row.source];
+      if (message?.role === 'assistant' && message.liveKey) {
+        target.liveKeys[target.baseline.length + i] = message.liveKey;
+      }
+      return keys[row.source] ?? null;
+    });
     const overflow = target.archiveLimitOverflow;
+    const overflowRow = overflow && rows[overflow.minSessionIndex];
     const supersedesOverflow = Boolean(
       overflow &&
-      offset >= 0 &&
-      ((offset <= overflow.minSessionIndex && offset + visible.length > overflow.minSessionIndex) ||
+      (Boolean(overflowRow && 'source' in overflowRow) ||
         source.some(m => typeof m.turnKey === 'string' && overflow.turnKeys.has(m.turnKey))),
     );
     source.forEach(m => {
@@ -3969,15 +3979,6 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         target.establishedAssistantKeys.add(m.turnKey);
       }
     });
-    target.liveKeys = {};
-    if (offset >= 0) {
-      source.forEach((m, i) => {
-        if (m.role === 'assistant' && typeof m.liveKey === 'string') {
-          const messageIndex = target.baseline.length + offset + i;
-          if (messageIndex >= 0) target.liveKeys[messageIndex] = m.liveKey;
-        }
-      });
-    }
     publish();
     if (target.record.title === 'New conversation') {
       target.record.title = (
@@ -3996,9 +3997,11 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
             seq: assembled.seq,
             recordId: target.record.id,
             documentVersion: target.documentVersion,
-            ...(offset >= 0 && source.length === rawMessages.length
-              ? { offset, replaceCount: source.length + splicedAssistants }
-              : {}),
+            ...(source.length !== rawMessages.length
+              ? {}
+              : splicedAssistants > 0 && anchor !== undefined
+                ? { offset: anchor, replaceCount: source.length + splicedAssistants }
+                : { rows }),
           }
         : undefined,
       supersedesOverflow && overflow ? overflow.id : undefined,
@@ -4390,7 +4393,7 @@ const actionHandlers: ActionHandlers = {
           delivery.missing = true;
           target.sending = false;
           publish();
-        }, 12000);
+        }, DELIVERY_TIMEOUT_MS);
       }
     }
     return publicState();
@@ -4686,6 +4689,7 @@ const actionHandlers: ActionHandlers = {
             recordId: ack.recordId,
             ...(ack.offset !== undefined ? { offset: ack.offset } : {}),
             ...(ack.replaceCount !== undefined ? { replaceCount: ack.replaceCount } : {}),
+            ...(ack.rows ? { rows: ack.rows } : {}),
           });
         }
       }

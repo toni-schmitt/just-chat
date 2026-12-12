@@ -911,6 +911,7 @@ if (
       );
     } else if (adapter.isSendEvent(eventLike)) {
       // Recheck synchronously at the gesture, before the site handles sending.
+      adapter.observeSend();
       markRouteVerified(nativeConversationKey(location.pathname, provider));
       ipcRenderer.send(IPC_CHANNELS.providerState, state);
     }
@@ -1071,7 +1072,7 @@ if (
   ipcRenderer.on(IPC_CHANNELS.providerSnapshotAccepted, (_event, rawAck: unknown) => {
     const parsed = providerSnapshotAcceptedPayloadSchema.safeParse(rawAck);
     if (!parsed.success) return;
-    const { routeKey, seq, recordId, offset, replaceCount } = parsed.data;
+    const { routeKey, seq, recordId, offset, replaceCount, rows } = parsed.data;
     const pending = pendingSnapshots.get(seq);
     for (const [key, entry] of pendingSnapshots.entries()) {
       if (key <= seq && entry.routeKey === routeKey) pendingSnapshots.delete(key);
@@ -1087,9 +1088,15 @@ if (
     ].slice(-MAX_CONVERSATION_MESSAGES);
     capturedArchives.set(recordId, {
       routeKey,
-      messages: existing
-        ? mergeAcceptedFingerprints(existing.messages, pending.messages, offset, replaceCount)
-        : pending.messages,
+      messages: rows
+        ? rows.map(row =>
+            'source' in row
+              ? (pending.messages[row.source] ?? '')
+              : (existing?.messages[row.previous] ?? ''),
+          )
+        : existing
+          ? mergeAcceptedFingerprints(existing.messages, pending.messages, offset, replaceCount)
+          : pending.messages,
       turnKeys: mergedTurnKeys,
       assistantTexts: mergedAssistantTexts,
     });

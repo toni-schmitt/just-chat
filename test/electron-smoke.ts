@@ -381,6 +381,177 @@ const rectSchema = z.object({
 });
 const stringArraySchema = z.array(z.string());
 
+async function checkRepeatedReplyControls({
+  dispatch,
+  current,
+  archive,
+}: Pick<SmokeContext, 'dispatch' | 'current' | 'archive'>): Promise<void> {
+  await dispatch('new', { provider: GEMINI_ID });
+  const session = current();
+  assert.ok(session);
+  const { contents } = session;
+  const id = session.record.id;
+  await until(
+    () => session.verified && session.composerReady,
+    'Gemini opens before checking repeated controls',
+  );
+  await evalVoid(
+    contents,
+    `(() => {
+    const root = document.querySelector('#messages');
+    const exchange = '<user-query>Same</user-query><model-response><message-content>OK</message-content></model-response>';
+    root.innerHTML = exchange.repeat(2);
+    sessionStorage.setItem('restoreTurns', root.innerHTML);
+  })()`,
+  );
+  await until(
+    () => Boolean(session.liveKeys[1] && session.liveKeys[3]),
+    'both replies have controls',
+  );
+  await session.pending;
+  const saved = (await archive.get(id)).messages;
+  assert.deepEqual(
+    saved.map(m => m.content),
+    ['Same', 'OK', 'Same', 'OK'],
+  );
+  const lastKey = session.liveKeys[3];
+  assert.ok(lastKey);
+  assert.notEqual(lastKey, session.liveKeys[1]);
+  // Keep the first prompt and the second reply, with the original nodes.
+  await evalVoid(
+    contents,
+    `(() => {
+    const root = document.querySelector('#messages');
+    root.children[2].remove();
+    root.children[1].remove();
+  })()`,
+  );
+  await until(
+    () => session.lastRawSnapshotTranscript?.length === 2,
+    'Gemini hides two middle rows',
+  );
+  assert.deepEqual(Object.entries(session.liveKeys), [['3', lastKey]]);
+  await evalVoid(
+    contents,
+    `(() => {
+    const root = document.querySelector('#messages');
+    root.innerHTML = root.innerHTML;
+  })()`,
+  );
+  assert.deepEqual((await dispatch('read', { id })).messages, saved);
+  assert.deepEqual(
+    Object.keys(session.liveKeys),
+    [],
+    'a remounted identical reply cannot borrow either control',
+  );
+  await evalVoid(contents, "document.querySelector('message-content').textContent = 'Ready'");
+  await until(
+    () => session.lastRawSnapshotTranscript?.[1]?.[1] === 'Ready',
+    'the remounted reply changes',
+  );
+  assert.deepEqual((await dispatch('read', { id })).messages, saved);
+  assert.deepEqual(Object.keys(session.liveKeys), []);
+  assert.equal(session.lastRawSnapshotTranscript?.length, 2);
+  await dispatch('reload');
+  await until(
+    () => !session.loading && session.verified && session.lastRawSnapshotTranscript?.length === 4,
+    'the full conversation returns after the partial view',
+  );
+  assert.equal(session.record.id, id);
+  assert.deepEqual(session.record.messages, saved);
+  assert.ok(session.liveKeys[1] && session.liveKeys[3], 'restored replies have live controls');
+  assert.notEqual(session.liveKeys[1], session.liveKeys[3]);
+  assert.notEqual(session.liveKeys[3], lastKey);
+
+  // The provider accepts another repeat before clearing the composer. It then
+  // replaces all the nodes while the new prompt is still waiting for a reply.
+  await evalVoid(
+    contents,
+    `(() => {
+    const input = document.querySelector('textarea,[contenteditable]');
+    if ('value' in input) input.value = 'Same'; else input.textContent = 'Same';
+    const button = document.querySelector('[aria-label="Send message"]');
+    button.onclick = () => document.querySelector('#messages').insertAdjacentHTML(
+      'beforeend', '<user-query>Same</user-query>');
+    button.click();
+  })()`,
+  );
+  await until(() => session.record.messages.length === 5, 'the repeat is saved before its reply');
+  assert.match(session.turnKeys[4] ?? '', /\/sent\//);
+  await session.pending;
+  assert.equal((await archive.get(id)).messages.length, 5);
+  await evalVoid(
+    contents,
+    `(() => {
+    const input = document.querySelector('textarea,[contenteditable]');
+    if ('value' in input) input.value = ''; else input.textContent = '';
+    document.querySelector('#messages').innerHTML =
+      '<user-query>Same</user-query><model-response><message-content>Reply</message-content></model-response>';
+  })()`,
+  );
+  await until(
+    () => session.lastRawSnapshotTranscript?.[1]?.[1] === 'Reply',
+    'the new reply arrives',
+  );
+  const complete = (await dispatch('read', { id })).messages;
+  assert.deepEqual(
+    complete.map(m => m.content),
+    ['Same', 'OK', 'Same', 'OK', 'Same', 'Reply'],
+  );
+  assert.deepEqual(Object.keys(session.liveKeys), ['5']);
+  assert.deepEqual((await archive.get(id)).messages, complete);
+}
+
+async function checkSavedRepeat({
+  dispatch,
+  current,
+}: Pick<SmokeContext, 'dispatch' | 'current'>): Promise<void> {
+  await dispatch('new', { provider: GEMINI_ID });
+  const session = current();
+  assert.ok(session);
+  const { contents } = session;
+  const id = session.record.id;
+  await until(
+    () => session.verified && session.composerReady,
+    'Gemini opens before saving a repeat',
+  );
+  const prompt = '<user-query>Same</user-query>';
+  const pair = prompt + '<model-response><message-content>OK</message-content></model-response>';
+  await evalVoid(
+    contents,
+    `document.querySelector('#messages').innerHTML = '${pair.repeat(2)}${prompt}'`,
+  );
+  await until(() => session.record.messages.length === 5, 'five rows before the final reply');
+  await session.pending;
+  // A known reply and a fresh pair look like three contiguous rows from the
+  // middle of the saved chat. The new pair actually finishes the last turn.
+  await evalVoid(
+    contents,
+    `(() => {
+    const root = document.querySelector('#messages');
+    root.replaceChildren(root.children[1]);
+    root.insertAdjacentHTML('beforeend', '${pair}');
+  })()`,
+  );
+  await until(
+    () => session.record.messages.length === 6 && Boolean(session.liveKeys[5]),
+    'saved the last repeat',
+  );
+  await session.pending;
+  // Make the entire saved conversation visible without accepting a new snapshot.
+  // A read must recognize the six rows the desktop just acknowledged.
+  await evalVoid(
+    contents,
+    `(() => {
+    document.querySelector('#temp-off-wrap').remove();
+    document.querySelector('#sidebar-temp').remove();
+    document.querySelector('#messages').innerHTML = '${pair.repeat(3)}';
+  })()`,
+  );
+  await until(() => !session.verified, 'stop accepting new snapshots');
+  assert.equal((await dispatch('read', { id })).messages.length, 6);
+}
+
 async function checkReload(
   provider: ProviderId,
   {
@@ -1071,6 +1242,9 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     'Appearance controls persist all three modes, update native chrome, and follow emulated system scheme changes.',
   );
 
+  await checkRepeatedReplyControls({ dispatch, current, archive });
+  await checkSavedRepeat({ dispatch, current });
+  results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');
   for (const provider of [CHATGPT_ID, MISTRAL_ID, GEMINI_ID, CLAUDE_ID]) {
     await checkReload(provider, { dispatch, current, state, archive, shellContents });
     results.push(`${provider} shows and saves repeated questions and replies once after reload.`);
@@ -3032,14 +3206,19 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           id: retryGapId,
           text: 'Pending follow-up before route switch',
         });
+        // The provider may take longer than the retry delay to answer the first request.
+        const waitForCloseRetry = (label: string): Promise<void> =>
+          until(
+            () =>
+              current() === retryGapSession &&
+              retryGapSession.flushMode === 'close' &&
+              retryGapSession.flushPromise !== null &&
+              retryGapSession.activeFlush === null,
+            label,
+          );
         const retryGapSwitchPromise = dispatch('new', { provider: CHATGPT_ID });
         retryGapSwitchPromise.catch(() => undefined);
-        // Yield past drainPendingSaves and attempt 0 (~2ms) into the 150ms retry sleep.
-        await new Promise(resolve => setTimeout(resolve, 40));
-        assert.ok(
-          current()?.flushPromise !== null && current()?.activeFlush === null,
-          'close flush is inside the 150ms retry delay before route switch',
-        );
+        await waitForCloseRetry('close flush waits for a retry before route switch');
         await evalVoid(
           retryGapSession.contents,
           `(() => {
@@ -3116,12 +3295,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         );
         const signInClosePromise = dispatch('new', { provider: CHATGPT_ID });
         signInClosePromise.catch(() => undefined);
-        // Yield past drainPendingSaves and attempt 0 (~2ms) into the 150ms retry sleep.
-        await new Promise(resolve => setTimeout(resolve, 40));
-        assert.ok(
-          current()?.flushPromise !== null && current()?.activeFlush === null,
-          'close flush enters retry delay on unverified-dirty before /login redirect',
-        );
+        await waitForCloseRetry('close flush waits for a retry before /login redirect');
         const signInRedirectNav = retryGapSession.contents
           .loadURL('https://claude.ai/login')
           .catch(() => undefined);
@@ -3204,11 +3378,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         );
         const ssoClosePromise = dispatch('new', { provider: CHATGPT_ID });
         ssoClosePromise.catch(() => undefined);
-        await new Promise(resolve => setTimeout(resolve, 40));
-        assert.ok(
-          current()?.flushPromise !== null && current()?.activeFlush === null,
-          'close flush enters retry delay on unverified-dirty before /sso redirect',
-        );
+        await waitForCloseRetry('close flush waits for a retry before /sso redirect');
         const ssoCommitNav = retryGapSession.contents
           .loadURL('https://claude.ai/sso')
           .catch(() => undefined);
@@ -4128,8 +4298,169 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         );
       }
     }
+    await dispatch('new', { provider });
+    await until(
+      () =>
+        Boolean(
+          state().current?.verified && state().current?.composerReady && !state().current?.count,
+        ),
+      `${provider} opens an empty chat for long replies`,
+    );
+    const longChat = current();
+    assert.ok(longChat);
+    await evalVoid(
+      longChat.contents,
+      `(() => {
+      const isGemini = ${JSON.stringify(provider === GEMINI_ID)};
+      const isClaude = ${JSON.stringify(provider === CLAUDE_ID)};
+      const root = document.querySelector('#messages');
+      const input = document.querySelector('textarea,[contenteditable]');
+      const earlier = [];
+      let round = 0;
+      document.querySelector('[aria-label="Send message"]').onclick = () => {
+        round++;
+        const prompt = input.value ?? input.innerText;
+        if ('value' in input) input.value = ''; else input.textContent = '';
+        const append = (role, value) => {
+          const row = document.createElement('div');
+          // Reduced provider markup. Only the structure and the order in which rows
+          // appeared in the long-chat recordings are significant.
+          let body = row;
+          if (isClaude) {
+            row.setAttribute('role','article');
+            const turn = document.createElement('div');
+            turn.dataset.turnKey = 'exchange-' + round;
+            row.append(turn);
+            body = role === 'user' ? turn.appendChild(document.createElement('div')) : turn;
+            body.dataset.testid = role + '-message';
+          } else if (isGemini) {
+            row.innerHTML = role === 'user'
+              ? '<user-query><div class="query-text"><p class="query-text-line"></p></div></user-query>'
+              : '<model-response><message-content></message-content></model-response>';
+            body = row.querySelector('.query-text-line, message-content');
+          } else {
+            row.dataset.messageAuthorRole = role;
+            row.dataset.messageId = role + round;
+          }
+          body.style.whiteSpace = 'pre-wrap';
+          body.textContent = value;
+          root.append(row);
+          return body;
+        };
+        const firstReply = root.children[1];
+        if (isGemini) {
+          if (round === 2) {
+            firstReply.style.cssText = 'content-visibility:auto; contain-intrinsic-size:1000px; position:absolute; top:-20000px';
+          }
+          if (round === 4) {
+            root.children[3].remove();
+            firstReply.remove();
+          }
+        } else if (round === 3) {
+          root.children[2].remove();
+          root.children[0].remove();
+        } else if (round === 4) {
+          root.children[2].remove();
+          root.children[1].remove();
+        }
+        if (round === 5) {
+          // Restore earlier exchanges as new nodes, keeping the fourth in place.
+          while (root.children.length > 2) root.firstElementChild.remove();
+          root.prepend(...earlier);
+        }
+        append('user', prompt);
+        const reply = append('assistant', 'Part ' + round);
+        const stop = document.createElement('button');
+        stop.setAttribute('aria-label', 'Stop generating');
+        document.body.append(stop);
+        window.finishReply = answer => {
+          if (isGemini && round === 2) firstReply.removeAttribute('style');
+          reply.textContent = answer;
+          if (round <= 3) {
+            earlier.push(root.lastElementChild.previousElementSibling.cloneNode(true),root.lastElementChild.cloneNode(true));
+          }
+          stop.remove();
+        };
+      };
+    })()`,
+    );
+    const expected: string[] = [];
+    for (let round = 1; round <= 6; round++) {
+      const prompt = `List ${String(round <= 4 ? round : 1)}`;
+      if (round === 6) {
+        await click('[data-action="view-mode"][data-mode="original"]');
+        await until(() => state().current?.panel === 'original', `${provider} opens Original view`);
+        await evalVoid(
+          longChat.contents,
+          `(() => {
+          const input = document.querySelector('textarea,[contenteditable]');
+          if ('value' in input) input.value = 'List 1'; else input.textContent = 'List 1';
+          document.querySelector('[aria-label="Send message"]').click();
+        })()`,
+        );
+      } else {
+        await sendText(prompt);
+      }
+      await until(
+        () =>
+          Boolean(
+            state().current?.generating &&
+            state().current?.messages.at(-1)?.content === `Part ${String(round)}`,
+          ),
+        `${provider} starts long reply ${String(round)}`,
+      );
+      assert.deepEqual(
+        state().current?.messages.map(m => m.content),
+        [...expected, prompt, `Part ${String(round)}`],
+      );
+      const answer = Array.from(
+        { length: 80 },
+        (_, i) => `Part ${String(round)} line ${String(i + 1)}`,
+      ).join('\n');
+      expected.push(prompt, answer);
+      await evalVoid(longChat.contents, `window.finishReply(${JSON.stringify(answer)})`);
+      await until(
+        () => !state().current?.generating && state().current?.messages.at(-1)?.content === answer,
+        `${provider} finishes long reply ${String(round)}`,
+      );
+      if (round === 6) await click('[data-action="view-mode"][data-mode="unified"]');
+      await until(
+        () =>
+          evalBool(
+            shellContents,
+            `document.querySelector('#reply-state')?.textContent === 'Reply complete' &&
+          document.querySelectorAll('.chat-turn').length === ${String(expected.length)} &&
+          document.querySelector('#chat-status')?.textContent === '' && document.querySelector('#edit-missing')?.hidden`,
+          ),
+        `${provider} shows each turn once without a delivery warning after reply ${String(round)}`,
+      );
+      assert.deepEqual(
+        await evalSchema(
+          shellContents,
+          `[...document.querySelectorAll('.chat-turn .transcript-text')].map(el => el.textContent)`,
+          stringArraySchema,
+        ),
+        expected,
+      );
+      const lastKey = state().current?.liveKeys[expected.length - 1];
+      assert.ok(lastKey);
+      if (provider === CLAUDE_ID)
+        assert.ok(lastKey.endsWith('/assistant/turn/exchange-' + String(round)));
+      assert.equal(longChat.delivery, null);
+      await longChat.pending;
+      assert.deepEqual(
+        (await archive.get(longChat.record.id)).messages.map(m => m.content),
+        expected,
+      );
+    }
+    const reopened = await dispatch('read', { id: longChat.record.id });
+    assert.deepEqual(
+      reopened.messages.map(m => m.content),
+      expected,
+    );
     results.push(
       `${provider}: isolated renderer, verified private label, transcript capture, re-lock, fresh-session resume, and archive merge passed.`,
+      `${provider} kept four long exchanges and repeats from both views in Unified view and History.`,
     );
   }
 
