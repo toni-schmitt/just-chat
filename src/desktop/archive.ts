@@ -620,7 +620,26 @@ export function alignSessionMessages(
       repeated(saved);
     rows.push(ambiguous ? { previous: at } : { source });
   };
+  // The last prompt may have been saved before the provider redrew the page
+  // with its reply. Reserve that exchange before inferring a contiguous offset
+  // from older rows. Neither new node may already belong to an earlier turn.
+  const positions = uniquePositions(previousKeys);
+  const unanswered = previous.at(-1);
+  const promptIndex = snapshot.length - 2;
+  const prompt = snapshot[promptIndex];
+  const promptKey = keys[promptIndex];
+  const replyKey = keys.at(-1);
+  const finishesPending =
+    unanswered?.role === 'user' &&
+    prompt?.role === 'user' &&
+    prompt.content === unanswered.content &&
+    snapshot.at(-1)?.role === 'assistant' &&
+    !(promptKey && positions.has(promptKey)) &&
+    !(replyKey && positions.has(replyKey)) &&
+    !distinctTurns(previousKeys.at(-1), promptKey);
+
   if (
+    !finishesPending &&
     anchoredOffset !== undefined &&
     Number.isInteger(anchoredOffset) &&
     anchoredOffset >= 0 &&
@@ -633,7 +652,6 @@ export function alignSessionMessages(
   }
 
   // Known keys delimit the gaps. Match by text only inside the current gap.
-  const positions = uniquePositions(previousKeys);
   let source = 0;
   const mergeUntil = (end: number, limit: number): void => {
     for (; source < end; source++) {
@@ -702,7 +720,12 @@ export function alignSessionMessages(
     source = i + 1;
     cursor = at + 1;
   }
-  mergeUntil(snapshot.length, previous.length);
+  if (finishesPending) {
+    mergeUntil(promptIndex, previous.length - 1);
+    rows.push({ source: promptIndex }, { source: promptIndex + 1 });
+  } else {
+    mergeUntil(snapshot.length, previous.length);
+  }
   return rows;
 }
 

@@ -231,6 +231,47 @@ void test('an updated reply can be located even when a prompt repeats or a promp
   }
 });
 
+void test('a remounted repeat can finish its unanswered turn without rewriting an earlier reply', () => {
+  const question = { role: 'user', content: 'Same' } as const;
+  const first = { role: 'assistant', content: 'OK' } as const;
+  const saved = [question, first, question];
+  const before = ['doc/sent/1', 'doc/node/2', 'doc/sent/3'];
+  for (const content of ['Reply', 'OK', 'OK with more text']) {
+    const answer = { role: 'assistant', content } as const;
+    const visible = [question, answer];
+    const keys = ['doc/node/7', 'doc/node/8'];
+    const offset = turnOffset(before, keys, saved, visible);
+    const rows = alignSessionMessages(saved, visible, before, keys, offset);
+    const updated = mergeSessionMessages(saved, visible, rows);
+    assert.deepEqual(updated, [...saved, answer]);
+    assert.deepEqual(rows.at(-1), { source: 1 });
+    const updatedKeys = rows.map(r =>
+      'source' in r ? (keys[r.source] ?? null) : (before[r.previous] ?? null),
+    );
+    const again = alignSessionMessages(updated, visible, updatedKeys, keys);
+    assert.deepEqual(mergeSessionMessages(updated, visible, again), updated);
+  }
+
+  // One earlier reply can suggest a contiguous match even with an exchange missing.
+  const longer = [question, first, ...saved];
+  const partial = [first, question, first];
+  const priorKeys = [...before, 'doc/node/4', 'doc/sent/5'];
+  const keys = ['doc/node/2', 'doc/node/7', 'doc/node/8'];
+  const offset = turnOffset(priorKeys, keys, longer, partial);
+  const aligned = alignSessionMessages(longer, partial, priorKeys, keys, offset);
+  assert.deepEqual(mergeSessionMessages(longer, partial, aligned), [...longer, first]);
+
+  // A known older row is still part of the first exchange.
+  for (const keys of [
+    ['doc/sent/1', 'doc/node/7'],
+    ['doc/node/7', 'doc/node/2'],
+  ]) {
+    const visible = [question, first];
+    const rows = alignSessionMessages(saved, visible, before, keys);
+    assert.deepEqual(mergeSessionMessages(saved, visible, rows), saved);
+  }
+});
+
 void test('a rewritten reply after a remounted repeated prompt cannot duplicate a later exchange', () => {
   const saved: ChatMessage[] = [
     { role: 'user', content: 'Same' },
