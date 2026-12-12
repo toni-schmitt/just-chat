@@ -16,10 +16,10 @@ import {
 } from '../shared/ipc.ts';
 import { MAX_CONVERSATION_MESSAGES, type SnapshotMessage } from '../shared/models.ts';
 import { nativeConversationKey, providerFor } from '../shared/providers.ts';
-import { firstNonEmpty } from '../shared/strings.ts';
+import { downloadNotice, firstNonEmpty } from '../shared/strings.ts';
 import { parseFrameLayout } from '../shared/widget-constants.ts';
 import { isWidgetDocument } from '../shared/widget-frames.ts';
-import { createAdapter } from './dom-adapter.ts';
+import { createAdapter, type FileCardInfo } from './dom-adapter.ts';
 import {
   getElementInnerText,
   getElementTitle,
@@ -131,8 +131,6 @@ if (
   let nextLayoutAt = 0;
 
   const widgetIds = createWidgetIdRegistry();
-  widgetIds.fileCard = node =>
-    node.ownerDocument === document ? adapter.fileCard(node) : undefined;
   widgetIds.fileCardInfo = node =>
     node.ownerDocument === document ? adapter.fileCardInfo(node) : null;
   widgetIds.standardProse = node =>
@@ -202,23 +200,26 @@ if (
     );
   }
 
-  async function openFile(node: Element, key: string): Promise<void> {
-    if (fileAttempt) return;
+  async function openFile(node: Element, key: string, file: FileCardInfo): Promise<void> {
+    if (fileAttempt || !resultNode) return;
     const attempt = {};
     fileAttempt = attempt;
-    ipcRenderer.send(IPC_CHANNELS.providerFileOpening, key);
-    const title = adapter.fileCard(node);
-    const before = new Set(previewPanes(title));
+    ipcRenderer.send(IPC_CHANNELS.providerFileOpening, {
+      key,
+      kind: file.csv ? 'csv' : 'document',
+    });
+    const { title } = file;
     try {
-      if (!title || ![...before].some(p => getElementInnerText(p).includes(title))) {
-        tryClickElement(node);
+      const before = new Set(file.csv ? [] : previewPanes(title));
+      if (![...before].some(p => getElementInnerText(p).includes(title))) {
+        tryClickElement(adapter.fileControl(node, resultNode));
       }
       const deadline = performance.now() + 8000;
       do {
         if (fileAttempt !== attempt || resultKey !== key) return;
-        const candidates = previewPanes(title);
+        const candidates = file.csv ? [] : previewPanes(title);
         const pane =
-          (title ? candidates.find(p => getElementInnerText(p).includes(title)) : undefined) ??
+          candidates.find(p => getElementInnerText(p).includes(title)) ??
           candidates.find(p => !before.has(p));
         if (pane) {
           const modal = pane.matches(':modal');
@@ -234,7 +235,7 @@ if (
             pane.setAttribute('popover', 'manual');
             tryShowPopover(pane);
           }
-          ipcRenderer.send(IPC_CHANNELS.providerFileReady, key, title ?? '', frameToken, frameUrl);
+          ipcRenderer.send(IPC_CHANNELS.providerFileReady, key, title, frameToken, frameUrl);
           return;
         }
         await new Promise(resolve => setTimeout(resolve, 70));
@@ -262,7 +263,7 @@ if (
     pane.removeAttribute('data-just-chat-file');
     frame.removeAttribute('data-just-chat-file-frame');
     const closeBtn = [...pane.querySelectorAll('button')].find(b =>
-      /^close(?: preview| file| artifact| panel| dialog)?$/i.test(
+      /^close(?: preview| file| artifact| panel| dialog| viewer)?$/i.test(
         firstNonEmpty(b.getAttribute('aria-label'), getElementTitle(b), getElementInnerText(b)),
       ),
     );
@@ -882,6 +883,26 @@ if (
   }
 
   function guard(event: Event): void {
+    if (event.type === 'click' && !fileAttempt && isElement(event.target)) {
+      const button = event.target.closest('button,[role="button"],[role="menuitem"],a[download]');
+      if (
+        button &&
+        !button.matches('[aria-haspopup]:not([aria-haspopup="false"]),[aria-expanded]')
+      ) {
+        const label = firstNonEmpty(
+          button.getAttribute('aria-label'),
+          getElementTitle(button),
+          getElementInnerText(button),
+        ).trim();
+        if (
+          button.matches('a[download]') ||
+          /^download(?: file| as html| .+\.(?:html?|csv|svg))?$/i.test(label)
+        ) {
+          // Some provider buttons never start a download, so will-download alone misses them.
+          ipcRenderer.send(IPC_CHANNELS.providerBlocked, downloadNotice);
+        }
+      }
+    }
     const state = adapter.privateState();
     const eventLike =
       event instanceof KeyboardEvent
@@ -986,8 +1007,9 @@ if (
               if (!handle.isConnected || handle.matches(':disabled,[aria-disabled=true]')) {
                 throw new Error('Control unavailable.');
               }
-              if (adapter.fileCard(handle)) {
-                void openFile(handle, key).catch(() => undefined);
+              const file = adapter.fileCardInfo(handle);
+              if (file) {
+                void openFile(handle, key, file).catch(() => undefined);
                 ipcRenderer.send(IPC_CHANNELS.providerReply, request.id, '');
                 return;
               }

@@ -107,6 +107,11 @@ export interface LiveSession {
   everVerified: boolean;
   routeVerified: boolean;
   reloadPending: boolean;
+  claudeReload: {
+    readonly url: string;
+    readonly record: ConversationRecord;
+    readonly turnKeys: readonly (string | null)[];
+  } | null;
   pendingNavigation: boolean;
   signInNavigation: boolean;
   crashed: boolean;
@@ -138,7 +143,7 @@ export interface LiveSession {
   retiredEchoKeys: Set<string>;
   submittedEchoes: Map<string, string>;
   nativeKey: string;
-  fileOpening: boolean;
+  fileOpening: 'csv' | 'document' | null;
   fileTitle: string;
   fileFrameTreeNodeId: number | null;
   fileDownload: { cancel: () => void } | null;

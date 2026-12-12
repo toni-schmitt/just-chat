@@ -173,6 +173,7 @@ export function paintWidget(
       [data-jc-diagram-card] pre{margin:0!important;padding:0!important;background:transparent!important;border:0!important;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace!important;color:var(--text)!important}
       .answer-file{box-sizing:border-box;display:flex;align-items:center;gap:11px;width:fit-content;min-width:220px;max-width:100%;margin:10px 0;padding:10px 14px;border:1px solid var(--border);border-radius:11px;background:var(--surface);color:var(--text);font:500 14px/1.35 System,-apple-system,sans-serif;text-align:start;box-shadow:0 1px 2px var(--shadow);transition:background-color 120ms ease,border-color 120ms ease}
       .answer-file:hover{background:var(--hover);border-color:var(--field-border)}
+      .answer-file.answer-file-link{display:inline;min-width:0;margin:0;padding:0;border:0;background:transparent;box-shadow:none;color:var(--still-ink);font:inherit;text-decoration:underline;text-underline-offset:2px;overflow-wrap:anywhere}
       .answer-file-icon{flex:none;display:grid;place-items:center;width:32px;height:32px;border-radius:8px;background:var(--still-wash);color:var(--still-ink)}
       .answer-file-icon .jc-icon{width:17px;height:17px}
       .answer-file-body{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
@@ -310,11 +311,14 @@ export function paintWidget(
     el.toggleAttribute('data-standard-prose', item.standardProse === true);
     if (file && el instanceof HTMLButtonElement) {
       el.type = 'button';
-      el.className = 'answer-file';
+      const link = attrs['role'] === 'link';
+      el.className = link ? 'answer-file answer-file-link' : 'answer-file';
       if (attrs['id']) el.id = attrs['id'];
       else el.removeAttribute('id');
       const meta = typeof item.fileMeta === 'string' && item.fileMeta ? item.fileMeta : 'HTML';
-      if (
+      if (link) {
+        el.textContent = `Preview ${file}`;
+      } else if (
         el.dataset['jcFileTitle'] !== file ||
         el.dataset['jcFileMeta'] !== meta ||
         !el.querySelector('.answer-file-title')

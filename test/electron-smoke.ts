@@ -38,6 +38,7 @@ import {
   type PublicState,
 } from '../src/shared/models.ts';
 import { formattedReply, poem, program } from './answer-fixture.ts';
+import { checkAttachments, checkBlockedDownload } from './attachment-check.ts';
 import { COMPOSER_PROGRESS_SCRIPT, composerProgressSchema } from './claude-sailfish.ts';
 import {
   errorMessage,
@@ -147,6 +148,10 @@ export function fixture(provider: ProviderId, signingIn = false): string {
       }).catch(() => {});
     }
     const box = document.querySelector('textarea,[contenteditable]');
+    if (sessionStorage.getItem('replaceHistory')) {
+      sessionStorage.removeItem('replaceHistory');
+      history.replaceState({}, '', location.href);
+    }
     if (sessionStorage.getItem('busyOnReload')) {
       sessionStorage.removeItem('busyOnReload');
       const stop = document.createElement('button');
@@ -216,8 +221,8 @@ export function fixture(provider: ProviderId, signingIn = false): string {
           user.append(content, expand);
         }
       }
-      if (window.holdFirstRequest) {
-        delete window.holdFirstRequest;
+      if (window.holdSend) {
+        delete window.holdSend;
         window.resumeSend = deliver;
       } else if (window.redrawOnSend) {
         // Keep the new elements in place when the pending question arrives.
@@ -285,6 +290,15 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         if (window.fixtureReply) {
           answer.dataset.messageAuthorRole = 'assistant';
           answer.textContent = window.fixtureReply;
+          if (window.claudeTurn) {
+            for (const row of [user, answer]) {
+              const turn = document.createElement('div');
+              turn.dataset.turnKey = window.claudeTurn + '-' + row.dataset.messageAuthorRole;
+              root.append(turn);
+              turn.append(row);
+            }
+            return;
+          }
           if (window.fixtureSplit) {
             user.dataset.isStreaming = 'true';
             window.finishReply = () => {
@@ -1590,6 +1604,256 @@ async function checkReload(
   }
 }
 
+async function checkLateClaudeReload({
+  dispatch,
+  current,
+  archive,
+  shellContents,
+}: SmokeContext): Promise<void> {
+  const question = 'Name the first month.';
+  const second = 'Name the second month.';
+  const reload = async (count: 1 | 2, historyUpdate?: 'before' | 'after') => {
+    const before = (await archive.list()).length;
+    await dispatch('new', { provider: CLAUDE_ID });
+    const session = current();
+    assert.ok(session);
+    const { contents } = session;
+    const { id } = session.record;
+    const ready = () =>
+      session.verified && session.composerReady && !session.loading && !session.generating;
+    await until(ready, 'Claude opens a private chat');
+    await evalVoid(contents, "window.claudeTurn = 'first'; window.fixtureReply = 'January'");
+    await dispatch('send', { id, text: question });
+    await until(
+      () => !session.delivery && session.record.messages.length === 2,
+      'Claude finishes the first reply',
+    );
+    const expected = [question, 'January'];
+    const firstPair = await evalString(contents, 'document.querySelector("#messages").innerHTML');
+    if (count === 2) {
+      await evalVoid(contents, "window.claudeTurn = 'second'; window.fixtureReply = 'February'");
+      await dispatch('send', { id, text: second });
+      await until(
+        () => !session.delivery && session.record.messages.length === 4,
+        'Claude finishes the second reply',
+      );
+      expected.push(second, 'February');
+    }
+    const markup = await evalString(contents, 'document.querySelector("#messages").innerHTML');
+    const keys = session.turnKeys;
+    assert.ok(
+      keys[0]?.endsWith('/user/turn/first-user') &&
+        keys[1]?.endsWith('/assistant/turn/first-assistant'),
+    );
+    // Claude may update browser history on either side of the first ready,
+    // empty snapshot without changing the address or replacing the document.
+    const updates: string[] = [];
+    if (historyUpdate) {
+      const url = contents.getURL();
+      contents.on('did-start-navigation', (_event, destination, inPlace, mainFrame) => {
+        if (mainFrame && inPlace && destination === url) {
+          updates.push(session.record.id === id ? 'before' : 'after');
+        }
+      });
+    }
+    if (historyUpdate === 'before') {
+      await evalVoid(contents, "sessionStorage.setItem('replaceHistory', '1')");
+    }
+    await dispatch('reload');
+    await until(
+      () => ready() && session.record.id !== id,
+      'Claude is ready before the saved exchange appears',
+    );
+    assert.equal(session.nativeKey, 'new');
+    assert.deepEqual(session.record.messages, []);
+    if (historyUpdate === 'after') {
+      await evalVoid(contents, "history.replaceState({}, '', location.href)");
+      await until(() => updates.length > 0 && ready(), 'Claude rechecks the same page');
+    }
+    if (historyUpdate) assert.deepEqual(updates, [historyUpdate]);
+    const saved = await archive.get(id);
+    assert.deepEqual(
+      saved.messages.map(m => m.content),
+      expected,
+    );
+    // The composer stays ready through several empty snapshots.
+    for (let i = 0; i < 3; i++) await dispatch('check');
+    await until(
+      () => evalBool(shellContents, "!document.querySelector('.chat-turn')"),
+      'Unified view clears while the reloaded chat is empty',
+    );
+    const show = async (rows = markup): Promise<void> => {
+      const stale = session.staleTurnKeys.size;
+      await evalVoid(
+        contents,
+        `document.querySelector('#messages').innerHTML = ${JSON.stringify(rows)}`,
+      );
+      await until(
+        () => session.staleTurnKeys.size > stale || session.record.messages.length > 0,
+        'Claude reports the exchange in the new document',
+      );
+    };
+    return { before, session, contents, id, saved, keys, expected, firstPair, markup, show, ready };
+  };
+
+  for (const [action, count, historyUpdate] of [
+    ['resume', 1],
+    ['switch', 1],
+    ['follow-up', 1],
+    ['resume', 2, 'before'],
+    ['resume', 2, 'after'],
+    ['switch', 2, 'after'],
+    ['follow-up', 2, 'after'],
+  ] as const) {
+    const { before, session, contents, id, saved, keys, expected, show } = await reload(
+      count,
+      historyUpdate,
+    );
+    if (action === 'follow-up') {
+      await evalVoid(
+        shellContents,
+        `(() => {
+        const input = document.querySelector('#chat-draft');
+        input.value = 'And the last?';
+        input.dispatchEvent(new Event('input'));
+      })()`,
+      );
+    }
+    await show();
+    assert.equal(session.record.id, id, 'the restored chat belongs to the original record');
+    assert.deepEqual(session.record.messages, saved.messages);
+    for (const [index, key] of keys.entries()) {
+      const restored = session.turnKeys[index];
+      assert.ok(key && restored);
+      assert.notEqual(restored, key);
+      assert.equal(restored.slice(restored.indexOf('/')), key.slice(key.indexOf('/')));
+    }
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `document.querySelectorAll('.chat-turn').length === ${String(expected.length)}`,
+        ),
+      'the restored chat appears once in Unified view',
+    );
+    assert.deepEqual(
+      await evalSchema(
+        shellContents,
+        `[...document.querySelectorAll('.chat-turn :is(.transcript-text,.answer-body)')].map(el => el.innerText)`,
+        stringArraySchema,
+      ),
+      expected,
+    );
+    if (action === 'resume') {
+      assert.deepEqual((await dispatch('read', { id })).messages, saved.messages);
+      await dispatch('resume', { id });
+      assert.equal(current()?.record.id, id);
+      assert.deepEqual(current()?.baseline, saved.messages);
+    } else {
+      if (action === 'follow-up') {
+        await evalVoid(contents, "window.claudeTurn = 'next'; window.fixtureReply = 'December'");
+        await evalVoid(shellContents, "document.querySelector('#chat-draft').form.requestSubmit()");
+        await until(
+          () => !session.delivery && session.record.messages.length === expected.length + 2,
+          'the draft sends to the restored chat',
+        );
+      }
+      await dispatch('new', { provider: GEMINI_ID });
+      assert.equal(current()?.record.provider, GEMINI_ID);
+      assert.deepEqual(
+        (await archive.get(id)).messages.map(m => m.content),
+        action === 'switch' ? expected : [...expected, 'And the last?', 'December'],
+      );
+    }
+    assert.equal((await archive.list()).length, before + 1);
+  }
+
+  // The final save can be the first time the app sees the restored chat.
+  for (const count of [1, 2] as const) {
+    const { before, contents, id, markup, saved } = await reload(count);
+    await evalVoid(
+      contents,
+      `document.querySelector('#messages').innerHTML = ${JSON.stringify(markup)}`,
+    );
+    await dispatch('resume', { id });
+    assert.equal(current()?.record.id, id);
+    assert.deepEqual(current()?.baseline, saved.messages);
+    assert.equal((await archive.list()).length, before + 1);
+  }
+
+  for (const [count, from, to] of [
+    [1, 'data-turn-key="first-assistant"', 'data-turn-key="other-assistant"'],
+    [1, 'January', 'March'],
+    [2, 'data-turn-key="second-assistant"', 'data-turn-key="other-assistant"'],
+    [2, 'February', 'March'],
+    [2, null, null],
+  ] as const) {
+    const { session, contents, id, saved, firstPair, markup, show } = await reload(count);
+    const freshId = session.record.id;
+    const rows = from === null ? firstPair : markup.replace(from, to);
+    assert.notEqual(rows, markup);
+    await show(rows);
+    assert.equal(session.record.id, freshId);
+    assert.deepEqual(session.record.messages, []);
+    await assert.rejects(dispatch('resume', { id }), /still updating/);
+    assert.deepEqual((await archive.get(id)).messages, saved.messages);
+    await evalVoid(contents, "document.querySelector('#messages').replaceChildren()");
+  }
+
+  for (const change of ['query', 'route', 'document']) {
+    const { session, contents, id, saved, show, ready } = await reload(2);
+    const version = session.documentVersion;
+    if (change === 'document') {
+      await dispatch('reload');
+      await until(
+        () => ready() && session.documentVersion !== version,
+        'Claude replaces the document',
+      );
+    } else {
+      const url = new URL(contents.getURL());
+      if (change === 'query') url.searchParams.set('other', '1');
+      else url.pathname = '/chat/11111111-1111-4111-8111-111111111111';
+      await evalVoid(contents, `history.replaceState({}, '', ${JSON.stringify(url.href)})`);
+      await until(() => ready() && contents.getURL() === url.href, 'Claude changes the address');
+      assert.equal(session.documentVersion, version);
+      assert.equal(session.nativeKey === 'new', change === 'query');
+    }
+    await show();
+    assert.notEqual(session.record.id, id);
+    assert.deepEqual(session.record.messages, []);
+    await assert.rejects(dispatch('resume', { id }), /still updating/);
+    assert.deepEqual((await archive.get(id)).messages, saved.messages);
+    await evalVoid(contents, "document.querySelector('#messages').replaceChildren()");
+  }
+
+  // The old rows cannot acknowledge a repeat sent in the empty chat.
+  for (const count of [1, 2] as const) {
+    const { before, session, contents, id, saved, show } = await reload(count);
+    const freshId = session.record.id;
+    await evalVoid(
+      contents,
+      "window.claudeTurn = 'repeat'; window.fixtureReply = 'January'; window.holdSend = true",
+    );
+    await dispatch('send', { id: freshId, text: question });
+    await show();
+    assert.ok(session.delivery);
+    assert.equal(session.record.id, freshId);
+    assert.deepEqual(session.record.messages, []);
+    await evalVoid(
+      contents,
+      "document.querySelector('#messages').replaceChildren(); window.resumeSend()",
+    );
+    await until(
+      () => !session.delivery && session.record.messages.length === 2,
+      'Claude acknowledges the repeat with new turn IDs',
+    );
+    await session.pending;
+    assert.deepEqual((await archive.get(id)).messages, saved.messages);
+    assert.deepEqual((await archive.get(freshId)).messages, saved.messages.slice(0, 2));
+    assert.equal((await archive.list()).length, before + 2);
+  }
+}
+
 async function appendTurns(
   page: WebContents,
   turns: readonly (readonly ['user' | 'assistant', string])[],
@@ -1955,7 +2219,7 @@ async function checkDrafts(
       'First line\nSecond line\nThird line',
     );
   }
-  if (provider === CHATGPT_ID) await evalVoid(fresh.contents, 'window.holdFirstRequest = true');
+  if (provider === CHATGPT_ID) await evalVoid(fresh.contents, 'window.holdSend = true');
   for (const [i, list] of lists.entries()) {
     await type(list);
     await send();
@@ -2606,6 +2870,12 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       `${provider} distinguishes a failed load, account setup and a lost connection. After reload, it ignores delayed replies and lets the user retry a failed first message.`,
     );
   }
+
+  await checkAttachments(context, until);
+  results.push(
+    'ChatGPT HTML and CSV links and file cards open interactive previews and return to chat.',
+  );
+
   for (const choice of ['Close viewer', 'Cancel', 'Download'] as const) {
     await checkProviderOverlay(context, until, choice);
     results.push(
@@ -2613,6 +2883,8 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     );
   }
 
+  await checkLateClaudeReload(context);
+  results.push('Claude restores complete saved chats after the empty composer appears.');
   await checkRepeatedReplyControls({ dispatch, current, archive });
   await checkSavedRepeat({ dispatch, current });
   results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');
@@ -3061,6 +3333,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       `${provider} shows the unmodified provider webpage in Original view`,
     );
     if (provider === CHATGPT_ID) await capture('original-view.png');
+    await checkBlockedDownload(provider, contents, shellContents, until);
     if (provider === CLAUDE_ID) {
       // Switching to another screen and returning preserves Original view while parking the guest.
       await click('[data-action="privacy"]');

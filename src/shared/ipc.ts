@@ -593,7 +593,10 @@ export const providerFlushedPayloadSchema = z.object({
 });
 
 export const providerResultClosedPayloadSchema = z.string();
-export const providerFileOpeningPayloadSchema = z.string();
+export const providerFileOpeningPayloadSchema = z.object({
+  key: z.string().min(1),
+  kind: z.enum(['csv', 'document']),
+});
 export const providerFileReadyArgsSchema = z.tuple([
   z.string(),
   z.string(),
