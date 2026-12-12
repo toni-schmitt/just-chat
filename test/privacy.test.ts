@@ -264,6 +264,60 @@ void test('ChatGPT combines streamed blocks and detects their HTML file action',
   assert.equal(final[0]?.turnKey, firstStream.turnKey);
 });
 
+void test('ChatGPT keeps a shared turn’s reply key and opens only the finished answer', () => {
+  const { document, window } = parseHTML(`<html><body>
+    <header><span>Temporary Chat</span></header>
+    <div data-talvt-turn-state>
+      <div data-user-message-bubble>Make a guide.</div>
+      <div data-markdown-text-style>Building the guide</div>
+    </div>
+  </body></html>`);
+  const page = createAdapter(CHATGPT_ID, document, adapterWindow(window));
+  const initial = page.messages(true);
+  const streamed = initial[1];
+  assert.ok(streamed?.role === 'assistant' && streamed.turnKey);
+  assert.notEqual(initial[0]?.turnKey, streamed.turnKey);
+  assert.equal(streamed.completeTurn, undefined);
+  const block = document.querySelector('[data-markdown-text-style]');
+  assert.ok(block);
+  block.outerHTML = `<div data-response-body>
+    <div class="markdown"><a href="sandbox:/mnt/data/guide.html">Open the guide</a></div>
+  </div>`;
+  const final = page.messages(true);
+  assert.equal(final.length, 2);
+  const answer = final[1];
+  assert.ok(answer?.role === 'assistant' && answer.liveKey);
+  assert.equal(answer.turnKey, streamed.turnKey);
+  assert.equal(answer.completeTurn, true);
+  assert.equal(answer.content, 'Open the guide');
+  assert.equal(answer.hasLiveResult, true);
+  assert.equal(
+    page.showResult(answer.liveKey, true),
+    document.querySelector('[data-response-body]'),
+  );
+});
+
+void test('ChatGPT keeps separate response blocks distinct and prefers provider IDs', () => {
+  const { document, window } = parseHTML(`<div data-talvt-turn-state>
+    <div data-user-message-bubble>Give two examples.</div>
+    <div data-markdown-text-style>First example</div>
+    <div data-markdown-text-style>Second example</div>
+  </div>`);
+  const page = createAdapter(CHATGPT_ID, document, adapterWindow(window));
+  const blocks = page.messages(true);
+  assert.equal(blocks.length, 3);
+  assert.notEqual(blocks[1]?.turnKey, blocks[2]?.turnKey);
+  const first = document.querySelector('[data-markdown-text-style]');
+  assert.ok(first);
+  first.setAttribute('data-message-id', 'first');
+  const native = page.messages(true);
+  assert.notEqual(native[1]?.turnKey, blocks[1]?.turnKey);
+  first.setAttribute('data-message-id', 'replacement');
+  const replaced = page.messages(true);
+  assert.notEqual(replaced[1]?.turnKey, native[1]?.turnKey);
+  assert.equal(replaced[2]?.turnKey, blocks[2]?.turnKey);
+});
+
 void test('network guard rejects unverified chat requests and explicitly saved history', () => {
   const cases: readonly (readonly [ProviderId, string])[] = [
     [CLAUDE_ID, 'https://claude.ai/api/organizations/org/chat_conversations/chat/completion'],
