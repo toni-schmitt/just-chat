@@ -286,12 +286,13 @@ function distinctTurns(
 function matchesUserEcho(echo: string, draft: string | undefined): draft is string {
   if (!draft || !echo) return false;
   if (matchesRenderedPrompt(echo, draft)) return true;
-  // A folded long prompt can end in the middle of a line. Claude can also
-  // show only the paragraph before a code block or the saved context.
+  // ChatGPT showed only the first 10,240 characters of a 26,048-character
+  // message. Match that observed cutoff, not an arbitrary partial echo.
   const foldedLength = 10_240;
   if (draft.length > foldedLength && isExactSubmittedMatch(echo, draft.slice(0, foldedLength))) {
     return true;
   }
+  // Claude can show only the paragraph before a code block or saved context.
   if (echo === resumeIntroduction && draft.startsWith(`${resumeIntroduction}\n\n`)) return true;
   const fence = draft.indexOf('\n```');
   return fence > 0 && isExactSubmittedMatch(echo, draft.slice(0, fence));
