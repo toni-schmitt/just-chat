@@ -205,6 +205,17 @@ void test('ChatGPT reveals actual models and adjusts Power without pressing rese
       });
     }
   });
+  const effort = trigger.ownerDocument.createElement('button');
+  effort.setAttribute('aria-label', 'Thinking effort');
+  effort.setAttribute('aria-haspopup', 'menu');
+  effort.textContent = 'Instant';
+  trigger.after(effort);
+  assert.deepEqual(
+    (await adapter.readControlOptions('model')).map(item => item.label),
+    models,
+    'Power levels cannot be selected through a separate effort control',
+  );
+  effort.remove();
   const choices = await adapter.readControlOptions('model');
   assert.deepEqual(
     choices.map(item => item.label),

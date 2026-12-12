@@ -2757,8 +2757,8 @@ export function createAdapter(
       }));
       return { choices, effort: power?.items ?? [], nested };
     });
-    const levels =
-      nested && !findControlTrigger('effort') ? await readControlOptions('effort') : effort;
+    if ((!nested && !effort.length) || findControlTrigger('effort')) return choices;
+    const levels = nested ? await readControlOptions('effort') : effort;
     return [...choices, ...levels.map(item => ({ ...item, kind: 'effort' as const }))];
   }
 
