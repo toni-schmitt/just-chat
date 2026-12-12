@@ -2461,6 +2461,8 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     }
     await until(() => state().current?.count === 4, `${provider} resumed archive merge`);
     assert.equal(resumedSession.delivery, null);
+    assert.equal(state().current?.deliveryIssue, '');
+    assert.equal(state().current?.missingMessage, '');
     await current()?.pending;
     assert.equal((await archive.get(id)).messages[2]?.content, 'Continue, please.');
     // Starting another native conversation must create a different local record,
