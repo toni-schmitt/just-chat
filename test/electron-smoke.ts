@@ -192,7 +192,8 @@ export function fixture(provider: ProviderId, signingIn = false): string {
           root.replaceChildren(...current);
           deliver();
         };
-      } else setTimeout(deliver, window.fixtureDelay ?? 320);
+      } else if (window.firstParagraphOnly) window.resumeSend = deliver;
+      else setTimeout(deliver, window.fixtureDelay ?? 320);
       function deliver() {
         if (window.restoreOnSend) {
           root.innerHTML = window.restoreOnSend;
@@ -2288,11 +2289,33 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     assert.ok(resumedSession);
     const pfx = resumedSession.prefix;
     if (provider === CLAUDE_ID) {
+      const route = '11111111-1111-4111-8111-111111111111';
       await evalVoid(
         resumedSession.contents,
-        "window.firstParagraphOnly = true; window.fixtureReply = 'Continuing with the saved context.'",
+        `history.pushState({}, '', '/chat/${route}');
+         window.firstParagraphOnly = true; window.fixtureReply = 'Continuing with the saved context.'`,
+      );
+      await until(
+        () => resumedSession.nativeKey === route && resumedSession.routeVerified,
+        'resumed Claude chat ready',
       );
       await sendText(`${pfx}Continue, please.`);
+      await until(
+        () => Boolean(resumedSession.delivery?.commandDone),
+        'Claude holds the first resumed send',
+      );
+      await evalVoid(
+        resumedSession.contents,
+        "history.pushState({}, '', '/chat/77777777-7777-4777-8777-777777777777')",
+      );
+      await until(() => resumedSession.record.id !== id, 'leave the resumed chat before the echo');
+      assert.equal(state().current?.missingMessage, 'Continue, please.');
+      await evalVoid(resumedSession.contents, `history.pushState({}, '', '/chat/${route}')`);
+      await until(
+        () => resumedSession.record.id === id && resumedSession.verified,
+        'return to the resumed chat',
+      );
+      await evalVoid(resumedSession.contents, 'window.resumeSend()');
     } else {
       await appendTurns(resumedSession.contents, [
         ['user', `${pfx}Continue, please.`],

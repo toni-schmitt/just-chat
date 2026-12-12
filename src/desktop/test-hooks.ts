@@ -19,7 +19,7 @@ export interface ActiveDelivery {
   commandDone?: boolean;
   missing?: boolean;
   readonly authRecovery?: boolean;
-  readonly routeRecovery?: ConversationId;
+  readonly routeRecovery?: { readonly id: ConversationId; readonly text: string };
   timer?: ReturnType<typeof setTimeout>;
   onEcho?: () => void;
 }

@@ -803,7 +803,10 @@ function hasActiveDelivery(target: LiveSession): boolean {
 // Keep an unconfirmed prompt editable elsewhere. Only its original chat
 // can confirm it, after the turns that were present at submission.
 function deliveryForRecord({ delivery, record }: LiveSession): ActiveDelivery | null {
-  if (delivery?.authRecovery || (delivery?.routeRecovery && delivery.routeRecovery !== record.id)) {
+  if (
+    delivery?.authRecovery ||
+    (delivery?.routeRecovery && delivery.routeRecovery.id !== record.id)
+  ) {
     return null;
   }
   return delivery;
@@ -1437,7 +1440,12 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
     }
     const rawDeliveryText = target.delivery?.text ?? '';
     const authPromptRecovery = leavingToSignIn || inAuthRecoveryChain;
-    const originRecord = target.delivery?.routeRecovery ?? target.record.id;
+    // Keep saved context out of the editable prompt in other chats, but
+    // retain the actual submission for a late echo on the original route.
+    const routeRecovery = target.delivery?.routeRecovery ?? {
+      id: target.record.id,
+      text: rawDeliveryText,
+    };
     let preservedPrompt =
       target.delivery &&
       (leavingToSignIn ||
@@ -1526,7 +1534,7 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
           text: preservedPrompt,
           start: authPromptRecovery ? target.sessionMessages.length : (target.delivery?.start ?? 0),
           missing: true,
-          ...(authPromptRecovery ? { authRecovery: true } : { routeRecovery: originRecord }),
+          ...(authPromptRecovery ? { authRecovery: true } : { routeRecovery }),
         }
       : null;
   } else if (target.nativeKey !== nativeKey) {
@@ -3787,7 +3795,9 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
     const { ambiguous: ambiguousIndices, restoredPriorOffset } = restoreSubmittedText(
       snapshotItems,
       submitted,
-      delivery,
+      delivery?.routeRecovery
+        ? { text: delivery.routeRecovery.text, start: delivery.start }
+        : delivery,
       oldKeys,
       target.sessionMessages,
     );
