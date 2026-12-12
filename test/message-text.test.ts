@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { parseHTML } from 'linkedom';
+import {
+  markdown,
+  mergeSessionMessages,
+  newConversation,
+  validateMessages,
+} from '../src/desktop/archive.ts';
+import { Reply } from '../src/desktop/reply.ts';
+import { createAdapter } from '../src/preload/dom-adapter.ts';
+import { savedContext } from '../src/shared/continuation.ts';
+import { CHATGPT_ID, MISTRAL_ID, PROVIDER_IDS, type ProviderId } from '../src/shared/ids.ts';
+import { messageText } from '../src/shared/message-text.ts';
+import { conversationRecordSchema } from '../src/shared/models.ts';
+import { formattedReply, poem, program } from './answer-fixture.ts';
+
+const question = { role: 'user', content: 'Keep  my\n  spaces.' } as const;
+
+function answerPage(provider: ProviderId, markup: string) {
+  const { document, window } = parseHTML(`<html><body>${markup}</body></html>`);
+  return createAdapter(provider, document, {
+    location: { pathname: '/' },
+    Event: window.Event,
+    MouseEvent: window.MouseEvent,
+    KeyboardEvent: window.KeyboardEvent,
+    HTMLTextAreaElement: window.HTMLTextAreaElement,
+  });
+}
+
+void test('ChatGPT code controls stay out of an answer before the editor mounts', () => {
+  const markup = `<div data-response-body><div class="markdown"><p>Example</p>
+    <div data-code-block><div data-code-block-controls><span>Python</span><button>Run</button></div></div>
+  </div></div>`;
+  const [reply] = answerPage(CHATGPT_ID, markup).messages();
+  assert.ok(reply?.role === 'assistant');
+  assert.equal(reply.hasLiveResult, undefined);
+  assert.equal(messageText(reply), 'Example');
+  assert.doesNotMatch(reply.content, /Run|Python/);
+  const [interactive] = answerPage(
+    CHATGPT_ID,
+    markup.replace('</p>', '</p><button>Run</button>'),
+  ).messages();
+  assert.ok(interactive?.role === 'assistant' && interactive.hasLiveResult);
+});
+
+void test('Mistral keeps controls in table cells and ignores the table menu', () => {
+  const ordinary = formattedReply(MISTRAL_ID).replaceAll('More options', 'Table actions');
+  const [plain] = answerPage(MISTRAL_ID, ordinary).messages();
+  assert.ok(plain?.role === 'assistant' && !plain.hasLiveResult);
+  assert.doesNotMatch(messageText(plain), /Table actions|Read aloud|Thought for|Rewrite/);
+  const [interactive] = answerPage(
+    MISTRAL_ID,
+    ordinary.replace('Apple</td>', '<button>Apple</button></td>'),
+  ).messages();
+  assert.ok(interactive?.role === 'assistant' && interactive.hasLiveResult);
+});
+
+void test('copy, export and selected context keep the same lists, table and program', () => {
+  for (const provider of PROVIDER_IDS) {
+    const adapter = answerPage(provider, formattedReply(provider));
+    const record = newConversation(provider);
+    record.messages = validateMessages([question, ...adapter.messages()]);
+    const reply = record.messages[1];
+    assert.ok(reply?.role === 'assistant' && reply.format, provider);
+    assert.equal(reply.hasLiveResult, undefined, provider);
+    const text = messageText(reply);
+    assert.ok(text.includes(poem));
+    assert.ok(text.includes('One line\nNext line'));
+    assert.ok(text.includes('Next line\n\n3. Apples\n   - Crisp texture\n4. Bananas'), text);
+    assert.ok(
+      text.includes(
+        '| Fruit | Colour |\n| --- | --- |\n| Apple | Red \\| green |\n| Banana | Yellow |',
+      ),
+      text,
+    );
+    assert.ok(text.toLowerCase().includes('```python\n' + program + '\n```'));
+    assert.doesNotMatch(text, /Copy|Run|Edit code|Incomplete reply/);
+    assert.ok(
+      markdown(record).endsWith(`## You\n\n${question.content}\n\n## Assistant\n\n${text}\n`),
+    );
+    assert.equal(
+      savedContext(record.messages, 1),
+      `Earlier conversation (quoted for context)\n> Assistant: ${text.replaceAll('\n', '\n> ')}\nMy new message\n`,
+    );
+    assert.equal(messageText(question), question.content);
+    assert.equal(savedContext(record.messages, 0), '');
+  }
+});
+
+void test('fences outlast embedded backticks and preserve indentation and blank lines', () => {
+  const code = '  ```js\n\n\n  log()\n  ```\n';
+  assert.equal(
+    messageText({
+      role: 'assistant',
+      content: code,
+      format: [{ tag: 'pre', children: [{ tag: 'code', language: 'markdown', children: [code] }] }],
+    }),
+    '````markdown\n' + code + '````',
+  );
+  assert.equal(messageText({ role: 'assistant', content: code }), code);
+});
+
+void test('partial answers stay marked across redraws and follow-ups until the same reply finishes', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const writing = { verified: true, evidence: 'Temporary chat', generating: true };
+  for (const status of ['stopped', 'interrupted'] as const) {
+    const reply = new Reply(CHATGPT_ID, () => undefined);
+    const record = newConversation(CHATGPT_ID);
+    const partial = { role: 'assistant', content: 'First line' } as const;
+    record.messages = [question, { ...partial }];
+    reply.begin(question.content);
+    reply.observe(writing);
+    reply.snapshot([], record.messages);
+    assert.ok(reply.updateIncomplete(record.messages));
+    assert.match(markdown(record), /\[Incomplete reply\]\n\nFirst line/);
+    reply.observe({
+      ...writing,
+      generating: false,
+      ...(status === 'stopped' ? { stopped: true } : { interruption: 'reply' }),
+    });
+    assert.equal(reply.status, status);
+    assert.equal(reply.updateIncomplete(record.messages), false);
+    const saved = conversationRecordSchema.parse(record);
+    saved.messages = mergeSessionMessages(
+      saved.messages,
+      [question, partial, { role: 'user', content: 'Next' }, partial],
+      0,
+    );
+    assert.equal(markdown(saved).match(/Incomplete reply/g)?.length, 1);
+    assert.match(savedContext(saved.messages, 3), /Assistant: \[Incomplete reply\]/);
+    assert.doesNotMatch(savedContext(saved.messages, 1), /Incomplete reply/);
+    if (status === 'stopped') continue;
+    reply.observe({ ...writing, generating: false });
+    const recovered = [
+      question,
+      { ...partial, content: 'First line and last', incomplete: true as const },
+    ];
+    reply.snapshot(record.messages, recovered);
+    t.mock.timers.tick(3000);
+    assert.equal(reply.status, 'complete');
+    assert.ok(reply.updateIncomplete(recovered));
+    assert.doesNotMatch(markdown({ ...record, messages: recovered }), /Incomplete reply/);
+    reply.observe({ ...writing, generating: false, interruption: 'reply' });
+    assert.ok(reply.updateIncomplete(recovered));
+    assert.match(markdown({ ...record, messages: recovered }), /Incomplete reply/);
+  }
+});

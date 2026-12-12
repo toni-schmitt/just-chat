@@ -15,6 +15,7 @@ import {
 } from 'electron';
 import { z } from 'zod';
 import { newConversation } from '../src/desktop/archive.ts';
+import { messageText } from '../src/shared/message-text.ts';
 import { savedContext } from '../src/shared/continuation.ts';
 import { readAppearance } from '../src/desktop/appearance.ts';
 import {
@@ -203,7 +204,9 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         user.dataset.messageAuthorRole = 'user';
         user.textContent = userText;
       }
-      if (window.received && !isGemini) {
+      if (window.literalEcho) {
+        user.style.whiteSpace = 'pre-wrap';
+      } else if (window.received && !isGemini) {
         user.replaceChildren();
         if (${JSON.stringify(provider === CLAUDE_ID)}) {
           for (const paragraph of userText.split('\\n')) {
@@ -609,6 +612,8 @@ async function checkInterruptedReplies(
       await evalVoid(contents, 'window.disconnect()');
     }
     await problem(interrupted, prompt);
+    const interruptedAnswer = (await dispatch('read', { id: session.record.id })).messages.at(-1);
+    assert.ok(interruptedAnswer?.role === 'assistant' && interruptedAnswer.incomplete);
     await evalVoid(contents, "window.chunk('Buffered line')");
     await until(
       () => state().current?.messages.at(-1)?.content === 'Buffered line',
@@ -631,6 +636,8 @@ async function checkInterruptedReplies(
     }
     await evalVoid(contents, "window.chunk('Last line')");
     await complete('Last line');
+    const recovered = (await dispatch('read', { id: session.record.id })).messages.at(-1);
+    assert.ok(recovered?.role === 'assistant' && !recovered.incomplete);
     if (prompt === 'Follow-up question') {
       const alert =
         provider === CHATGPT_ID || provider === CLAUDE_ID
@@ -793,6 +800,8 @@ async function checkInterruptedReplies(
       await click('#stop-reply');
     }
     await problem('Reply stopped.', prompt);
+    const stopped = (await dispatch('read', { id: session.record.id })).messages.at(-1);
+    assert.ok(stopped?.role === 'assistant' && stopped.incomplete);
     assert.equal(session.sessionMessages.at(-1)?.content, 'First line');
     assert.ok(!(await evalBool(contents, "Boolean(document.querySelector('#native-stop'))")));
     assert.equal(await evalNumber(contents, 'window.unrelatedStops'), 0);
@@ -1172,11 +1181,45 @@ async function checkAnswerFormat(
     `${provider} opens before checking formatting`,
   );
   const question = '<div data-message-author-role="user">Write a poem and a program.</div>';
+  const start = question + formattedReply(provider).replace('Footprints', 'In progress');
   await evalVoid(
     contents,
-    `document.querySelector('#messages').innerHTML = ${JSON.stringify(question + formattedReply(provider))}`,
+    `
+    document.querySelector('#messages').innerHTML = ${JSON.stringify(start)};
+    document.body.insertAdjacentHTML('beforeend', '<button id="stop" class="send-button stop" aria-label="${provider === GEMINI_ID ? 'Stop response' : 'Stop generating'}"></button>');
+  `,
   );
-  await until(() => session.record.messages.length === 2, `${provider} receives the program`);
+  await until(
+    () => session.generating && session.record.messages.length === 2,
+    `${provider} starts the program`,
+  );
+  const filePath = path.join(developmentRoot, `${provider}.md`);
+  const save = dialog.showSaveDialog.bind(dialog);
+  try {
+    for (const finish of [false, true]) {
+      dialog.showSaveDialog = async () => {
+        await evalVoid(
+          contents,
+          `
+          document.querySelector('#messages p').innerHTML = document.querySelector('#messages p').innerHTML.replace('In progress', 'Footprints');
+          if (${String(finish)}) document.querySelector('#stop').remove();
+        `,
+        );
+        if (finish)
+          await until(
+            () => session.reply.status === 'complete',
+            `${provider} finishes during export`,
+          );
+        return { canceled: false, filePath };
+      };
+      await dispatch('export', { id });
+      const exported = await readFile(filePath, 'utf8');
+      assert.ok(exported.includes(poem));
+      assert.equal(exported.includes('[Incomplete reply]'), !finish);
+    }
+  } finally {
+    dialog.showSaveDialog = save;
+  }
   assert.equal(await evalString(contents, "document.querySelector('#messages p').innerText"), poem);
   const checkBody = async (selector: string): Promise<void> => {
     await until(
@@ -1228,18 +1271,16 @@ async function checkAnswerFormat(
   );
   assert.equal(copied[0], program);
   const saved = await dispatch('read', { id });
-  const answer = saved.messages[1]?.content;
-  assert.ok(answer && answer.includes(poem) && answer.includes(program));
+  const reply = saved.messages[1];
+  assert.ok(reply?.role === 'assistant' && !reply.hasLiveResult);
+  const answer = messageText(reply);
   assert.equal(copied[1], answer);
-  const filePath = path.join(developmentRoot, `${provider}.md`);
-  const save = dialog.showSaveDialog.bind(dialog);
-  try {
-    dialog.showSaveDialog = () => Promise.resolve({ canceled: false, filePath });
-    await dispatch('export', { id });
-    assert.ok((await readFile(filePath, 'utf8')).includes(answer));
-  } finally {
-    dialog.showSaveDialog = save;
-  }
+  assert.ok(answer.includes(poem));
+  assert.ok(answer.includes('3. Apples\n   - Crisp texture\n4. Bananas'));
+  assert.match(answer, /\| Fruit \| Colour \|\n\| --- \| --- \|/);
+  assert.ok(answer.toLowerCase().includes('```python\n' + program + '\n```'));
+  assert.doesNotMatch(answer, /Run|Copy|Incomplete reply/);
+  assert.ok((await readFile(filePath, 'utf8')).includes(answer));
   // A real control in the same response switches the whole reply to the
   // inline view. Its projected code must still use the same lines.
   await evalVoid(
@@ -1297,6 +1338,32 @@ async function checkAnswerFormat(
     '0',
     'reading the saved reply does not include it in the new chat',
   );
+  const resumed = current();
+  assert.ok(resumed);
+  await chooseContext(shellContents, 1);
+  const preview = await evalString(
+    shellContents,
+    'document.querySelector(".saved-context pre").textContent',
+  );
+  assert.ok(preview.includes(answer.replaceAll('\n', '\n> ')));
+  await evalVoid(
+    resumed.contents,
+    "window.received = []; window.literalEcho = true; window.fixtureReply = 'Received'",
+  );
+  const followUp = 'Show  another example.';
+  await dispatch('send', {
+    id,
+    text: followUp,
+    context: { sessionId: resumed.sessionId, count: 1 },
+  });
+  await until(
+    () => !resumed.delivery && resumed.record.messages.length === 4,
+    `${provider} continues with the formatted answer`,
+  );
+  assert.deepEqual(await evalSchema(resumed.contents, 'window.received', stringArraySchema), [
+    preview + followUp,
+  ]);
+  assert.equal(resumed.record.messages[2]?.content, followUp);
 }
 
 async function checkChatGPTProgress({
@@ -3081,6 +3148,8 @@ async function checkLateClaudeReload({
   await interrupted.show();
   assert.equal(interrupted.session.record.id, interrupted.id);
   assert.equal(interrupted.session.reply.status, 'interrupted');
+  const restoredAnswer = interrupted.session.record.messages.at(-1);
+  assert.ok(restoredAnswer?.role === 'assistant' && restoredAnswer.incomplete);
   assert.equal(interrupted.session.reply.recovery, question);
   await until(
     () =>
@@ -3672,7 +3741,7 @@ async function checkDrafts(
     );
     assert.match(
       await evalString(shellContents, 'document.querySelector("#context-note").textContent'),
-      /Files, formatting/,
+      /Files and interactive controls/,
     );
     await select(count);
     const added = savedContext(saved, count);

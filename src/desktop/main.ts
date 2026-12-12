@@ -1786,6 +1786,13 @@ function enqueueSessionRecordWrite<T>(
   return operation;
 }
 
+// Completion and late interruption notices can arrive without another snapshot.
+function saveReplyStatus(target: LiveSession): void {
+  if (!target.reply.updateIncomplete(target.sessionMessages)) return;
+  target.reply.updateIncomplete(target.record.messages);
+  persistSessionRecord(target);
+}
+
 function persistSessionRecord(
   target: LiveSession,
   record: ConversationRecord = target.record,
@@ -2928,6 +2935,7 @@ async function openProvider(
     generating: false,
     reply: new Reply(provider.id, notify => {
       if (current !== target) return;
+      saveReplyStatus(target);
       publish();
       if (
         notify &&
@@ -3764,6 +3772,9 @@ ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
   if (typeof value.accountChanged === 'boolean') current.accountChanged = value.accountChanged;
   if (typeof value.composerReady === 'boolean') current.composerReady = value.composerReady;
   current.reply.observe(value);
+  if (current.reply.status === 'interrupted' || current.reply.status === 'stopped') {
+    saveReplyStatus(current);
+  }
   if (
     current.reply.status === 'interrupted' &&
     replyNotification?.sessionId === current.sessionId &&
@@ -4088,9 +4099,11 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
           ...(raw.turnKey ? { turnKey: raw.turnKey } : {}),
         };
       }
+      const restored = lateRestore?.messages[index];
       return {
         role: 'assistant',
         content: clean.content,
+        ...(restored?.role === 'assistant' && restored.incomplete ? { incomplete: true } : {}),
         ...(clean.format ? { format: clean.format } : {}),
         ...(clean.hasLiveResult ? { hasLiveResult: true } : {}),
         ...(raw.turnKey ? { turnKey: raw.turnKey } : {}),
@@ -4316,12 +4329,15 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       }
     }
     // Reattaching an unchanged saved chat is not a new answer. Keep its recovery state.
-    if (!lateRestore && !target.delivery)
+    if (!lateRestore && !target.delivery) {
       target.reply.snapshot(
         previousMessages,
         target.sessionMessages,
         delivery ? target.lastSubmittedStart : undefined,
       );
+      target.reply.updateIncomplete(target.sessionMessages);
+      target.reply.updateIncomplete(target.record.messages);
+    }
     target.liveKeys = {};
     target.turnKeys = rows.map((row, i) => {
       if ('previous' in row) return oldKeys[row.previous] ?? null;
@@ -5084,8 +5100,20 @@ const actionHandlers: ActionHandlers = {
       filters: [{ name: 'Markdown transcript', extensions: ['md'] }],
     });
     if (!answer.canceled && answer.filePath) {
-      await writeFile(answer.filePath, markdown(record), { mode: 0o600 });
-      notify('Transcript exported.');
+      await flushRecordForRead(payload.id);
+      const latest = await archive.get(payload.id);
+      if (
+        current?.record.id === payload.id &&
+        current.reply.writing &&
+        latest.messages.at(-1)?.role === 'user'
+      ) {
+        latest.messages.push({ role: 'assistant', content: '', incomplete: true });
+      }
+      const incomplete = latest.messages.some(
+        message => message.role === 'assistant' && message.incomplete,
+      );
+      await writeFile(answer.filePath, markdown(latest), { mode: 0o600 });
+      notify(incomplete ? 'Transcript exported with an incomplete reply.' : 'Transcript exported.');
     }
     return publicState();
   },

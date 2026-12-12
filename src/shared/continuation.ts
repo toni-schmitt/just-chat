@@ -1,3 +1,4 @@
+import { messageText } from './message-text.ts';
 import { MAX_CONVERSATION_MESSAGES, MAX_CONVERSATION_TEXT, type ChatMessage } from './models.ts';
 
 export function savedContext(messages: readonly ChatMessage[], count: number): string {
@@ -8,8 +9,8 @@ export function savedContext(messages: readonly ChatMessage[], count: number): s
   const lines = messages
     .slice(-count)
     .map(
-      ({ role, content }) =>
-        `> ${role === 'user' ? 'You' : 'Assistant'}: ${content.replace(/\r\n?|\n/g, '\n> ')}`,
+      message =>
+        `> ${message.role === 'user' ? 'You' : 'Assistant'}: ${messageText(message).replace(/\r\n?|\n/g, '\n> ')}`,
     );
   return `Earlier conversation (quoted for context)\n${lines.join('\n')}\nMy new message\n`;
 }

@@ -1066,6 +1066,9 @@ export function createAdapter(
     return (
       diagrams ||
       candidates(root, 'button, [role="button"]').some(button => {
+        // Mistral wraps each column name in a sort button. Keep its text.
+        if (provider === MISTRAL_ID && button.matches('table.rich-table thead th > button'))
+          return false;
         const label = firstNonEmpty(
           button.getAttribute('aria-label'),
           getElementTitle(button),
@@ -1911,6 +1914,14 @@ export function createAdapter(
       // Some replies place a named visual between two Markdown blocks.
       // Keep its provider-supplied title in the transcript and exported text.
       const omit = activityRoots(liveRoot);
+      // ChatGPT can show Run before the first line of code arrives.
+      if (provider === CHATGPT_ID) {
+        for (const toolbar of liveRoot.querySelectorAll('[data-code-block-controls]'))
+          omit.add(toolbar);
+      } else if (provider === MISTRAL_ID) {
+        for (const toolbar of liveRoot.querySelectorAll('[data-rich-table-ui-only]'))
+          omit.add(toolbar);
+      }
       const blocks = new Map<Element, CodeBlock>();
       for (const el of liveRoot.querySelectorAll('pre,[data-code-block]')) {
         if (el.localName === 'pre') {

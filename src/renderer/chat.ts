@@ -1,3 +1,4 @@
+import { messageText } from '../shared/message-text.ts';
 import { answerTags, sourceURL, type AnswerFormatNode } from '../shared/answer-format.ts';
 import { continuationLabel, draftLimit, savedContext } from '../shared/continuation.ts';
 import { CHATGPT_ID, CLAUDE_ID, type ConversationId } from '../shared/ids.ts';
@@ -1172,7 +1173,7 @@ export function createChat(
           actions.append(original);
         }
         if (message.role === 'assistant') {
-          actions.append(copyButton('Copy answer', message.content));
+          actions.append(copyButton('Copy answer', () => messageText(message)));
           turn.append(actions);
         }
         const previous = turns[i];
@@ -1502,7 +1503,7 @@ export function createChat(
     details.hidden = !contextCount;
     if (text.textContent !== preview) text.textContent = preview;
     note.textContent = contextCount
-      ? 'Only text is included. Files, formatting and interactive controls are left out.'
+      ? 'Only the text shown here is included. Files and interactive controls are left out.'
       : `${service.name} starts with an empty chat. Only your new message will be sent.`;
   }
 

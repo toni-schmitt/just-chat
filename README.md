@@ -79,7 +79,8 @@ Open a chat and click **…** to rename it, export it as Markdown, or delete the
 Choose **Continue in new chat** to start an empty chat with the same service. By default,
 only your new message goes to the service. To share part or all of the saved conversation,
 choose how many messages to include above the message box. Review the text before you send.
-Files, formatting and interactive controls stay out of the new message.
+Lists, tables and code blocks use Markdown in the shared text. Files and interactive controls
+stay out of the new message.
 
 ## Common questions
 

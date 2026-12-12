@@ -3,6 +3,7 @@ import { constants as fsConstants } from 'node:fs';
 import { chmod, mkdir, open, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import { messageText } from '../shared/message-text.ts';
 import { continuationLabel } from '../shared/continuation.ts';
 import { validateFormat } from '../shared/answer-format.ts';
 import {
@@ -40,6 +41,7 @@ const rawMessageSchema = z.object({
   includedMessages: includedMessagesSchema.optional(),
   format: z.unknown().optional(),
   hasLiveResult: z.unknown().optional(),
+  incomplete: z.literal(true).optional(),
 });
 
 const rawArchiveRecordSchema = z.object({
@@ -121,6 +123,7 @@ export function validateMessages(messages: unknown, enforceLimits = true): ChatM
         }
       }
     }
+    if (message.incomplete) result.incomplete = true;
     if (message.hasLiveResult === true) result.hasLiveResult = true;
     return result;
   });
@@ -176,7 +179,7 @@ export function markdown(conversation: ConversationRecord): string {
           message.role === 'user' && message.includedMessages !== undefined
             ? `## ${continuationLabel(message.includedMessages)}\n\n`
             : '';
-        return `${boundary}## ${message.role === 'user' ? 'You' : 'Assistant'}\n\n${message.content}\n`;
+        return `${boundary}## ${message.role === 'user' ? 'You' : 'Assistant'}\n\n${messageText(message)}\n`;
       })
       .join('\n')
   );
@@ -599,6 +602,16 @@ export function turnOffset(
   return undefined;
 }
 
+// Provider snapshots carry no local completion state. Keep it on matched
+// replies when the provider redraws earlier turns during a follow-up.
+type AlignedRow = SnapshotRow & { incomplete?: true };
+
+function sourceRow(source: number, previous?: ChatMessage): AlignedRow {
+  return previous?.role === 'assistant' && previous.incomplete
+    ? { source, incomplete: true }
+    : { source };
+}
+
 // A viewport can contain holes in the middle as well as at either end. Keep the
 // source of each row so the transcript, turn keys and live controls stay aligned.
 export function alignSessionMessages(
@@ -607,8 +620,8 @@ export function alignSessionMessages(
   previousKeys: readonly (string | null)[] = previous.map(m => m.turnKey ?? null),
   keys: readonly (string | null)[] = snapshot.map(m => m.turnKey ?? null),
   anchoredOffset?: number,
-): SnapshotRow[] {
-  const rows: SnapshotRow[] = [];
+): AlignedRow[] {
+  const rows: AlignedRow[] = [];
   let cursor = 0;
   const retainUntil = (end: number): void => {
     while (cursor < end) rows.push({ previous: cursor++ });
@@ -623,7 +636,7 @@ export function alignSessionMessages(
       (saved, i) => saved.role === snapshot[i]?.role && saved.content === snapshot[i].content,
     )
   ) {
-    return snapshot.map((_, source) => ({ source }));
+    return snapshot.map((_, source) => sourceRow(source, previous[source]));
   }
 
   // A text match can preserve the transcript without identifying a live control.
@@ -640,7 +653,7 @@ export function alignSessionMessages(
       keys[source] !== previousKeys[at] &&
       saved.content === snapshot[source]?.content &&
       repeated(saved);
-    rows.push(ambiguous ? { previous: at } : { source });
+    rows.push(ambiguous ? { previous: at } : sourceRow(source, saved));
   };
   // The last prompt may have been saved before the provider redrew the page
   // with its reply. Reserve that exchange before inferring a contiguous offset
@@ -748,7 +761,7 @@ export function alignSessionMessages(
     // A repeated prompt on a reused node may have been matched by text on an earlier scroll.
     if (saved.role === 'user' && key?.includes('/node/') && repeated(saved)) continue;
     mergeUntil(i, at);
-    rows.push({ source: i });
+    rows.push(sourceRow(i, saved));
     source = i + 1;
     cursor = at + 1;
   }
@@ -765,12 +778,12 @@ export function alignSessionMessages(
 // arrive in that same snapshot, so the finished reply may be in the middle.
 // Keep the original row indices for live controls and the save acknowledgement.
 export function chatGPTReplyRows(
-  rows: SnapshotRow[],
+  rows: AlignedRow[],
   previous: readonly ChatMessage[],
   previousKeys: readonly (string | null)[],
   source: readonly SnapshotMessage[],
   anchor?: number,
-): { rows: SnapshotRow[]; removed: number[] } {
+): { rows: AlignedRow[]; removed: number[] } {
   const positions = uniquePositions(previousKeys);
   const fragments = new Set<number>();
   for (const row of rows) {
@@ -813,7 +826,7 @@ export function chatGPTReplyRows(
 export function mergeSessionMessages(
   previous: readonly ChatMessage[],
   snapshot: readonly SnapshotMessage[],
-  alignment?: number | readonly SnapshotRow[],
+  alignment?: number | readonly AlignedRow[],
   enforceLimits = true,
 ): ChatMessage[] {
   const rows =
@@ -821,7 +834,13 @@ export function mergeSessionMessages(
       ? alignSessionMessages(previous, snapshot, undefined, undefined, alignment)
       : alignment;
   return validateMessages(
-    rows.map(row => ('source' in row ? snapshot[row.source] : previous[row.previous])),
+    rows.map(row => {
+      if ('previous' in row) return previous[row.previous];
+      const message = snapshot[row.source];
+      return row.incomplete && message?.role === 'assistant'
+        ? { ...message, incomplete: true }
+        : message;
+    }),
     enforceLimits,
   );
 }
@@ -849,6 +868,7 @@ function serializeArchiveRecord(record: ConversationRecord): {
         ? {
             role: 'assistant',
             content: message.content,
+            ...(message.incomplete ? { incomplete: true } : {}),
             ...(message.hasLiveResult ? { hasLiveResult: true } : {}),
           }
         : message,
