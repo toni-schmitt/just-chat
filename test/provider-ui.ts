@@ -1176,7 +1176,9 @@ async function checkComposerControlsAndLimits(
       if (spec.effortKind === 'toggle') {
         eBtn.setAttribute('aria-pressed', 'false');
         eBtn.textContent = spec.effortStart;
-        eBtn.onclick = () => { eBtn.setAttribute('aria-pressed', String(eBtn.getAttribute('aria-pressed') !== 'true')); };
+        eBtn.onclick = () => {
+          if (!openPop) eBtn.setAttribute('aria-pressed', String(eBtn.getAttribute('aria-pressed') !== 'true'));
+        };
       } else {
         eBtn.setAttribute('aria-label', 'Thinking effort');
         eBtn.setAttribute('aria-haspopup', 'menu');
@@ -1338,7 +1340,7 @@ async function checkComposerControlsAndLimits(
   if (spec.effortKind === 'toggle') {
     await evalVoid(
       shell,
-      'document.querySelector(\'.composer-pill[data-control-kind="effort"]\').click()',
+      `${modelButton}.click(); document.querySelector('.composer-pill[data-control-kind="effort"]').click()`,
     );
     await until(
       () =>
@@ -1346,7 +1348,7 @@ async function checkComposerControlsAndLimits(
           shell,
           "document.querySelector('.composer-pill[data-control-kind=\"effort\"]')?.getAttribute('aria-pressed') === 'true'",
         ),
-      `${provider} toggles thinking effort pill`,
+      `${provider} waits for the model popup to close before toggling effort`,
     );
     assert.equal(
       await evalString(

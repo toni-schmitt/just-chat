@@ -533,6 +533,9 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       syncSend();
     }
     try {
+      // A toggle can be pressed while the provider still has its model popup open.
+      if (pendingRead) await pendingRead.options.catch(() => undefined);
+      if (session !== sessionId) return;
       await window.justChat.invoke('control-select', { id, kind, label });
     } catch {
       if (session === sessionId)
