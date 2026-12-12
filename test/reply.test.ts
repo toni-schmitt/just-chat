@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Reply } from '../src/desktop/reply.ts';
-import { CLAUDE_ID, GEMINI_ID } from '../src/shared/ids.ts';
+import { CLAUDE_ID, GEMINI_ID, PROVIDER_IDS } from '../src/shared/ids.ts';
 import { type ChatMessage } from '../src/shared/models.ts';
 
 const idle = { verified: true, evidence: 'Private chat', generating: false };
@@ -26,6 +26,25 @@ void test('reloading a stopped page keeps the prompt until its answer arrives', 
   t.mock.timers.tick(5000);
   assert.equal(reply.status, 'complete');
   assert.equal(reply.recovery, '');
+});
+
+void test('a late line and then a disconnect delay completion on every provider', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const provider of PROVIDER_IDS) {
+    const reply = new Reply(provider, () => assert.fail(provider));
+    const partial = [question, answer('First')];
+    reply.reset(question.content);
+    reply.observe(writing);
+    reply.snapshot([], partial, false);
+    reply.observe(idle);
+    t.mock.timers.tick(800);
+    reply.snapshot(partial, [question, answer('First and second')], false);
+    t.mock.timers.tick(800);
+    assert.ok(reply.writing, provider);
+    reply.observe({ ...idle, interrupted: true });
+    t.mock.timers.tick(5000);
+    assert.equal(reply.status, 'interrupted', provider);
+  }
 });
 
 void test('an interruption cancels completion even if the banner fades or text arrives late', t => {

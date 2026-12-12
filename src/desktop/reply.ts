@@ -20,7 +20,7 @@ export class Reply {
 
   constructor(provider: ProviderId, changed: (notify: boolean) => void) {
     // Gemini can drop its busy indicator while it is still rendering lines.
-    this.delay = provider === GEMINI_ID ? 2000 : 400;
+    this.delay = provider === GEMINI_ID ? 2000 : 1000;
     this.changed = changed;
   }
 
