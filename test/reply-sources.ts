@@ -218,6 +218,15 @@ async function checkSourceLinks(
     answer.innerHTML = '<message-content><p>Delivery dates</p><cite><a href="${url}" tabindex="0"><span>Schedule</span></a><a href="https://user@example.org/" tabindex="0">Unsupported</a></cite><button>Show details</button></message-content>';
     window.forwarded = 0;
     for (const a of answer.querySelectorAll('a')) a.onclick = e => { e.preventDefault(); window.forwarded++; };
+    window.toggles = 0;
+    for (const href of ['#', 'javascript:void(0)']) {
+      const toggle = document.createElement('a');
+      toggle.href = href;
+      toggle.setAttribute('role', 'button');
+      toggle.textContent = 'Show more';
+      toggle.onclick = e => { e.preventDefault(); window.toggles++; };
+      answer.append(toggle);
+    }
     answer.querySelector('button').onclick = () => { window.details = true; };
   })()`,
   );
@@ -231,6 +240,7 @@ async function checkSourceLinks(
     `
     ${widget}.querySelector('a span').click();
     ${widget}.querySelector('a:nth-of-type(2)').click();
+    for (const toggle of ${widget}.querySelectorAll('a[role=button]')) toggle.click();
     ${widget}.querySelector('button').click();
   `,
   );
@@ -240,4 +250,5 @@ async function checkSourceLinks(
   );
   assert.deepEqual(opened, [url]);
   assert.equal(await evalNumber(contents, 'window.forwarded'), 0);
+  assert.equal(await evalNumber(contents, 'window.toggles'), 2);
 }

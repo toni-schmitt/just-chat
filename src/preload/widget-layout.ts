@@ -17,6 +17,7 @@ import {
 import { codeHeader, editorCode } from './code-block.ts';
 import { type FileCardInfo } from './dom-adapter.ts';
 import {
+  anchorDestination,
   getElementInnerText,
   getElementTitle,
   isElement,
@@ -541,7 +542,7 @@ export function collectWidget(
       return originalPart(firstNonEmpty(node.getAttribute('aria-label'), getElementTitle(node)));
     }
     let href: string | undefined = isHTMLAnchorElement(node)
-      ? node.href
+      ? anchorDestination(node)
       : name === 'use'
         ? firstNonEmpty(node.getAttribute('href'), node.getAttribute('xlink:href')) || undefined
         : undefined;
