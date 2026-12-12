@@ -3441,6 +3441,11 @@ ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
   }
   const value = parsed.data;
   if (current.signInNavigation || current.pendingNavigation || current.crashed) return;
+  // The Stop gesture arrives before the provider updates its controls and activity.
+  if (value.verified && value.stopped && value.generating === undefined) {
+    current.reply.observe(value);
+    return;
+  }
   if (
     current.reloadPending &&
     value.verified &&
