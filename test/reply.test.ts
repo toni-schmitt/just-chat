@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Reply } from '../src/desktop/reply.ts';
-import { CLAUDE_ID, GEMINI_ID, PROVIDER_IDS } from '../src/shared/ids.ts';
+import { CLAUDE_ID, GEMINI_ID, MISTRAL_ID, PROVIDER_IDS } from '../src/shared/ids.ts';
 import { type ChatMessage } from '../src/shared/models.ts';
 
 const idle = { verified: true, evidence: 'Private chat', generating: false };
@@ -74,6 +74,22 @@ void test('an interruption cancels completion even if the banner fades or text a
   t.mock.timers.tick(1500);
   assert.equal(reply.status, 'complete');
   assert.deepEqual(notifications, [true]);
+});
+
+void test('an old empty reply cannot end a new send before its prompt appears', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const reply = new Reply(MISTRAL_ID, () => undefined);
+  const empty = { ...idle, emptyReply: true };
+  reply.begin(question.content);
+  reply.snapshot([], [question], false);
+  reply.observe(empty);
+  t.mock.timers.tick(5000);
+  assert.equal(reply.status, 'empty');
+  reply.begin('Next question');
+  reply.observe(empty);
+  t.mock.timers.tick(5000);
+  assert.equal(reply.status, '');
+  assert.equal(reply.recovery, '');
 });
 
 void test('stopping before the first line cannot complete the previous answer or notify', t => {

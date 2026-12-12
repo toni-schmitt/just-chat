@@ -85,7 +85,12 @@ export class Reply {
     } else if (
       !this.active &&
       !this.status &&
-      (wasActive || (state.emptyReply && this.prompt && !this.hasAnswer && !this.settling))
+      (wasActive ||
+        (state.emptyReply &&
+          !this.awaitingPrompt &&
+          this.prompt &&
+          !this.hasAnswer &&
+          !this.settling))
     ) {
       this.settle();
     }
