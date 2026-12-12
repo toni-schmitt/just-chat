@@ -1701,32 +1701,37 @@ async function checkReadiness(
   );
   await reloadEmpty('Follow-up');
 
-  await dispatch('resume', { id });
-  const resumed = current();
-  assert.ok(resumed);
-  await until(
-    () => resumed.verified && resumed.composerReady && !resumed.loading,
-    `${provider} opens the saved chat for a retry`,
-  );
-  await dispatch('prepare');
-  await until(
-    () => evalBool(shell, "document.querySelector('#chat-draft').value.includes('Second answer')"),
-    `${provider} includes the earlier answers in the draft`,
-  );
-  await evalVoid(resumed.contents, 'window.fixtureEchoOnly = true');
-  await sendFollowUp(resumed.prefix + 'Continue here');
-  await until(
-    () => !resumed.delivery && resumed.sessionMessages[0]?.content === 'Continue here',
-    `${provider} records the first resumed prompt without its saved context`,
-  );
-  await evalVoid(
-    resumed.contents,
-    "fetch('/messages/offline', { method: 'POST' }).catch(() => {})",
-  );
-  await until(
-    () => status('Reloading may open a new chat', 'Reload provider'),
-    `${provider} reports a failed request in a resumed chat`,
-  );
+  const failResumed = async (prompt: string) => {
+    await dispatch('resume', { id });
+    const resumed = current();
+    assert.ok(resumed);
+    await until(
+      () => resumed.verified && resumed.composerReady && !resumed.loading,
+      `${provider} opens the saved chat for a retry`,
+    );
+    await dispatch('prepare');
+    await until(
+      () =>
+        evalBool(shell, "document.querySelector('#chat-draft').value.includes('Second answer')"),
+      `${provider} includes the earlier answers in the draft`,
+    );
+    await evalVoid(resumed.contents, 'window.fixtureEchoOnly = true');
+    await sendFollowUp(resumed.prefix + prompt);
+    await until(
+      () => !resumed.delivery && resumed.sessionMessages[0]?.content === prompt,
+      `${provider} records the first resumed prompt without its saved context`,
+    );
+    await evalVoid(
+      resumed.contents,
+      "fetch('/messages/offline', { method: 'POST' }).catch(() => {})",
+    );
+    await until(
+      () => status('Reloading may open a new chat', 'Reload provider'),
+      `${provider} reports a failed request in a resumed chat`,
+    );
+    return resumed;
+  };
+  const resumed = await failResumed('Continue here');
   await reloadEmpty('Continue here', resumed);
   await evalVoid(resumed.contents, "window.legacyTurns = true; window.fixtureReply = 'New reply'");
   await evalVoid(shell, "document.querySelector('.send-chat').click()");
@@ -1739,6 +1744,40 @@ async function checkReadiness(
     ['Continue here', 'New reply'],
   );
   await resumed.pending;
+
+  const retryPrompt = 'Continue in place';
+  const retry = await failResumed(retryPrompt);
+  const versionBeforeRetry = retry.documentVersion;
+  await evalVoid(shell, "document.querySelector('#edit-missing').click()");
+  assert.equal(
+    await evalString(shell, "document.querySelector('#chat-draft').value"),
+    retry.prefix + retryPrompt,
+  );
+  await evalVoid(retry.contents, 'window.fixtureEchoOnly = false; window.holdReply = true');
+  await evalVoid(shell, "document.querySelector('.send-chat').click()");
+  await until(
+    () => retry.generating && !retry.delivery && retry.sessionMessages[1]?.role === 'assistant',
+    `${provider} accepts the answer to an existing resumed prompt`,
+  );
+  await evalVoid(retry.contents, 'window.finishReply()');
+  await until(
+    () =>
+      retry.reply.status === 'complete' &&
+      evalBool(
+        shell,
+        `document.querySelector('#reply-state').textContent === 'Reply complete' &&
+        document.querySelector('#chat-status').textContent === '' &&
+        document.querySelector('.reply-timer').textContent === '' &&
+        document.querySelector('#edit-missing').hidden`,
+      ),
+    `${provider} finishes a resumed retry without reporting a missing answer`,
+  );
+  assert.equal(retry.documentVersion, versionBeforeRetry);
+  assert.equal(retry.record.id, id);
+  assert.equal(retry.sessionMessages.length, 2);
+  assert.equal(retry.sessionMessages[0]?.content, retryPrompt);
+  assert.match(retry.sessionMessages[1]?.content ?? '', /Select a gesture/);
+  await retry.pending;
 }
 
 async function checkReload(

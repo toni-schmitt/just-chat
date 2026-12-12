@@ -4193,8 +4193,12 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       }
     }
     // Reattaching an unchanged saved chat is not a new answer. Keep its recovery state.
-    if (!lateRestore)
-      target.reply.snapshot(previousMessages, target.sessionMessages, Boolean(target.delivery));
+    if (!lateRestore && !target.delivery)
+      target.reply.snapshot(
+        previousMessages,
+        target.sessionMessages,
+        delivery ? target.lastSubmittedStart : undefined,
+      );
     target.liveKeys = {};
     target.turnKeys = rows.map((row, i) => {
       if ('previous' in row) return oldKeys[row.previous] ?? null;

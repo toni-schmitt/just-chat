@@ -9,6 +9,22 @@ const writing = { ...idle, generating: true, stopKey: 'stop' };
 const question = { role: 'user', content: 'First question' } as const;
 const answer = (content: string): ChatMessage => ({ role: 'assistant', content });
 
+void test('an accepted retry can finish an existing prompt without its saved context', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const notifications: boolean[] = [];
+  const reply = new Reply(CLAUDE_ID, notify => {
+    notifications.push(notify);
+  });
+  reply.begin('Saved conversation\n\n' + question.content);
+  reply.observe(writing);
+  reply.snapshot([question], [question, answer('New reply')], 0);
+  reply.observe(idle);
+  t.mock.timers.tick(5000);
+  assert.equal(reply.status, 'complete');
+  assert.equal(reply.recovery, '');
+  assert.deepEqual(notifications, [true]);
+});
+
 void test('reloading a stopped page keeps the prompt until its answer arrives', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const reply = new Reply(CLAUDE_ID, () => undefined);
@@ -18,11 +34,11 @@ void test('reloading a stopped page keeps the prompt until its answer arrives', 
   reply.pageStopped();
   const restored = [question, answer('Earlier answer')];
   reply.observe(idle);
-  reply.snapshot(old, restored, false);
+  reply.snapshot(old, restored);
   t.mock.timers.tick(5000);
   assert.equal(reply.status, 'unconfirmed');
   assert.equal(reply.recovery, prompt.content);
-  reply.snapshot(restored, [...restored, prompt, answer('New answer')], false);
+  reply.snapshot(restored, [...restored, prompt, answer('New answer')]);
   t.mock.timers.tick(5000);
   assert.equal(reply.status, 'complete');
   assert.equal(reply.recovery, '');
@@ -35,10 +51,10 @@ void test('a late line and then a disconnect delay completion on every provider'
     const partial = [question, answer('First')];
     reply.reset(question.content);
     reply.observe(writing);
-    reply.snapshot([], partial, false);
+    reply.snapshot([], partial);
     reply.observe(idle);
     t.mock.timers.tick(1150);
-    reply.snapshot(partial, [question, answer('First and second')], false);
+    reply.snapshot(partial, [question, answer('First and second')]);
     t.mock.timers.tick(1150);
     assert.ok(reply.writing, provider);
     reply.observe({ ...idle, interruption: 'reply' });
@@ -57,7 +73,7 @@ void test('a late reply notice corrects completion but a page-wide problem leave
     const partial = [question, answer('Partial')];
     reply.begin(question.content);
     reply.observe(writing);
-    reply.snapshot([], partial, false);
+    reply.snapshot([], partial);
     reply.observe(idle);
     t.mock.timers.tick(5000);
     assert.equal(reply.status, 'complete', provider);
@@ -70,7 +86,7 @@ void test('a late reply notice corrects completion but a page-wide problem leave
     assert.equal(reply.recovery, question.content, provider);
     assert.equal(reply.writing, false, provider);
     assert.deepEqual(notifications, [true], provider);
-    reply.snapshot(partial, [question, answer('Restored answer')], false);
+    reply.snapshot(partial, [question, answer('Restored answer')]);
     t.mock.timers.tick(3000);
     assert.equal(reply.status, 'complete', provider);
     assert.equal(reply.recovery, '', provider);
@@ -96,7 +112,7 @@ void test('an interruption cancels completion even if the banner fades or text a
   const partial = [question, answer('First')];
   reply.reset(question.content);
   reply.observe(writing);
-  reply.snapshot([], partial, false);
+  reply.snapshot([], partial);
   reply.observe(idle);
   t.mock.timers.tick(900);
   reply.observe({ ...idle, interruption: 'reply' });
@@ -106,9 +122,9 @@ void test('an interruption cancels completion even if the banner fades or text a
   assert.equal(reply.writing, false);
   assert.deepEqual(notifications, []);
   const more = [question, answer('First and second')];
-  reply.snapshot(partial, more, false);
+  reply.snapshot(partial, more);
   t.mock.timers.tick(1500);
-  reply.snapshot(more, [question, answer('First and second and third')], false);
+  reply.snapshot(more, [question, answer('First and second and third')]);
   t.mock.timers.tick(1000);
   assert.equal(reply.writing, true);
   t.mock.timers.tick(1500);
@@ -121,7 +137,7 @@ void test('an old empty reply cannot end a new send before its prompt appears', 
   const reply = new Reply(MISTRAL_ID, () => undefined);
   const empty = { ...idle, emptyReply: true };
   reply.begin(question.content);
-  reply.snapshot([], [question], false);
+  reply.snapshot([], [question]);
   reply.observe(empty);
   t.mock.timers.tick(5000);
   assert.equal(reply.status, 'empty');
@@ -149,7 +165,7 @@ void test('stopping before the first line cannot complete the previous answer or
   reply.reset(question.content);
   reply.observe(writing);
   reply.observe({ ...idle, stopped: true });
-  reply.snapshot([], [question, answer('Buffered text')], false);
+  reply.snapshot([], [question, answer('Buffered text')]);
   t.mock.timers.tick(5000);
   assert.equal(reply.status, 'stopped');
   assert.equal(reply.recovery, question.content);

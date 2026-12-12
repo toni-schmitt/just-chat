@@ -105,14 +105,14 @@ export class Reply {
   snapshot(
     previous: readonly ChatMessage[],
     messages: readonly ChatMessage[],
-    pending: boolean,
+    confirmedPromptIndex?: number,
   ): void {
     const last = messages.at(-1);
     const prior = previous.at(-1);
     if (
       !last ||
-      pending ||
-      (previous.length === messages.length &&
+      (confirmedPromptIndex === undefined &&
+        previous.length === messages.length &&
         prior?.role === last.role &&
         prior.content === last.content)
     )
@@ -129,8 +129,9 @@ export class Reply {
       this.awaitingPrompt = false;
       this.hasAnswer = false;
     } else if (this.awaitingPrompt) {
-      // Reload can restore an older, longer answer before the missing prompt.
-      if (prompt.content !== this.prompt) return;
+      // Delivery already identified an in-place retry, even if the saved
+      // prompt omits its context. A reload can also restore an older answer.
+      if (index !== confirmedPromptIndex && prompt.content !== this.prompt) return;
       this.awaitingPrompt = false;
     } else if (this.status === 'complete' && last.role === 'assistant' && last.hasLiveResult) {
       // Interacting with a finished widget can change the text in the same turn.
