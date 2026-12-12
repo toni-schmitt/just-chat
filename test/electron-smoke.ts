@@ -567,7 +567,11 @@ async function checkInterruptedReplies(
     await evalVoid(contents, "window.chunk('Last line')");
     await complete('Last line');
     if (prompt === 'Follow-up question') {
-      await evalVoid(contents, 'window.disconnect()');
+      await evalVoid(
+        contents,
+        `document.querySelector('#messages').lastElementChild.insertAdjacentHTML(
+        'beforeend', '<section id="notice" role="alert">' + ${JSON.stringify(notice)} + '</section>')`,
+      );
       await problem(interrupted, prompt);
       if (provider === CLAUDE_ID) {
         assert.ok(

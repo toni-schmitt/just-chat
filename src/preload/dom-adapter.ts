@@ -1,5 +1,6 @@
 import { answerTags } from '../shared/answer-format.ts';
 import { CHATGPT_ID, CLAUDE_ID, GEMINI_ID, MISTRAL_ID, type ProviderId } from '../shared/ids.ts';
+import { type ProviderStatePayload } from '../shared/ipc.ts';
 import { nativeConversationKey } from '../shared/providers.ts';
 import { firstNonEmpty, matchesSubmittedText } from '../shared/strings.ts';
 import {
@@ -85,7 +86,7 @@ export interface ProviderDomAdapter {
   generation(status: Element | null): { generating: boolean; stopKey: string };
   stopKey(target?: EventTarget | null): string;
   stop(key: string, expiresAt: number, expectedRouteKey: string): void;
-  interrupted(): boolean;
+  interruption(): ProviderStatePayload['interruption'];
   emptyReply(): boolean;
   accountChanged(): boolean;
   usageLimit(): string;
@@ -2791,23 +2792,24 @@ export function createAdapter(
     return read(root) ? cleanUI(raw) : '';
   }
 
-  function interrupted(): boolean {
+  function interruption(): ProviderStatePayload['interruption'] {
     const notices =
       '[role="alert"], [role="status"], [aria-live], [data-testid*="error" i], [data-test-id*="error" i], simple-snack-bar';
     const retry = provider === GEMINI_ID ? ',button,[role="button"]' : '';
+    let pageNotice = false;
     for (const node of doc.querySelectorAll(`${notices}${retry}, p, span, div`)) {
       if (node.childElementCount > 4) continue;
       const label = noticeText(node);
       if (!label) continue;
-      const lost =
-        /^(?:checking for a response[.…]*|connection interrupted[.\s]+waiting for the complete answer[.…]*|you appear to be offline\b.*)$/i.test(
+      const replyNotice =
+        /^(?:checking for a response[.…]*|connection interrupted[.\s]+waiting for the complete answer[.…]*)$/i.test(
           label,
         );
       const tryAgain =
         provider === GEMINI_ID &&
         /^try again$/i.test(label) &&
         node.matches('button,[role="button"]');
-      if (!lost && !tryAgain) continue;
+      if (!replyNotice && !tryAgain && !/^you appear to be offline\b/i.test(label)) continue;
       if (
         !visible(node) ||
         node.closest(
@@ -2818,11 +2820,13 @@ export function createAdapter(
         )
       )
         continue;
-      const owner = node.closest(messageSelector);
-      if (!owner || (messageNodes().at(-1)?.contains(node) && (tryAgain || node.closest(notices))))
-        return true;
+      if (node.closest(messageSelector)) {
+        if ((tryAgain || node.closest(notices)) && messageNodes().at(-1)?.contains(node))
+          return 'reply';
+      } else if (replyNotice) return 'reply';
+      else pageNotice = true;
     }
-    return false;
+    return pageNotice ? 'page' : undefined;
   }
 
   function emptyReply(): boolean {
@@ -3058,7 +3062,7 @@ export function createAdapter(
     generation,
     stopKey,
     stop,
-    interrupted,
+    interruption,
     emptyReply,
     accountChanged,
     usageLimit,

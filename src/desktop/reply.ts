@@ -70,7 +70,7 @@ export class Reply {
     if (state.stopped) this.stopRequested = true;
     if (state.generating === undefined) return;
     this.stopKey = state.verified ? (state.stopKey ?? '') : '';
-    this.interrupted = state.interrupted === true || state.offline === true;
+    this.interrupted = state.interruption !== undefined;
     const wasActive = this.active;
     this.active = state.generating;
     this.sawGeneration ||= this.active;
@@ -79,9 +79,8 @@ export class Reply {
       this.status = 'stopped';
       this.stopRequested = false;
     } else if (
-      // Only a provider notice can correct a settled answer. Going offline later
-      // says nothing about a reply that was already received.
-      (state.interrupted && this.status === 'complete') ||
+      // A page-wide connection problem says nothing about an answer already received.
+      (state.interruption === 'reply' && this.status === 'complete') ||
       (this.interrupted && (this.writing || wasActive || (this.prompt && !this.status)))
     ) {
       this.cancel();

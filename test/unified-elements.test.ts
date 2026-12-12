@@ -973,9 +973,13 @@ void test('reply notices come from the provider, outside prompts and answer text
       <div data-message-author-role="assistant"><div class="markdown">${notice}</div></div>
       <div hidden>${notice}</div>`,
     );
-    assert.equal(adapter.interrupted(), false, provider);
+    assert.equal(adapter.interruption(), undefined, provider);
     document.body.insertAdjacentHTML('beforeend', notice);
-    assert.equal(adapter.interrupted(), true, provider);
+    assert.equal(
+      adapter.interruption(),
+      provider === MISTRAL_ID || provider === GEMINI_ID ? 'page' : 'reply',
+      provider,
+    );
     const inline = create(
       provider,
       `<div data-message-author-role="assistant">
@@ -983,12 +987,12 @@ void test('reply notices come from the provider, outside prompts and answer text
         <section role="alert">${notice}</section>
       </div>`,
     );
-    assert.equal(inline.adapter.interrupted(), true, provider);
+    assert.equal(inline.adapter.interruption(), 'reply', provider);
     inline.document.body.insertAdjacentHTML(
       'beforeend',
       '<div data-message-author-role="user">Next question</div>',
     );
-    assert.equal(inline.adapter.interrupted(), false, provider);
+    assert.equal(inline.adapter.interruption(), undefined, provider);
   }
   const { adapter } = create(
     MISTRAL_ID,
@@ -1012,12 +1016,12 @@ void test('a nested ChatGPT alert belongs to the outermost turn until the next p
       </div>
     </article>`,
   );
-  assert.equal(adapter.interrupted(), true);
+  assert.equal(adapter.interruption(), 'reply');
   document.body.insertAdjacentHTML(
     'beforeend',
     '<article data-turn="user">Next question</article>',
   );
-  assert.equal(adapter.interrupted(), false);
+  assert.equal(adapter.interruption(), undefined);
 });
 
 void test('reply notices can start with icons and span inline elements without an alert role', () => {
@@ -1037,9 +1041,13 @@ void test('reply notices can start with icons and span inline elements without a
       <div data-message-author-role="assistant"><div class="markdown">${notice}</div></div>
       <div data-message-author-role="user">${notice}</div>`,
     );
-    assert.equal(adapter.interrupted(), false, provider);
+    assert.equal(adapter.interruption(), undefined, provider);
     document.body.insertAdjacentHTML('beforeend', notice);
-    assert.equal(adapter.interrupted(), true, provider);
+    assert.equal(
+      adapter.interruption(),
+      provider === MISTRAL_ID || provider === GEMINI_ID ? 'page' : 'reply',
+      provider,
+    );
   }
 });
 
@@ -1054,7 +1062,7 @@ void test('the notice scan stops before reading an entire conversation wrapper',
   Object.defineProperty(last, 'childNodes', {
     get: () => assert.fail('Read past the notice budget'),
   });
-  assert.equal(adapter.interrupted(), false);
+  assert.equal(adapter.interruption(), undefined);
 });
 
 void test('a Stop button in a toolbar can signal generation without exposing a click', () => {

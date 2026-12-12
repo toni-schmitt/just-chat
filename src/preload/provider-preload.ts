@@ -791,8 +791,9 @@ if (
         ...baseState,
         generating: isGenerating,
         stopKey,
-        interrupted: baseState.verified && adapter.interrupted(),
-        offline: !navigator.onLine,
+        interruption:
+          (baseState.verified ? adapter.interruption() : undefined) ??
+          (navigator.onLine ? undefined : 'page'),
         emptyReply: baseState.verified && !isGenerating && adapter.emptyReply(),
         ...(activityLabel ? { activity: activityLabel } : {}),
         accountChanged: baseState.verified && adapter.accountChanged(),

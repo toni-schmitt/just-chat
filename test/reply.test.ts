@@ -41,13 +41,13 @@ void test('a late line and then a disconnect delay completion on every provider'
     reply.snapshot(partial, [question, answer('First and second')], false);
     t.mock.timers.tick(1150);
     assert.ok(reply.writing, provider);
-    reply.observe({ ...idle, interrupted: true });
+    reply.observe({ ...idle, interruption: 'reply' });
     t.mock.timers.tick(5000);
     assert.equal(reply.status, 'interrupted', provider);
   }
 });
 
-void test('late provider notices correct completion while a later offline event leaves it alone', t => {
+void test('a late reply notice corrects completion but a page-wide problem leaves it alone', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const provider of PROVIDER_IDS) {
     const notifications: boolean[] = [];
@@ -61,9 +61,9 @@ void test('late provider notices correct completion while a later offline event 
     reply.observe(idle);
     t.mock.timers.tick(5000);
     assert.equal(reply.status, 'complete', provider);
-    reply.observe({ ...idle, offline: true });
+    reply.observe({ ...idle, interruption: 'page' });
     assert.equal(reply.status, 'complete', provider);
-    reply.observe({ ...idle, interrupted: true });
+    reply.observe({ ...idle, interruption: 'reply' });
     reply.observe(idle);
     t.mock.timers.tick(5000);
     assert.equal(reply.status, 'interrupted', provider);
@@ -82,7 +82,7 @@ void test('going offline still interrupts an active reply', () => {
   const reply = new Reply(CHATGPT_ID, () => assert.fail('Unexpected completion'));
   reply.begin(question.content);
   reply.observe(writing);
-  reply.observe({ ...idle, offline: true });
+  reply.observe({ ...idle, interruption: 'page' });
   assert.equal(reply.status, 'interrupted');
   assert.equal(reply.recovery, question.content);
 });
@@ -99,7 +99,7 @@ void test('an interruption cancels completion even if the banner fades or text a
   reply.snapshot([], partial, false);
   reply.observe(idle);
   t.mock.timers.tick(900);
-  reply.observe({ ...idle, interrupted: true });
+  reply.observe({ ...idle, interruption: 'reply' });
   reply.observe(idle);
   t.mock.timers.tick(90000);
   assert.equal(reply.recovery, question.content);

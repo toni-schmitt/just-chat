@@ -111,7 +111,7 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
     providerStatePayloadSchema.safeParse({
       verified: true,
       evidence: 'Temporary',
-      interrupted: 'yes',
+      interruption: 'yes',
     }).success,
     false,
   );
@@ -119,7 +119,7 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
     providerStatePayloadSchema.safeParse({
       verified: true,
       evidence: 'Temporary',
-      offline: 'yes',
+      interruption: true,
     }).success,
     false,
   );
