@@ -43,8 +43,8 @@ export function isHTMLAnchorElement(node: Element): node is HTMLAnchorElement {
 
 export function anchorDestination(node: HTMLAnchorElement): string | undefined {
   const raw = node.getAttribute('href')?.trim();
-  // Some provider buttons have a placeholder href and handle the click themselves.
-  if (node.matches('[role="button"]') && /^(?:#|javascript:void\(0\);?)$/i.test(raw ?? '')) {
+  // Only known no-op addresses are placeholders for provider controls.
+  if (/^(?:#|javascript:\s*(?:;|void(?:\(0\)|\s+0);?))$/i.test(raw ?? '')) {
     return undefined;
   }
   return node.href || raw;
