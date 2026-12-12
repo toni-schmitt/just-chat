@@ -2727,7 +2727,7 @@ export function createAdapter(
       throw new Error('The private chat isn’t ready. Try sending again.');
     }
     if (!isExactSubmittedMatch(readInputValue(input), value)) {
-      throw new Error('Message not sent. Check the formatting and try again.');
+      throw new Error('The chat changed your draft, so it wasn’t sent. Try again.');
     }
     if (!button) throw new Error('The private chat isn’t ready. Try sending again.');
     if (Date.now() >= expiresAt) throw new Error('The message wasn’t sent. Try again.');

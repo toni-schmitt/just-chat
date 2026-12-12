@@ -629,7 +629,7 @@ async function checkEditorChanges(
         `
     document.querySelector('#chat-draft').value === ${JSON.stringify(draft)} &&
     !document.querySelector('.send-chat').disabled &&
-    document.querySelector('#chat-status').textContent.includes('formatting')`,
+    document.querySelector('#chat-status').textContent.includes('changed your draft')`,
       ),
     `${provider} keeps the original editable if the editor changes the draft`,
   );
