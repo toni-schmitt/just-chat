@@ -65,6 +65,26 @@ void test('a private launch URL or an inactive toggle does not unlock sending', 
   );
 });
 
+void test('provider access prompts are separate from private mode and chat content', () => {
+  for (const id of [CLAUDE_ID, CHATGPT_ID, MISTRAL_ID, GEMINI_ID]) {
+    const login = '<button>Log in</button>';
+    const terms = '<h1>Terms of service</h1><button>I agree</button>';
+    const offline = '<div role="alert">You’re offline. Reconnect to continue.</div>';
+    assert.equal(adapter(id, login).pageIssue(), 'sign-in');
+    assert.equal(adapter(id, '<form><input type="email"></form>').pageIssue(), 'sign-in');
+    assert.equal(adapter(id, terms).pageIssue(), 'consent');
+    assert.equal(adapter(id, offline).pageIssue(), 'offline');
+    for (const markup of [login, terms, offline]) {
+      assert.equal(adapter(id, `<div hidden>${markup}</div>`).pageIssue(), '');
+      assert.equal(
+        adapter(id, `<div data-message-author-role="assistant">${markup}</div>`).pageIssue(),
+        '',
+      );
+      assert.equal(adapter(id, markup).privateState().verified, false);
+    }
+  }
+});
+
 void test('recognizes active native controls and private labels for each provider', () => {
   assert.equal(
     adapter(CLAUDE_ID, '<header><span>Incognito chat</span></header>').privateState().verified,

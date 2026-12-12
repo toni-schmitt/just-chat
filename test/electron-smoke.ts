@@ -261,7 +261,9 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         const stop = document.createElement('button');
         if (isGemini) stop.className = 'send-button stop';
         stop.setAttribute('aria-label', isGemini ? 'Stop response' : 'Stop generating'); document.body.append(stop);
-        setTimeout(() => { answer.querySelector('p').firstChild.data += ' Select a gesture.'; stop.remove(); }, window.fixtureGenerateMs ?? 900);
+        const finish = () => { answer.querySelector('p').firstChild.data += ' Select a gesture.'; stop.remove(); };
+        if (window.holdReply) window.finishReply = finish;
+        else setTimeout(finish, window.fixtureGenerateMs ?? 900);
       }
     };
     </script></body></html>`;
@@ -564,6 +566,206 @@ async function checkSavedRepeat({
   );
   await until(() => !session.verified, 'stop accepting new snapshots');
   assert.equal((await dispatch('read', { id })).messages.length, 6);
+}
+
+async function checkReadiness(
+  provider: ProviderId,
+  { dispatch, current, shellContents: shell, state }: SmokeContext,
+): Promise<void> {
+  await dispatch('new', { provider });
+  const session = current();
+  assert.ok(session);
+  const { contents } = session;
+  const ready = () =>
+    session.verified &&
+    session.composerReady &&
+    !session.loading &&
+    !state().current?.providerIssue;
+  await until(ready, `${provider} opens before checking recovery`);
+  const status = (text: string, action: string) =>
+    evalBool(
+      shell,
+      `(() => {
+    const recover = document.querySelector('#recover-chat');
+    return document.querySelector('#chat-status').textContent.includes(${JSON.stringify(text)}) &&
+      recover.checkVisibility() && recover.textContent === ${JSON.stringify(action)} &&
+      !document.querySelector('#session-status').classList.contains('verified') &&
+      document.querySelector('.send-chat').disabled && document.querySelector('.typing-row').hidden;
+  })()`,
+    );
+  const reload = async (): Promise<void> => {
+    const version = session.documentVersion;
+    await evalVoid(shell, "document.querySelector('#recover-chat').click()");
+    await until(
+      () => session.documentVersion > version && ready(),
+      `${provider} verifies the reloaded page`,
+    );
+  };
+  const url = new URL(contents.getURL());
+  url.searchParams.set('fail-first-load', '1');
+  await contents.loadURL(url.href).catch(() => undefined);
+  await until(
+    () => status('Check your connection', 'Reload provider'),
+    `${provider} offers reload after load failure`,
+  );
+  await dispatch('check');
+  assert.equal(state().error, '');
+  assert.ok(await status('Check your connection', 'Reload provider'));
+  await assert.rejects(dispatch('send', { id: session.record.id, text: 'Not ready' }));
+  await reload();
+  assert.equal(state().notice, '');
+  assert.equal(state().current?.deliveryIssue, '');
+  const consent = provider === MISTRAL_ID || provider === GEMINI_ID;
+  const prompt =
+    provider === MISTRAL_ID
+      ? '<h1>Terms of service</h1><button>I agree</button>'
+      : provider === GEMINI_ID
+        ? '<h1>Before you continue to Google</h1><button>Reject all</button><button>Accept all</button>'
+        : provider === CLAUDE_ID
+          ? '<form><input type="email"><button>Continue</button></form>'
+          : '<header><button>Log in</button></header><textarea id="prompt-textarea"></textarea>';
+  await evalVoid(contents, `document.body.innerHTML = ${JSON.stringify(prompt)}`);
+  await until(
+    () => (consent ? status('Review', 'Review choices') : status('Sign in', 'Sign in')),
+    `${provider} names the account step`,
+  );
+  await evalVoid(shell, "document.querySelector('#recover-chat').click()");
+  await until(() => session.panel === 'recovery', `${provider} opens the account page`);
+  await dispatch('reload');
+  await until(
+    () => ready() && !session.panel,
+    `${provider} returns to chat after the account step`,
+  );
+  await evalVoid(
+    shell,
+    `(() => {
+    const draft = document.querySelector('#chat-draft');
+    draft.value = 'Retry this message';
+    draft.dispatchEvent(new Event('input'));
+  })()`,
+  );
+  await evalVoid(
+    contents,
+    `document.body.insertAdjacentHTML('beforeend', '<div id="offline" role="alert">You’re offline.</div>')`,
+  );
+  await until(
+    () => status('offline', 'Reload provider'),
+    `${provider} blocks sending while offline`,
+  );
+  await assert.rejects(dispatch('send', { id: session.record.id, text: 'Offline' }));
+  await evalVoid(contents, "document.querySelector('#offline').remove()");
+  await until(
+    () => evalBool(shell, "!document.querySelector('.send-chat').disabled"),
+    `${provider} reconnects with draft`,
+  );
+  const failMessage = () =>
+    evalVoid(
+      contents,
+      `document.querySelector('[aria-label="Send message"]').onclick = () => {
+    fetch('/messages/offline', { method: 'POST' }).catch(() => {});
+  }; void 0`,
+    );
+  await failMessage();
+  await evalVoid(shell, "document.querySelector('.send-chat').click()");
+  await until(
+    () => status('Check your connection', 'Reload provider'),
+    `${provider} reports a failed message request`,
+  );
+  await evalVoid(shell, "document.querySelector('#edit-missing').click()");
+  await reload();
+  await until(
+    () =>
+      evalBool(
+        shell,
+        `document.querySelector('#chat-draft').value === 'Retry this message' &&
+    !document.querySelector('.send-chat').disabled`,
+      ),
+    `${provider} keeps the failed message for retry`,
+  );
+  // Lose the indicator between clicking Send and the outgoing chat request.
+  await evalVoid(
+    contents,
+    `(() => {
+    const send = document.querySelector('[aria-label="Send message"]');
+    const original = send.onclick;
+    const indicators = [...document.querySelectorAll('#private-label:not([hidden]), #temp-off-wrap, #sidebar-temp')];
+    send.onclick = () => {
+      for (const node of indicators) node.hidden = true;
+    };
+    window.restoreSend = () => {
+      send.onclick = original;
+      for (const node of indicators) node.hidden = false;
+    };
+  })()`,
+  );
+  await evalVoid(shell, "document.querySelector('.send-chat').click()");
+  await until(
+    () => !session.verified && session.sending,
+    `${provider} loses verification during submission`,
+  );
+  assert.ok(
+    await evalBool(
+      contents,
+      "fetch('/messages', { method: 'POST' }).then(() => false, () => true)",
+    ),
+  );
+  await until(
+    () => !session.verified && session.requestIssue === 'blocked',
+    `${provider} distinguishes a blocked send from a background request`,
+  );
+  await evalVoid(contents, 'window.restoreSend()');
+  await until(
+    () =>
+      ready() &&
+      evalBool(
+        shell,
+        `!document.querySelector('#edit-missing').hidden &&
+    document.querySelector('#chat-status').textContent.includes('for this message') &&
+    document.querySelector('#shell-notice').hidden`,
+      ),
+    `${provider} can recover the blocked message`,
+  );
+  await evalVoid(shell, "document.querySelector('#edit-missing').click()");
+  await evalVoid(shell, "document.querySelector('.send-chat').click()");
+  await until(
+    () =>
+      session.record.messages.length === 2 &&
+      !session.generating &&
+      !state().current?.deliveryIssue &&
+      !state().current?.missingMessage,
+    `${provider} receives a reply after reconnecting`,
+  );
+  await until(
+    () => evalBool(shell, "document.querySelector('.typing-row').hidden"),
+    `${provider} finishes the retry`,
+  );
+  await failMessage();
+  await evalVoid(
+    shell,
+    `(() => {
+    const draft = document.querySelector('#chat-draft');
+    draft.value = 'Follow-up';
+    draft.dispatchEvent(new Event('input'));
+    draft.form.requestSubmit();
+  })()`,
+  );
+  await until(
+    () => status('Check your connection', 'Reload provider'),
+    `${provider} loses connection after an exchange`,
+  );
+  await reload();
+  await until(
+    () =>
+      !session.reloadPending &&
+      !session.sending &&
+      session.record.messages.length === 0 &&
+      state().current?.missingMessage === 'Follow-up' &&
+      evalBool(
+        shell,
+        "!document.querySelector('#edit-missing').hidden && document.querySelector('#shell-notice').hidden",
+      ),
+    `${provider} keeps the follow-up available after an empty reload`,
+  );
 }
 
 async function checkReload(
@@ -905,7 +1107,7 @@ async function checkSaveRecovery({
       !session.sending &&
       evalBool(
         shellContents,
-        "document.querySelector('#reply-state')?.textContent === 'Writing a reply'",
+        "document.querySelector('#reply-state')?.textContent === 'Waiting for a reply'",
       ),
     'repeat prompt waits for a reply',
   );
@@ -1282,6 +1484,12 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     'Appearance controls persist all three modes, update native chrome, and follow emulated system scheme changes.',
   );
 
+  for (const provider of PROVIDER_IDS) {
+    await checkReadiness(provider, context);
+    results.push(
+      `${provider} distinguishes a failed load, account setup and a lost connection and retries the message after reload.`,
+    );
+  }
   await checkRepeatedReplyControls({ dispatch, current, archive });
   await checkSavedRepeat({ dispatch, current });
   results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');
@@ -1317,7 +1525,33 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     assert.equal(await evalString(contents, 'typeof window.justChat'), 'undefined');
     const marker = `Local-only smoke test ${provider}`;
     assert.equal(await providerOnscreen(), false);
-    await evalVoid(contents, 'window.fixtureDelay = 300; window.fixtureGenerateMs = 1700');
+    await evalVoid(
+      contents,
+      `(() => {
+      window.holdReply = true;
+      const model = document.createElement('button');
+      model.dataset.testid = 'model-selector';
+      model.textContent = 'Default model';
+      document.body.append(model);
+      const indicator = document.querySelector('#private-label');
+      window.updateHeader = (hidden, keepIndicator = false) => {
+        model.hidden = hidden;
+        indicator.hidden = hidden && !keepIndicator;
+        const stop = document.querySelector('button[aria-label^="Stop "]');
+        if (stop) stop.hidden = hidden;
+      };
+      document.querySelector('[aria-label="Send message"]').addEventListener('click', () => {
+        window.updateHeader(true, ${String(provider === MISTRAL_ID)});
+        if (${String(provider !== MISTRAL_ID)}) history.replaceState({}, '', location.href);
+      }, { once: true });
+    })()`,
+    );
+    const model = "document.querySelector('.composer-pill[data-control-kind=model]')";
+    await until(
+      () =>
+        evalBool(shellContents, `${model}?.textContent === 'Default model' && !${model}.disabled`),
+      `${provider} shows the current model`,
+    );
     const sendText = (text: string): Promise<void> =>
       evalVoid(
         shellContents,
@@ -1343,6 +1577,19 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       shellContents,
       "(() => { const i = document.querySelector('#chat-draft'); i.value = 'Next draft'; i.dispatchEvent(new Event('input')); })()",
     );
+    const lockedReply = `${model}?.disabled && ${model}.textContent === 'Default model' &&
+      document.querySelector('.send-chat').disabled && !document.querySelector('#recover-chat').checkVisibility() &&
+      document.querySelector('#chat-status').textContent === '' &&
+      document.querySelector('#status-label').textContent === 'Waiting for reply' &&
+      !document.querySelector('#session-status').classList.contains('verified')`;
+    await until(
+      () =>
+        activeSession.controls.length === 0 &&
+        activeSession.verified === (provider === MISTRAL_ID) &&
+        evalBool(shellContents, lockedReply),
+      `${provider} holds the disabled model through the first header update`,
+    );
+    await evalVoid(contents, 'window.updateHeader(false)');
     const elapsedSeconds = (value: string): number => {
       const match = /^(\d+):(\d{2})$/.exec(value);
       if (!match?.[1] || !match[2]) return -1;
@@ -1365,6 +1612,43 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       const secs = elapsedSeconds(elapsed);
       return visible && secs >= 0 && secs > initialSeconds;
     }, `${provider} advances the shared timer during active generation`);
+    const beforeGap = elapsedSeconds((await readProgress()).elapsed);
+    await evalVoid(contents, 'window.updateHeader(true)');
+    await until(
+      () =>
+        !activeSession.verified &&
+        !activeSession.generating &&
+        !activeSession.sending &&
+        evalBool(
+          shellContents,
+          `${lockedReply} && document.querySelector('#reply-state').textContent === 'Waiting for a reply'`,
+        ),
+      `${provider} keeps progress when both indicators disappear mid-reply`,
+    );
+    await assert.rejects(dispatch('send', { id: activeSession.record.id, text: 'Still locked' }));
+    assert.ok(elapsedSeconds((await readProgress()).elapsed) >= beforeGap);
+    await until(
+      async () => {
+        const progress = await readProgress();
+        return (
+          progress.visible &&
+          progress.single &&
+          progress.placed &&
+          progress.animated &&
+          elapsedSeconds(progress.elapsed) > beforeGap
+        );
+      },
+      `${provider} advances the same timer through the missing indicators`,
+      2300,
+    );
+    await evalVoid(contents, 'window.updateHeader(false)');
+    await until(
+      () =>
+        activeSession.verified && activeSession.generating && evalBool(shellContents, lockedReply),
+      `${provider} keeps the reply status stable after fresh verification`,
+    );
+    assert.ok(elapsedSeconds((await readProgress()).elapsed) > beforeGap);
+    await evalVoid(contents, 'window.finishReply(); delete window.holdReply');
     await until(
       () => state().current?.count === 2 && Boolean(state().current?.savedAt),
       `${provider} archive capture`,
@@ -1382,7 +1666,13 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       false,
       `${provider} hides the shared indicator when the reply finishes`,
     );
-    await evalVoid(contents, 'delete window.fixtureDelay; delete window.fixtureGenerateMs');
+    assert.ok(
+      await evalBool(
+        shellContents,
+        `!${model}.disabled && document.querySelector('#session-status').classList.contains('verified')`,
+      ),
+    );
+    await evalVoid(contents, 'document.querySelector("[data-testid=model-selector]").remove()');
     assert.equal(
       await evalString(shellContents, 'document.querySelector("#chat-draft").value'),
       'Next draft',
@@ -1764,6 +2054,21 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
 
     await dispatch('resume', { id });
     await until(() => Boolean(state().current?.verified), `${provider} fresh private session`);
+    const resumedSession = current();
+    assert.ok(resumedSession);
+    const blockedRequest = `fetch('/messages', { method: 'POST' }).then(() => false, () => true)`;
+    assert.ok(await evalBool(resumedSession.contents, blockedRequest));
+    assert.equal(state().notice, '');
+    assert.equal(state().current?.deliveryIssue, '');
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `document.querySelector('#chat-status').textContent === 'Add your saved messages to continue.' &&
+      document.querySelector('#shell-notice').hidden && !document.querySelector('[data-action=prepare]').disabled`,
+        ),
+      `${provider} offers only the continuation step`,
+    );
     await dispatch('prepare');
     await until(
       () => Boolean(state().current?.contextReady),
@@ -1777,8 +2082,12 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         ),
       'saved context in unified draft',
     );
-    const resumedSession = current();
-    assert.ok(resumedSession);
+    assert.ok(
+      await evalBool(
+        shellContents,
+        "document.querySelector('#shell-notice').hidden && document.querySelector('#chat-status').textContent === ''",
+      ),
+    );
     const pfx = resumedSession.prefix;
     await evalVoid(
       resumedSession.contents,

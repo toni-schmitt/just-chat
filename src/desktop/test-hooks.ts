@@ -5,6 +5,7 @@ import {
   type ChatMessage,
   type ComposerControl,
   type ConversationRecord,
+  type PageIssue,
   type PanelMode,
   type PublicState,
 } from '../shared/models.ts';
@@ -108,6 +109,9 @@ export interface LiveSession {
   pendingNavigation: boolean;
   signInNavigation: boolean;
   crashed: boolean;
+  pageIssue: PageIssue | 'load';
+  requestIssue: '' | 'connection' | 'blocked' | 'retry';
+  readonly sendRequests: Set<number>;
   evidence: string;
   loading: boolean;
   savedAt: string | null;
