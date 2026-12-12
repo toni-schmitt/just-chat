@@ -703,17 +703,31 @@ async function checkChatGPTProgress({
     `(() => {
     const turn = document.querySelector('[data-talvt-turn-state]');
     const fragments = [...turn.children].slice(1);
-    window.finishReply();
-    turn.prepend(...fragments);
-    document.querySelector('#messages').insertAdjacentHTML('beforeend',
-      '<div data-talvt-turn-state><div data-user-message-bubble>Repeat the answer.</div></div>');
+    document.querySelector('[aria-label="Stop generating"]').remove();
+    document.querySelector('[aria-label="Send message"]').onclick = () => {
+      const input = document.querySelector('#prompt-textarea');
+      window.finishReply();
+      turn.prepend(...fragments);
+      const next = document.createElement('div');
+      next.dataset.talvtTurnState = '';
+      const question = document.createElement('div');
+      question.dataset.userMessageBubble = '';
+      question.textContent = input.value;
+      input.value = '';
+      next.append(question);
+      turn.after(next);
+    };
   })()`,
   );
+  await until(() => !session.generating, 'ChatGPT accepts another question before the redraw');
+  await dispatch('send', { id, text: 'Repeat the answer.' });
   await until(
     () => session.record.messages.at(-1)?.content === 'Repeat the answer.',
     'the next prompt appears',
   );
   const expected = ['List two colors.', 'Red and blue.', 'Repeat the answer.'];
+  assert.equal(session.delivery, null, 'the follow-up was delivered after progress disappeared');
+  assert.equal(session.lastSubmittedStart, 2);
   assert.deepEqual(
     session.record.messages.map(m => m.content),
     expected,

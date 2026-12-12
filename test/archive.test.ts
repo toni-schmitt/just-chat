@@ -89,7 +89,8 @@ void test('a finished ChatGPT body replaces its own fragments when the next ques
       { role: 'assistant', content: 'OK', turnKey: 'doc/assistant/repeat', completeTurn: true },
     ];
     const aligned = alignSessionMessages(previous, incoming);
-    const rows = chatGPTReplyRows(aligned, previous, keys, incoming);
+    const { rows, removed } = chatGPTReplyRows(aligned, previous, keys, incoming);
+    assert.deepEqual(removed, [id === 'step' ? 2 : 1]);
     assert.deepEqual(
       rows,
       incoming.map((_, source) => ({ source })),
@@ -97,6 +98,12 @@ void test('a finished ChatGPT body replaces its own fragments when the next ques
     );
     assert.deepEqual(mergeSessionMessages(previous, incoming, rows), validateMessages(incoming));
   }
+  const finished = [prompt, { role: 'assistant', content: 'OK', completeTurn: true }] as const;
+  const anchored = alignSessionMessages(previous, finished, keys, [prompt.turnKey, null], 0);
+  assert.deepEqual(chatGPTReplyRows(anchored, previous, keys, finished, 0), {
+    rows: [{ source: 0 }, { source: 1 }],
+    removed: [2],
+  });
 });
 
 void test('fresh DOM nodes can redisplay an exchange without adding a second copy', () => {

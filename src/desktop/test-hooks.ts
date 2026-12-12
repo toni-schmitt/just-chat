@@ -13,7 +13,7 @@ import { type DownloadedPreview } from './downloaded-preview.ts';
 
 export interface ActiveDelivery {
   readonly text: string;
-  readonly start: number;
+  start: number;
   retry?: EchoRetryState;
   commandDone?: boolean;
   missing?: boolean;

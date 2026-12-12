@@ -748,7 +748,7 @@ export function chatGPTReplyRows(
   previousKeys: readonly (string | null)[],
   source: readonly SnapshotMessage[],
   anchor?: number,
-): SnapshotRow[] {
+): { rows: SnapshotRow[]; removed: number[] } {
   const positions = uniquePositions(previousKeys);
   const fragments = new Set<number>();
   for (const row of rows) {
@@ -779,7 +779,13 @@ export function chatGPTReplyRows(
       continue;
     for (let i = start; i < end; i++) fragments.add(i);
   }
-  return rows.filter(row => 'source' in row || !fragments.has(row.previous));
+  const removed: number[] = [];
+  const kept = rows.filter(row => {
+    if ('source' in row || !fragments.has(row.previous)) return true;
+    removed.push(row.previous);
+    return false;
+  });
+  return { rows: kept, removed };
 }
 
 export function mergeSessionMessages(

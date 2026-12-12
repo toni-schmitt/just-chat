@@ -3835,10 +3835,10 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       return;
     }
     const aligned = alignSessionMessages(target.sessionMessages, visible, oldKeys, keys, anchor);
-    const rows =
+    const { rows, removed } =
       target.record.provider === CHATGPT_ID
         ? chatGPTReplyRows(aligned, target.sessionMessages, oldKeys, source, anchor)
-        : aligned;
+        : { rows: aligned, removed: [] };
     const nextSessionMessages = mergeSessionMessages(target.sessionMessages, visible, rows, false);
     const merged = mergeSnapshot(target.baseline, nextSessionMessages, '', false);
     const mergedTextLength = merged.reduce((sum, message) => sum + message.content.length, 0);
@@ -3883,6 +3883,17 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         ),
       );
       return;
+    }
+    // The provider can finish the previous reply while accepting this send.
+    // Move the send boundary only after the shorter transcript is accepted.
+    if (removed.length) {
+      const shift = (index: number): number => index - removed.filter(i => i < index).length;
+      target.lastSubmittedStart = shift(target.lastSubmittedStart);
+      if (delivery) {
+        delivery.start = shift(delivery.start);
+        if (delivery.retry)
+          delivery.retry = { ...delivery.retry, index: shift(delivery.retry.index) };
+      }
     }
     target.sessionMessages = nextSessionMessages;
     target.record.messages = merged;
