@@ -10,7 +10,7 @@ import {
 import { type RecordSummary } from '../shared/models.ts';
 import { providerFor } from '../shared/providers.ts';
 import { type Archive } from './archive.ts';
-import { historySearch } from './history-search.ts';
+import { createHistorySearch } from './history-search.ts';
 
 interface HistoryOpenOptions {
   readonly anchor?: number;
@@ -42,7 +42,7 @@ export function createHistory(
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
 
   let query = '';
-  let filter = historySearch(archive, query);
+  let filter = createHistorySearch(archive);
   let pending: AbortController | undefined;
   let searched: RecordSummary[] | undefined;
   let results: RecordSummary[] = [];
@@ -65,7 +65,7 @@ export function createHistory(
       if (pending) return;
       pending = new AbortController();
       const { signal } = pending;
-      void filter(records, signal).then(matches => {
+      void filter(query, records, signal).then(matches => {
         if (signal.aborted) return;
         pending = undefined;
         searched = records;
@@ -98,7 +98,6 @@ export function createHistory(
     searched = undefined;
     results = [];
     query = value;
-    filter = historySearch(archive, query);
   }
 
   async function setOpen(
@@ -115,6 +114,7 @@ export function createHistory(
     shellContents.send(IPC_CHANNELS.appHistoryVisibility, open);
     if (!visible) {
       resetSearch('');
+      filter = createHistorySearch(archive);
       if (view) {
         const currentView = view;
         currentView.webContents.send(IPC_CHANNELS.appHistoryPanel, false);

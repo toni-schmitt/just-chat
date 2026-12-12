@@ -19,7 +19,7 @@ import {
   turnOffset,
   validateMessages,
 } from '../src/desktop/archive.ts';
-import { historySearch } from '../src/desktop/history-search.ts';
+import { createHistorySearch } from '../src/desktop/history-search.ts';
 import { draftLimit, savedContext } from '../src/shared/continuation.ts';
 import { type AnswerFormatNode } from '../src/shared/answer-format.ts';
 import { CHATGPT_ID, CLAUDE_ID, MISTRAL_ID } from '../src/shared/ids.ts';
@@ -75,6 +75,8 @@ void test('History matches every saved message and keeps summaries short', async
   assert.equal(summary?.preview, 'What about Stockholm?');
   assert.ok(!JSON.stringify(records).includes('archipelago'));
   const signal = new AbortController().signal;
+  const search = createHistorySearch(archive);
+  const reads = t.mock.method(archive, 'get');
   for (const term of [
     'city breaks',
     'Mistral Vibe',
@@ -85,18 +87,21 @@ void test('History matches every saved message and keeps summaries short', async
     'What   about\tStockholm',
     ' ARCHIPELAGO ',
   ]) {
-    const matches = await historySearch(archive, term)(records, signal);
+    const matches = await search(term, records, signal);
     assert.deepEqual(matches, [summary], term);
   }
-  assert.deepEqual(await historySearch(archive, 'unlisted')(records, signal), []);
+  assert.deepEqual(await search('unlisted', records, signal), []);
+  assert.deepEqual(await search('railway how about', records, signal), []);
+  assert.equal(reads.mock.callCount(), 2, 'one read per chat across queries');
   await archive.remove(other.id);
-  const search = historySearch(archive, 'archipelago');
-  assert.deepEqual(await search(records, signal), [summary]);
+  const reopened = createHistorySearch(archive);
+  assert.deepEqual(await reopened('archipelago', records, signal), [summary]);
+  assert.equal(reads.mock.callCount(), 4, 'reopening History starts a fresh search');
   chat.messages = [{ role: 'user', content: 'revised'.repeat(100) }];
   await archive.save(chat);
   const updated = await archive.list();
   assert.equal(updated[0]?.preview.length, 120);
-  assert.deepEqual(await search(updated, signal), []);
+  assert.deepEqual(await search('archipelago', updated, signal), []);
 });
 
 void test('DOM virtualization retains captured history and streaming replaces the visible suffix', () => {

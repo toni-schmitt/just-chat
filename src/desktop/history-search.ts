@@ -6,41 +6,64 @@ function searchText(text: string): string {
   return text.replace(/\s+/gu, ' ').trim().toLowerCase();
 }
 
-export function historySearch(archive: Archive, query: string) {
-  const needle = searchText(query);
-  // A save replaces just that chat's summary. Keep only the match decision
-  // for unchanged summaries while the same search is open.
-  const matches = new WeakMap<RecordSummary, boolean>();
+export function createHistorySearch(archive: Archive) {
+  // A save replaces the summary. Cache only while History is open and
+  // keep searching from disk after the cache fills.
+  const text = new WeakMap<RecordSummary, string>();
+  let remaining = 8_000_000;
+  let previous = '';
+  let matches = new WeakMap<RecordSummary, boolean>();
+
+  async function messageText(
+    record: RecordSummary,
+    signal: AbortSignal,
+  ): Promise<string | undefined> {
+    const cached = text.get(record);
+    if (cached !== undefined) return cached;
+    const { messages } = await archive.get(record.id);
+    if (signal.aborted) return undefined;
+    // Queries contain no line breaks, so a phrase cannot span two messages.
+    const content = messages.map(message => searchText(message.content)).join('\n');
+    if (content.length <= remaining) {
+      text.set(record, content);
+      remaining -= content.length;
+    }
+    return content;
+  }
 
   return async (
+    query: string,
     records: readonly RecordSummary[],
     signal: AbortSignal,
   ): Promise<RecordSummary[]> => {
+    const needle = searchText(query);
+    if (previous !== needle) {
+      previous = needle;
+      matches = new WeakMap();
+    }
+    const current = matches;
     let cursor = 0;
     const workers = Array.from({ length: Math.min(4, records.length) }, async () => {
       while (!signal.aborted && cursor < records.length) {
         const record = records[cursor++];
-        if (!record || matches.has(record)) continue;
+        if (!record || current.has(record)) continue;
         if (
           searchText(record.title).includes(needle) ||
           searchText(providerFor(record.provider).name).includes(needle)
         ) {
-          matches.set(record, true);
+          current.set(record, true);
           continue;
         }
         try {
-          const { messages } = await archive.get(record.id);
-          matches.set(
-            record,
-            messages.some(message => searchText(message.content).includes(needle)),
-          );
+          const content = await messageText(record, signal);
+          if (content !== undefined) current.set(record, content.includes(needle));
         } catch {
           // A damaged or deleted chat must not hide other results.
-          matches.set(record, false);
+          current.set(record, false);
         }
       }
     });
     await Promise.all(workers);
-    return records.filter(record => matches.get(record));
+    return records.filter(record => current.get(record));
   };
 }
