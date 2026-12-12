@@ -10,7 +10,7 @@ const unified = "document.querySelector('#view-toggle [data-mode=unified]').clic
 const reference = 'https://example.org/orders';
 const orders = `<table>
   <thead><tr><th>Date</th><th>Customer</th><th>Product</th><th>Quantity</th><th>Unit price</th><th>Discount</th><th>Tax</th><th>Total</th><th>Status</th><th>Notes</th></tr></thead>
-  <tbody><tr><td>12/11/2026</td><td>Woodbridge</td><td>Headphones</td><td>4</td><td>$350.00</td><td>10%</td><td>$63.00</td><td>$1,323.00</td><td>Dispatched</td><td>The customer requested delivery on Monday.</td></tr></tbody>
+  <tbody><tr><td>12/11/2026</td><td>Woodbridge</td><td>Headphones</td><td>4</td><td>$350.00</td><td>10%</td><td>$63.00</td><td>$1,323.00</td><td>Dispatched</td><td>The customer requested delivery on Monday. Leave the package with the front desk before noon.</td></tr></tbody>
 </table>`;
 
 export async function checkReplySources(
@@ -36,7 +36,8 @@ export async function checkReplySources(
         provider === GEMINI_ID
           ? `<div class="table-block-component"><response-element><table-block><div class="table-block new-table-style compact-tables"><div class="table-content-wrapper"><div class="table-content">${orders}</div></div></div></table-block></response-element></div>`
           : orders;
-      const body = `<div class="markdown">${table}${citation}</div>`;
+      const summary = '<table><tr><th>Quantity</th><td>4</td></tr></table>';
+      const body = `<div class="markdown">${table}${summary}${citation}</div>`;
       const answer =
         provider === GEMINI_ID
           ? `<model-response><message-content>${body}</message-content></model-response>`
@@ -63,16 +64,20 @@ export async function checkReplySources(
           `(() => {
         const wrap = document.querySelector('.chat-thread .chat-table');
         wrap.scrollLeft = 100;
-        const intact = selector => {
+        const lines = selector => {
           const range = document.createRange();
           range.selectNodeContents(wrap.querySelector(selector));
-          return range.getClientRects().length === 1;
+          return range.getClientRects().length;
         };
-        return wrap.scrollLeft > 0 && intact('th:nth-child(4)') && intact('td:nth-child(5)')
+        const notes = wrap.querySelector('td:last-child').clientWidth;
+        const summary = document.querySelectorAll('.chat-thread .chat-table')[1];
+        return wrap.scrollLeft > 0 && lines('th:nth-child(4)') === 1 && lines('td:nth-child(5)') === 1
+          && notes >= 240 && notes < 480 && lines('td:last-child') <= 4
+          && summary.scrollWidth === summary.clientWidth
           && wrap.parentElement.scrollWidth <= wrap.parentElement.clientWidth;
       })()`,
         ),
-        `${provider} scrolls inside the table and keeps Quantity and $350.00 intact`,
+        `${provider} scrolls inside the table, keeps Quantity and $350.00 intact and gives notes room to wrap`,
       );
       opened.length = 0;
       await evalVoid(
