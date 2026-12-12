@@ -1058,19 +1058,19 @@ async function openSavedChat(
 async function checkFormattedDelivery(
   provider: ProviderId,
   { dispatch, current, state, shellContents, archive, historyView }: SmokeContext,
+  scenario: 'delivery' | 'mixed' = 'delivery',
 ): Promise<void> {
   await dispatch('new', { provider });
   const session = current();
   assert.ok(session);
-  const { contents } = session;
-  let record = session.record;
+  const { contents, record } = session;
   const mixedHTML =
     'Here is a formatting sample: Run **<code>npm test</code>** now. Keep **bold**text. Read <strong>a <em>short</em> note</strong>. Keep ***<code>my_var_name</code>***. Reply with only the word DONE.';
   const linkHTML =
     'Here is another formatting sample: Rename <code>my_var_name</code>. A <a href="https://example.com">link</a> follows. Reply only DONE.';
   const first = '11111111-2222-4333-8444-555555555555';
   await until(() => session.verified && session.composerReady, `${provider} opens the editor`);
-  if (provider !== MISTRAL_ID) {
+  if (provider !== MISTRAL_ID && scenario === 'delivery') {
     await evalVoid(contents, `history.pushState({}, '', '/chat/${first}')`);
     await until(() => session.nativeKey === first && session.verified, 'named chat ready');
   }
@@ -1241,31 +1241,21 @@ async function checkFormattedDelivery(
       assert.match(state().notice, /Sending was blocked/);
     }
   };
-  const formatted = 'Run `npm test`.\n\nRead the [guide](https://example.org).';
-  if (provider === MISTRAL_ID) {
-    await send(formatted);
-    await check();
-  } else {
-    await delayed(formatted);
-  }
-  if (provider === CHATGPT_ID) {
-    await send('Keep every line.\n' + 'item 123\n'.repeat(2892) + 'End');
-    await check();
-  }
-  // Mistral only verifies private mode on its temporary page, which has no chat ID.
-  if (provider !== MISTRAL_ID) await delayed(formatted);
-  if (provider === CLAUDE_ID) {
-    await evalVoid(
-      contents,
-      `document.querySelector('#messages').replaceChildren();
-      history.pushState({}, '', '/chat/33333333-4444-4555-8666-777777777777')`,
-    );
-    await until(
-      () => session.record.id !== record.id && session.verified && session.routeVerified,
-      'Claude opens a fresh chat for the three questions',
-    );
-    record = session.record;
-    expected.length = 0;
+  if (scenario === 'delivery') {
+    const formatted = 'Run `npm test`.\n\nRead the [guide](https://example.org).';
+    if (provider === MISTRAL_ID) {
+      await send(formatted);
+      await check();
+    } else {
+      await delayed(formatted);
+    }
+    if (provider === CHATGPT_ID) {
+      await send('Keep every line.\n' + 'item 123\n'.repeat(2892) + 'End');
+      await check();
+    }
+    // Mistral only verifies private mode on its temporary page, which has no chat ID.
+    if (provider !== MISTRAL_ID) await delayed(formatted);
+    if (provider === CLAUDE_ID) return;
   }
   const sample =
     provider === CLAUDE_ID ? mixedPrompt : 'Run **`npm test`** now. Keep **bold**text.';
@@ -3428,6 +3418,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     if (provider === CLAUDE_ID || provider === CHATGPT_ID)
       await checkEditorChanges(provider, context);
     await checkFormattedDelivery(provider, context);
+    if (provider === CLAUDE_ID) await checkFormattedDelivery(provider, context, 'mixed');
     await checkReload(provider, { dispatch, current, state, archive, shellContents });
     results.push(`${provider} shows and saves repeated questions and replies once after reload.`);
   }
