@@ -41,6 +41,15 @@ export function isHTMLAnchorElement(node: Element): node is HTMLAnchorElement {
   return node.localName === 'a';
 }
 
+export function anchorDestination(node: HTMLAnchorElement): string | undefined {
+  const raw = node.getAttribute('href')?.trim();
+  // Only known no-op addresses are placeholders for provider controls.
+  if (/^(?:#|javascript:\s*(?:;|void(?:\(0\)|\s+0);?))$/i.test(raw ?? '')) {
+    return undefined;
+  }
+  return node.href || raw;
+}
+
 export function isHTMLIFrameElement(node: Element): node is HTMLIFrameElement {
   return node.localName === 'iframe';
 }

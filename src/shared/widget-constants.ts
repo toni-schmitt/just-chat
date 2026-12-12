@@ -18,7 +18,7 @@ export const widgetAttributes: readonly string[] =
   );
 
 export const widgetStyles: readonly string[] = (
-  'display position top right bottom left z-index box-sizing width height min-width min-height max-width max-height ' +
+  'display pointer-events position top right bottom left z-index box-sizing width height min-width min-height max-width max-height ' +
   'margin-top margin-right margin-bottom margin-left padding-top padding-right padding-bottom padding-left ' +
   'border-top border-right border-bottom border-left border-radius border-collapse border-spacing table-layout vertical-align ' +
   'flex-direction flex-wrap flex-grow flex-shrink flex-basis order align-items align-content align-self justify-content justify-items justify-self ' +
@@ -53,6 +53,7 @@ export interface WidgetTreeElement {
   file?: string | undefined;
   fileMeta?: string | undefined;
   citation?: true | undefined;
+  sourceChip?: true | undefined;
   codeBlock?: string | undefined;
   diagramCard?: true | undefined;
   diagramBar?: string | undefined;
@@ -89,6 +90,7 @@ const widgetTreeElementSchema: z.ZodType<WidgetTreeElement> = z.lazy(() =>
     file: z.string().optional(),
     fileMeta: z.string().optional(),
     citation: z.literal(true).optional(),
+    sourceChip: z.literal(true).optional(),
     codeBlock: z.string().optional(),
     diagramCard: z.literal(true).optional(),
     diagramBar: z.string().optional(),

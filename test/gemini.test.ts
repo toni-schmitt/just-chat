@@ -81,6 +81,39 @@ void test('Gemini provider registration, hosts, and Google auth/consent URLs are
   }
 });
 
+void test('Gemini source links keep their destinations when styled as buttons', () => {
+  const { adapter } = geminiPage(`
+    <model-response><message-content><cite><a role="button" href="https://example.org/orders">Orders</a><a role="button" href="file:///ignored">Unsupported</a></cite><a role="button" href="https://example.org/share">Share</a></message-content></model-response>`);
+  const [answer] = mergeSessionMessages([], adapter.messages());
+  assert.ok(answer?.role === 'assistant');
+  assert.deepEqual(answer.format, [
+    { tag: 'a', children: ['Orders'], href: 'https://example.org/orders', citation: true },
+    { tag: 'a', children: ['Unsupported'] },
+  ]);
+});
+
+void test('Gemini saves the earlier question without the open editor controls', () => {
+  const { adapter, document } = geminiPage(`
+    <user-query><p class="query-text-line">Explain Cancel and Update</p></user-query>
+    <model-response>First answer</model-response>`);
+  const saved = adapter.messages(true);
+  const first = mustSelect(document, 'user-query');
+  first.innerHTML = `<div contenteditable="true">Explain Cancel and Update</div>
+    <button>Cancel</button><button>Update</button>`;
+  document.body.insertAdjacentHTML(
+    'beforeend',
+    `
+    <user-query><p class="query-text-line">Second question</p></user-query>
+    <model-response>Second answer</model-response>`,
+  );
+  const next = adapter.messages(true);
+  assert.deepEqual(next[0], saved[0]);
+  assert.deepEqual(
+    mergeSessionMessages(saved, next).map(message => message.content),
+    ['Explain Cancel and Update', 'First answer', 'Second question', 'Second answer'],
+  );
+});
+
 void test('Gemini keeps quoted spaces only from a single visible text span that agrees with the rendered line', () => {
   const { adapter, document } = geminiPage(`<user-query>
     <p class="query-text-line"><span>> </span></p>

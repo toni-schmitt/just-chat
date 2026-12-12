@@ -16,9 +16,14 @@
   <body class="history-window">
     <aside id="history" aria-label="History" inert>
       <label class="history-search"
-        ><input id="search" type="search" placeholder="Search History" aria-label="Search History"
+        ><input
+          id="search"
+          type="search"
+          maxlength="1024"
+          placeholder="Search History"
+          aria-label="Search History"
       /></label>
-      <h2 class="history-heading">History <span id="chat-count"></span></h2>
+      <h2 class="history-heading">History <span id="chat-count" aria-live="polite"></span></h2>
       <nav id="conversation-list" aria-label="Saved chats"></nav>
       <button class="shell-tool history-folder" type="button">Open saved chats folder</button>
     </aside>

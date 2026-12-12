@@ -1859,7 +1859,11 @@ export function createAdapter(
               node.querySelector('.query-text, [data-test-id="user-query-content"]') ?? node;
             const clone = container.cloneNode(true);
             if (isElement(clone)) {
-              for (const sr of clone.querySelectorAll('.cdk-visually-hidden')) sr.remove();
+              for (const control of clone.querySelectorAll(
+                '.cdk-visually-hidden, button, [role="button"]',
+              )) {
+                control.remove();
+              }
               content = text(clone);
             }
           }

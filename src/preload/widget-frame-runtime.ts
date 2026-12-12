@@ -6,6 +6,7 @@ import {
   createWidgetIdRegistry,
   serializeWidgetLayout,
   watchWidgetImages,
+  watchWidgetLayout,
   type WidgetControlHandle,
 } from './widget-layout.ts';
 
@@ -21,7 +22,7 @@ export function installFrameLayout(token: string): boolean {
   const ids = createWidgetIdRegistry();
   let controls: Map<number, WidgetControlHandle> | null = null;
   let last = '';
-  let observer: MutationObserver | null = null;
+  const observer = watchWidgetLayout(schedule);
   let size: ResizeObserver | null = null;
   let untheme: (() => void) | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -83,7 +84,7 @@ export function installFrameLayout(token: string): boolean {
       scheme.removeEventListener('change', onScheme);
       scope.removeEventListener('message', receive);
       if (timer) clearTimeout(timer);
-      observer?.disconnect();
+      observer.disconnect();
       size?.disconnect();
       untheme?.();
       document.documentElement.removeAttribute('data-jc-frame');
@@ -108,21 +109,8 @@ export function installFrameLayout(token: string): boolean {
   document.documentElement.dataset['jcFrame'] = '';
   untheme = themeAnswer(document.body, sheetText, new WeakMap());
   scope.addEventListener('message', receive);
-  observer = new MutationObserver(schedule);
-  ids.watchShadow = root => {
-    observer.observe(root, {
-      subtree: true,
-      childList: true,
-      characterData: true,
-      attributes: true,
-    });
-  };
-  observer.observe(document.body, {
-    subtree: true,
-    childList: true,
-    attributes: true,
-    characterData: true,
-  });
+  ids.watchShadow = observer.observe;
+  observer.observe(document.body);
   size = new ResizeObserver(schedule);
   size.observe(document.body);
   report();

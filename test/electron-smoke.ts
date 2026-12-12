@@ -52,6 +52,7 @@ import {
   evalUnknown,
   evalVoid,
 } from './eval-helpers.ts';
+import { checkSavedChats } from './history-check.ts';
 import { editInlineResult, readInlineResult } from './inline-result.ts';
 import { checkComposerCycle, checkOptionsKeyboard } from './keyboard-check.ts';
 import { checkListContinuation } from './list-continuation.ts';
@@ -61,7 +62,9 @@ import { checkTranscriptNotices, observeNotices } from './notice-check.ts';
 import { checkProviderOverlay } from './provider-overlays.ts';
 import { checkFileAndDiagram } from './provider-ui.ts';
 import { checkGestureFixture } from './gesture-fixture.ts';
+import { checkReplySources } from './reply-sources.ts';
 import { checkWidgetHandoff } from './widget-check.ts';
+import { checkWidgetSelection } from './widget-selection.ts';
 
 export function fixture(provider: ProviderId, signingIn = false): string {
   if (signingIn) {
@@ -1805,7 +1808,7 @@ async function openSavedChat(
   assert.equal(
     await evalString(
       shellContents,
-      "document.querySelector('#chat-options').getAttribute('aria-label')",
+      "document.querySelector('.transcript-heading [role=group]').getAttribute('aria-label')",
     ),
     'Saved chat actions',
   );
@@ -3580,7 +3583,7 @@ async function checkSaveRecovery({
           evalBool(
             shellContents,
             `window.noticeCount >= ${String(expected)} &&
-            document.querySelector('#shell-notice:not(.error):not([hidden]) #notice-text')?.textContent === 'To open an external link, copy it into your browser.'`,
+            document.querySelector('#shell-notice:not(.error):not([hidden]) #notice-text')?.textContent === 'This link was blocked.'`,
           ),
         `blocked link ${String(attempt)} shows a new notice`,
       );
@@ -4390,6 +4393,14 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     'back returns to the provider section',
   );
   assert.equal(state().screen, 'privacy');
+  // Hidden checks distinguish a stub from a native dialog by function identity.
+  const historyDialogs = () => [
+    Object.getOwnPropertyDescriptor(dialog, 'showMessageBox'),
+    Object.getOwnPropertyDescriptor(dialog, 'showSaveDialog'),
+  ];
+  const originalDialogs = historyDialogs();
+  await checkSavedChats(context, until);
+  assert.deepEqual(historyDialogs(), originalDialogs, 'History restores the original dialogs');
   await confirmProvider(CHATGPT_ID);
   await until(
     () =>
@@ -4504,7 +4515,9 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   await checkSavedRepeat({ dispatch, current });
   results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');
   await checkChatGPTProgress(context);
+  for (const provider of PROVIDER_IDS) await checkWidgetSelection(provider, context, until);
   await checkGestureFixture(context, until);
+  await checkReplySources(context, until);
   for (const provider of PROVIDER_IDS) await checkAnswerFormat(provider, context);
   for (const provider of PROVIDER_IDS) await checkListContinuation(provider, context, until);
   for (const provider of [CHATGPT_ID, MISTRAL_ID, GEMINI_ID, CLAUDE_ID]) {
@@ -5094,6 +5107,10 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         hvContents,
         "search.value = 'Local-only smoke'; search.dispatchEvent(new Event('input'))",
       );
+      await until(
+        () => evalBool(hvContents, 'Boolean(document.querySelector(".history-row"))'),
+        'search found the saved chat',
+      );
       await evalVoid(hvContents, 'document.querySelector(".history-row").click()');
       await until(
         () =>
@@ -5109,7 +5126,12 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         marker,
       );
       await capture('archive.png');
-      await click('#archive-options');
+      assert.ok(
+        await evalBool(
+          shellContents,
+          `document.querySelector('.transcript-note').innerText.includes('Continue in new chat')`,
+        ),
+      );
       await click('[data-action="rename"]');
       await evalVoid(
         shellContents,

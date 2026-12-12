@@ -1,9 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
-import { type ConversationId } from '../shared/ids.ts';
 import {
   IPC_CHANNELS,
   parseActionResult,
-  type HistoryActionName,
   type JustChatBridge,
   type JustChatInvoke,
   type RendererEventPayloads,
@@ -55,8 +53,8 @@ const bridge: JustChatBridge = {
   onHistorySelect: callback => subscribe(IPC_CHANNELS.appHistorySelect, callback),
   onHistoryRecords: callback => subscribe(IPC_CHANNELS.appHistoryRecords, callback),
   onHistoryPanel: callback => subscribe(IPC_CHANNELS.appHistoryPanel, callback),
-  historyAction: (name: HistoryActionName, id?: ConversationId) => {
-    ipcRenderer.send(IPC_CHANNELS.appHistoryAction, name, id);
+  historyAction: (...args) => {
+    ipcRenderer.send(IPC_CHANNELS.appHistoryAction, ...args);
   },
   setProviderBounds: (id: string, bounds: Bounds) => {
     ipcRenderer.send(IPC_CHANNELS.appProviderBounds, id, bounds);

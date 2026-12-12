@@ -2,6 +2,7 @@ import { type AnswerFormatElement, type AnswerFormatNode } from '../shared/answe
 import { firstNonEmpty } from '../shared/strings.ts';
 import { codeLanguage, type CodeBlock } from './code-block.ts';
 import {
+  anchorDestination,
   getElementInnerText,
   isElement,
   isHTMLElement,
@@ -98,7 +99,9 @@ export function readAnswer(
       ) {
         return [];
       }
-      return [...node.childNodes].flatMap(child => walk(child, depth + 1));
+      if (!node.matches('a[href]')) {
+        return [...node.childNodes].flatMap(child => walk(child, depth + 1));
+      }
     }
     const children = [...node.childNodes].flatMap(child => walk(child, depth + 1));
     if (!tags.has(tag)) return tag === 'div' && children.length ? [...children, '\n'] : children;
@@ -108,7 +111,7 @@ export function readAnswer(
     }
     const item: AnswerFormatElement = { tag, children };
     if (tag === 'a') {
-      const href = (isHTMLAnchorElement(node) ? node.href : '') || node.getAttribute('href');
+      const href = isHTMLAnchorElement(node) ? anchorDestination(node) : node.getAttribute('href');
       if (href) item.href = href;
       if (
         node.closest(

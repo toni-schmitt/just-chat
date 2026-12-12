@@ -19,6 +19,7 @@ import {
   turnOffset,
   validateMessages,
 } from '../src/desktop/archive.ts';
+import { createHistorySearch } from '../src/desktop/history-search.ts';
 import { draftLimit, savedContext } from '../src/shared/continuation.ts';
 import { type AnswerFormatNode } from '../src/shared/answer-format.ts';
 import { CHATGPT_ID, CLAUDE_ID, MISTRAL_ID } from '../src/shared/ids.ts';
@@ -52,6 +53,55 @@ void test('a conversation survives restart in a private, readable JSON file', as
   assert.match(await readFile(archive.file(record.id), 'utf8'), /Grüße 🌱/);
   assert.equal((await stat(archive.file(record.id))).mode & 0o777, 0o600);
   assert.equal((await stat(archive.directory)).mode & 0o777, 0o700);
+});
+
+void test('History matches every saved message and keeps summaries short', async t => {
+  const archive = await setup(t);
+  const chat = newConversation(MISTRAL_ID);
+  chat.title = 'City breaks';
+  chat.messages = [
+    { role: 'user', content: 'A'.repeat(150) + ' railway' },
+    { role: 'assistant', content: 'How about Oslo?' },
+    { role: 'user', content: ' '.repeat(130) + 'What\n  about Stockholm?' },
+    { role: 'assistant', content: 'B'.repeat(500) + ' archipelago' },
+    { role: 'user', content: 'Thanks!' },
+  ];
+  await archive.save(chat);
+  const other = newConversation(CLAUDE_ID);
+  other.messages = [{ role: 'user', content: 'Unrelated' }];
+  await archive.save(other);
+  const records = await archive.list();
+  const summary = records.find(item => item.id === chat.id);
+  assert.equal(summary?.preview, 'What about Stockholm?');
+  assert.ok(!JSON.stringify(records).includes('archipelago'));
+  const signal = new AbortController().signal;
+  const search = createHistorySearch(archive);
+  const reads = t.mock.method(archive, 'get');
+  for (const term of [
+    'city breaks',
+    'Mistral Vibe',
+    'railway',
+    'oslo',
+    'stockholm',
+    'what about stockholm',
+    'What   about\tStockholm',
+    ' ARCHIPELAGO ',
+  ]) {
+    const matches = await search(term, records, signal);
+    assert.deepEqual(matches, [summary], term);
+  }
+  assert.deepEqual(await search('unlisted', records, signal), []);
+  assert.deepEqual(await search('railway how about', records, signal), []);
+  assert.equal(reads.mock.callCount(), 2, 'one read per chat across queries');
+  await archive.remove(other.id);
+  const reopened = createHistorySearch(archive);
+  assert.deepEqual(await reopened('archipelago', records, signal), [summary]);
+  assert.equal(reads.mock.callCount(), 4, 'reopening History starts a fresh search');
+  chat.messages = [{ role: 'user', content: 'revised'.repeat(100) }];
+  await archive.save(chat);
+  const updated = await archive.list();
+  assert.equal(updated[0]?.preview.length, 120);
+  assert.deepEqual(await search('archipelago', updated, signal), []);
 });
 
 void test('DOM virtualization retains captured history and streaming replaces the visible suffix', () => {

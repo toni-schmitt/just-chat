@@ -7,6 +7,10 @@ import {
   IPC_CHANNELS,
   type HistoryRecordsPayload,
 } from '../shared/ipc.ts';
+import { type RecordSummary } from '../shared/models.ts';
+import { providerFor } from '../shared/providers.ts';
+import { type Archive } from './archive.ts';
+import { createHistorySearch } from './history-search.ts';
 
 interface HistoryOpenOptions {
   readonly anchor?: number;
@@ -15,7 +19,7 @@ interface HistoryOpenOptions {
 
 export interface HistoryController {
   setOpen(visible: boolean, options?: HistoryOpenOptions): Promise<void>;
-  action(event: IpcMainEvent, rawName: unknown, rawId: unknown): void;
+  action(event: IpcMainEvent, rawName: unknown, rawValue: unknown): void;
   update(): void;
   view(): WebContentsView | null;
 }
@@ -24,7 +28,8 @@ export function createHistory(
   win: BaseWindow,
   shellContents: WebContents,
   distRoot: string,
-  readRecords: () => HistoryRecordsPayload,
+  archive: Archive,
+  readRecords: () => { records: RecordSummary[]; selected: ConversationId | null },
   onSelect: (id: ConversationId) => void,
   openFolder: () => Promise<string>,
 ): HistoryController {
@@ -35,6 +40,12 @@ export function createHistory(
   let open = false;
   let top = 0;
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
+
+  let query = '';
+  let filter = createHistorySearch(archive);
+  let pending: AbortController | undefined;
+  let searched: RecordSummary[] | undefined;
+  let results: RecordSummary[] = [];
 
   function update(): void {
     if (!view || !open) return;
@@ -49,7 +60,44 @@ export function createHistory(
       width: panelWidth,
       height: Math.min(548, Math.max(1, height - y)),
     });
-    view.webContents.send(IPC_CHANNELS.appHistoryRecords, readRecords());
+    const { records, selected } = readRecords();
+    if (query && searched !== records) {
+      if (pending) return;
+      pending = new AbortController();
+      const { signal } = pending;
+      void filter(query, records, signal).then(matches => {
+        if (signal.aborted) return;
+        pending = undefined;
+        searched = records;
+        results = matches;
+        update();
+      });
+      return;
+    }
+    const payload: HistoryRecordsPayload = {
+      query,
+      selected,
+      total: records.length,
+      records: (query ? results : records).map(
+        ({ id, provider, title, updatedAt, preview, count }) => ({
+          id,
+          title,
+          updatedAt,
+          preview,
+          count,
+          providerName: providerFor(provider).name,
+        }),
+      ),
+    };
+    view.webContents.send(IPC_CHANNELS.appHistoryRecords, payload);
+  }
+
+  function resetSearch(value: string): void {
+    pending?.abort();
+    pending = undefined;
+    searched = undefined;
+    results = [];
+    query = value;
   }
 
   async function setOpen(
@@ -65,6 +113,8 @@ export function createHistory(
     clearTimeout(hideTimer);
     shellContents.send(IPC_CHANNELS.appHistoryVisibility, open);
     if (!visible) {
+      resetSearch('');
+      filter = createHistorySearch(archive);
       if (view) {
         const currentView = view;
         currentView.webContents.send(IPC_CHANNELS.appHistoryPanel, false);
@@ -114,7 +164,7 @@ export function createHistory(
     }
   }
 
-  function action(event: IpcMainEvent, rawName: unknown, rawId: unknown): void {
+  function action(event: IpcMainEvent, rawName: unknown, rawValue: unknown): void {
     if (
       !open ||
       event.sender !== view?.webContents ||
@@ -123,15 +173,17 @@ export function createHistory(
     ) {
       return;
     }
-    const parsed = historyActionArgsSchema.safeParse([rawName, rawId]);
+    const parsed = historyActionArgsSchema.safeParse([rawName, rawValue]);
     if (!parsed.success) return;
-    const [name, id] = parsed.data;
+    const [name, value] = parsed.data;
     switch (name) {
       case 'select':
-        if (id) {
-          void setOpen(false, { restoreFocus: true });
-          onSelect(id);
-        }
+        void setOpen(false, { restoreFocus: true });
+        onSelect(value);
+        break;
+      case 'search':
+        resetSearch(value);
+        update();
         break;
       case 'close':
         void setOpen(false, { restoreFocus: true });
@@ -144,6 +196,7 @@ export function createHistory(
 
   win.on('resize', update);
   win.on('closed', () => {
+    pending?.abort();
     clearTimeout(hideTimer);
     if (view && !view.webContents.isDestroyed()) view.webContents.close();
   });

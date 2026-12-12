@@ -39,7 +39,12 @@ export async function checkTranscriptNotices(
   assert.ok(save);
   let exportCount = 0;
   const file = (index: number) => path.join(developmentRoot, `${provider}-${String(index)}.md`);
-  await click('#archive-options');
+  for (const action of ['export', 'rename']) {
+    assert.ok(
+      await evalBool(shell, `document.querySelector('[data-action=${action}]').checkVisibility()`),
+      `${provider} shows ${action} on the saved chat`,
+    );
+  }
   const stopObserving = await observeNotices(shell);
   try {
     dialog.showSaveDialog = () =>
