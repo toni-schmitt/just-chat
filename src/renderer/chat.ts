@@ -1073,9 +1073,9 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     if (editMissingEl instanceof HTMLElement) editMissingEl.hidden = !missing && !failedText;
     const overlayHelp =
       chat.overlay === 'file-viewer'
-        ? 'Close the file viewer in ChatGPT to keep chatting.'
+        ? 'Open Original view and close the file viewer to keep chatting.'
         : chat.overlay === 'download-confirmation'
-          ? 'Choose Cancel or Download in Claude to keep chatting.'
+          ? 'Open Original view and choose Cancel or Download to keep chatting.'
           : '';
     const statusText =
       overlayHelp ||

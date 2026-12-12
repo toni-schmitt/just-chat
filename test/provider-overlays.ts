@@ -111,8 +111,9 @@ export async function checkProviderOverlay(
     await waitForUI(
       `
       ${recover}.checkVisibility() && ${recover}.textContent === 'Open Original view' &&
+      document.querySelector('#chat-status').textContent.includes('Open Original view') &&
       document.querySelector('#chat-status').textContent.includes('${spreadsheet ? 'file viewer' : 'Cancel or Download'}') &&
-      document.querySelector('#status-label').textContent === '${spreadsheet ? 'File viewer open' : 'Download pending'}' &&
+      document.querySelector('#status-label').textContent === '${spreadsheet ? 'File viewer open' : 'Download confirmation'}' &&
       document.querySelector('[data-action=paste-link]').hidden &&
       document.querySelector('.send-chat').disabled && document.querySelector('[data-control-kind=model]')?.disabled &&
       ${host}?.inert && ${host}.checkVisibility()`,

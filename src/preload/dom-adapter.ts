@@ -451,7 +451,7 @@ export function createAdapter(
           return {
             verified: false,
             overlay: 'download-confirmation',
-            evidence: 'Download pending',
+            evidence: 'Download confirmation',
           };
         }
       }
