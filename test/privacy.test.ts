@@ -311,10 +311,10 @@ void test('ChatGPT keeps separate response blocks distinct and prefers provider 
   assert.ok(first);
   first.setAttribute('data-message-id', 'first');
   const native = page.messages(true);
-  assert.notEqual(native[1]?.turnKey, blocks[1]?.turnKey);
+  assert.ok(native[1]?.turnKey?.endsWith('/assistant/first'));
   first.setAttribute('data-message-id', 'replacement');
   const replaced = page.messages(true);
-  assert.notEqual(replaced[1]?.turnKey, native[1]?.turnKey);
+  assert.ok(replaced[1]?.turnKey?.endsWith('/assistant/replacement'));
   assert.equal(replaced[2]?.turnKey, blocks[2]?.turnKey);
 });
 
