@@ -4229,7 +4229,8 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       clearTimeout(delivery.timer);
       delivery.onEcho?.();
       target.delivery = null;
-      // An optimistic echo can appear even when the request was blocked.
+      // Clear only the delivery warning. A local echo can appear while
+      // the request is blocked, so the block reason stays until a reply.
       if (delivery.routeRecovery || target.deliveryIssue === target.usageLimit) {
         target.deliveryIssue = '';
       }
