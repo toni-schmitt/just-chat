@@ -110,6 +110,9 @@ export function answerBody(message: ChatMessage, invoke: JustChatInvoke): HTMLDi
     const node = inMath
       ? document.createElementNS('http://www.w3.org/1998/Math/MathML', item.tag)
       : document.createElement(item.tag);
+    if (node instanceof HTMLElement && node.matches('p, li, h1, h2, h3, h4, h5, h6, blockquote')) {
+      node.dir = 'auto';
+    }
     for (const child of item.children) append(node, child, inMath);
     if (typeof item.start === 'number' && Number.isInteger(item.start)) {
       node.setAttribute('start', String(item.start));

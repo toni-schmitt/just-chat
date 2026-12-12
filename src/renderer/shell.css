@@ -426,6 +426,9 @@ html[data-platform='darwin'] .shell-bar {
 .prompt-preview {
   overflow: clip;
 }
+.transcript-text {
+  unicode-bidi: plaintext;
+}
 .prompt-preview,
 .transcript-text {
   white-space: pre-wrap;

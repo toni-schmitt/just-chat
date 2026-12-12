@@ -142,8 +142,9 @@ export async function checkChatLayout(
         { role: 'user', content: long + '\nLast line' },
         {
           role: 'assistant',
-          content: rtl,
+          content: 'Example\n' + rtl,
           format: [
+            { tag: 'p', children: ['Example'] },
             { tag: 'p', children: [rtl] },
             { tag: 'pre', children: ['let x = 1;'] },
           ],
@@ -159,7 +160,8 @@ export async function checkChatLayout(
       assert.ok(
         await check(`${body}.textContent.endsWith('Last line') && ${toggle}.getAttribute('aria-expanded') === 'true' &&
         document.querySelector('.chat-turn.user').offsetHeight > 9000 && getSelection().toString() === 'اكتب' &&
-        getComputedStyle(document.querySelector('.answer-body p')).direction === 'rtl' &&
+        getComputedStyle(document.querySelector('.answer-body p')).direction === 'ltr' &&
+        getComputedStyle(document.querySelector('.answer-body p + p')).direction === 'rtl' &&
         getComputedStyle(document.querySelector('.answer-body pre')).direction === 'ltr'`),
         'selection, expansion and mixed direction survive new text',
       );
@@ -174,7 +176,7 @@ export async function checkChatLayout(
       })()`),
         'completed reply exposes the steps',
       );
-      const wrapped = 'One long paragraph. '.repeat(200);
+      const wrapped = 'One long paragraph. '.repeat(200) + '\n' + rtl;
       show([
         { role: 'user', content: wrapped },
         { role: 'assistant', content: long },
@@ -182,6 +184,7 @@ export async function checkChatLayout(
       await until(() => check(`${body}.textContent.startsWith('One long')`), 'updated question');
       assert.ok(
         await check(`getComputedStyle(${body}).direction === 'ltr' &&
+        getComputedStyle(${body}).unicodeBidi === 'plaintext' &&
         ${toggle}.getAttribute('aria-expanded') === 'false' &&
         document.querySelector('.chat-turn.user').offsetHeight < 300 &&
         document.querySelector('.chat-turn.assistant').offsetHeight > 9000`),
