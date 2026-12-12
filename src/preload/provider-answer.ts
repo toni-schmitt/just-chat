@@ -88,7 +88,7 @@ export function readAnswer(
     if (['canvas', 'svg', 'img', 'input', 'select', 'textarea', 'annotation'].includes(tag)) {
       return [];
     }
-    if (node.matches('button,[role="button"]:not(a[href])')) {
+    if (node.matches('button,[role="button"]')) {
       // Table headers can be sorting controls. Their labels belong to the
       // answer, as do the visible labels of citation and artifact controls.
       const buttonLabel = firstNonEmpty(node.getAttribute('aria-label'), node.textContent).trim();
@@ -99,7 +99,9 @@ export function readAnswer(
       ) {
         return [];
       }
-      return [...node.childNodes].flatMap(child => walk(child, depth + 1));
+      if (!node.matches('a[href]')) {
+        return [...node.childNodes].flatMap(child => walk(child, depth + 1));
+      }
     }
     const children = [...node.childNodes].flatMap(child => walk(child, depth + 1));
     if (!tags.has(tag)) return tag === 'div' && children.length ? [...children, '\n'] : children;

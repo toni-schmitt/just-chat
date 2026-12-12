@@ -83,7 +83,7 @@ void test('Gemini provider registration, hosts, and Google auth/consent URLs are
 
 void test('Gemini source links keep their destinations when styled as buttons', () => {
   const { adapter } = geminiPage(`
-    <model-response><message-content><cite><a role="button" href="https://example.org/orders">Orders</a><a role="button" href="file:///ignored">Unsupported</a></cite></message-content></model-response>`);
+    <model-response><message-content><cite><a role="button" href="https://example.org/orders">Orders</a><a role="button" href="file:///ignored">Unsupported</a></cite><a role="button" href="https://example.org/share">Share</a></message-content></model-response>`);
   const [answer] = mergeSessionMessages([], adapter.messages());
   assert.ok(answer?.role === 'assistant');
   assert.deepEqual(answer.format, [
