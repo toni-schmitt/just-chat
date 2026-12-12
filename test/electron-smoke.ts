@@ -2368,6 +2368,16 @@ async function checkReadiness(
     () => (consentURL ? status('Review', 'Review choices') : status('Sign in', 'Sign in')),
     `${provider} recognizes an account redirect without page controls`,
   );
+  if (!consentURL) {
+    await evalVoid(
+      contents,
+      `document.documentElement.lang = 'de';
+      document.body.insertAdjacentHTML('beforeend', '<div role="alert">You’re offline.</div>')`,
+    );
+    await until(() => status('offline', null), `${provider} prioritizes offline status`);
+    await evalVoid(contents, "document.querySelector('[role=alert]').remove()");
+    await until(() => status('Sign in', 'Sign in'), `${provider} keeps the sign-in action`);
+  }
   await contents.loadURL(url.href);
   await until(ready, `${provider} verifies the chat after returning from the account page`);
   const model = "document.querySelector('.composer-controls button[data-control-kind=model]')";
@@ -2389,6 +2399,42 @@ async function checkReadiness(
     draft.value = 'Retry this message';
     draft.dispatchEvent(new Event('input'));
   })()`,
+  );
+  await evalVoid(contents, "document.documentElement.lang = 'fr-CA'");
+  await until(
+    async () => (await status('English', 'Open website')) && modelState(true),
+    `${provider} explains the language requirement even with a private label`,
+  );
+  await assert.rejects(dispatch('send', { id: session.record.id, text: 'Not ready' }));
+  await assert.rejects(dispatch('control-options', { id: session.record.id, kind: 'model' }));
+  assert.ok(session.verified);
+  await evalVoid(shell, "document.querySelector('[data-mode=original]').click()");
+  await until(() => session.panel === 'original', `${provider} keeps Original view available`);
+  await evalVoid(shell, "document.querySelector('[data-mode=unified]').click()");
+  await until(
+    () => !session.panel && status('English', 'Open website'),
+    `${provider} returns to Unified view`,
+  );
+  await evalVoid(contents, 'hideIndicators()');
+  await until(
+    () => !session.verified && status('English', 'Open website'),
+    `${provider} still explains the lock without a recognizable label`,
+  );
+  await evalVoid(shell, "document.querySelector('#recover-chat').click()");
+  await until(() => session.panel === 'recovery', `${provider} opens the website`);
+  await evalVoid(contents, "document.documentElement.lang = 'en-GB'");
+  await until(
+    () => !session.pageIssue && !session.verified && session.panel === 'recovery',
+    `${provider} still requires private mode after switching to English`,
+  );
+  await evalVoid(contents, 'window.restoreIndicators()');
+  await until(
+    async () =>
+      ready() &&
+      !session.panel &&
+      (await modelState(false)) &&
+      evalBool(shell, "document.querySelector('#chat-draft').value === 'Retry this message'"),
+    `${provider} restores the draft and controls after verifying private mode`,
   );
   await evalVoid(
     contents,

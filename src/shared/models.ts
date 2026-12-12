@@ -134,7 +134,7 @@ export interface AuthViewState {
   host: string;
 }
 
-export const pageIssueSchema = z.enum(['', 'sign-in', 'consent', 'offline']);
+export const pageIssueSchema = z.enum(['', 'sign-in', 'consent', 'offline', 'language']);
 export type PageIssue = z.infer<typeof pageIssueSchema>;
 const providerIssueSchema = pageIssueSchema.or(z.enum(['load', 'connection']));
 
