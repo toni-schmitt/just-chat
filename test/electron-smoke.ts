@@ -63,6 +63,7 @@ import { checkProviderOverlay } from './provider-overlays.ts';
 import { checkFileAndDiagram } from './provider-ui.ts';
 import { checkGestureFixture } from './gesture-fixture.ts';
 import { checkReplySources } from './reply-sources.ts';
+import { checkReplyTimer } from './reply-timer.ts';
 import { checkWidgetHandoff } from './widget-check.ts';
 import { checkWidgetSelection } from './widget-selection.ts';
 
@@ -4452,6 +4453,12 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   results.push(
     'All four providers passed checks for the dark emblem, mixed text direction, prompt folding, selection, reply progress and steps.',
   );
+  for (const provider of PROVIDER_IDS) {
+    await checkReplyTimer(provider, context, until, record => openSavedChat(context, record));
+    await confirmProvider(provider);
+  }
+  await dispatch('screen', { screen: 'home' });
+  results.push('All four providers stopped the reply timer on New chat, deletion and sign-out.');
   await checkAppearance(win, shellContents, dispatch, capture);
   results.push(
     'Appearance controls persist all three modes, update native chrome, and follow emulated system scheme changes.',
