@@ -35,7 +35,28 @@ export async function checkBlockedDownload(
   })()`,
   );
   const button = "document.querySelector('#export button')";
-  const height = await evalNumber(guest, 'innerHeight');
+  // The dialog is centered in the guest. Changing views or dismissing a
+  // notice resizes the guest after the shell, moving the button mid-click.
+  const height = await evalNumber(
+    shell,
+    "document.querySelector('webview[data-mounted]').clientHeight",
+  );
+  const width = await evalNumber(
+    shell,
+    "document.querySelector('webview[data-mounted]').clientWidth",
+  );
+  const readyToClick = () =>
+    evalBool(
+      guest,
+      `(() => {
+        const button = ${button};
+        button.scrollIntoView({ block: 'center', inline: 'nearest' });
+        const box = button.getBoundingClientRect();
+        return Math.abs(innerHeight - ${String(height)}) <= 1 &&
+          Math.abs(innerWidth - ${String(width)}) <= 1 &&
+          button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      })()`,
+    );
   const notice = () =>
     evalBool(
       shell,
@@ -50,13 +71,19 @@ export async function checkBlockedDownload(
     );
     assert.equal(await notice(), false, 'opening the export dialog does not warn about a download');
   }
+  await until(readyToClick, `${provider} shows the Download button at its final position`);
+  await evalVoid(
+    guest,
+    `${button}.onclick = event => { event.currentTarget.dataset.clicked = 'true'; }; void 0`,
+  );
   await clickElement(guest, button);
+  await until(
+    () => evalBool(guest, `${button}.dataset.clicked === 'true'`),
+    `${provider} receives the Download click`,
+  );
   await until(notice, `${provider} explains when Download starts nothing`);
   await evalVoid(shell, "document.querySelector('#dismiss-notice').click()");
-  await until(
-    () => evalBool(guest, `innerHeight === ${String(height)}`),
-    'the page returns to full height',
-  );
+  await until(readyToClick, `${provider} restores the Download button after dismissing the notice`);
   let blocked = false;
   guest.session.once('will-download', event => {
     blocked = event.defaultPrevented;
