@@ -88,27 +88,36 @@ export async function checkReplyTimer(
       `${provider} returns to the ongoing reply`,
     );
     await advancing(first, left.elapsed);
+    await evalVoid(first.contents, 'window.finishReply()');
+    await until(
+      () =>
+        !first.generating &&
+        evalBool(shell, 'document.querySelector("#reply-state").textContent === "Reply complete"'),
+      `${provider} finishes the resumed reply`,
+    );
+    await stopped('completion');
 
-    await openSavedChat(first.record);
-    assert.ok(first.generating);
+    const deleting = await holdReply();
+    await openSavedChat(deleting.record);
+    assert.ok(deleting.generating);
     await stopped('opening the saved chat');
     await click('[data-action=delete]');
     await until(
       () =>
         !current() &&
-        !state().records.some(record => record.id === first.record.id) &&
+        !state().records.some(record => record.id === deleting.record.id) &&
         evalBool(shell, 'Boolean(document.querySelector(".launcher"))'),
       `${provider} deletes the open chat`,
     );
     await stopped('deletion');
 
-    const second = await holdReply();
+    const signingOut = await holdReply();
     await click('[data-action=privacy]');
     await until(
       () => evalBool(shell, 'Boolean(document.querySelector("#settings-providers"))'),
       `${provider} opens Settings`,
     );
-    assert.ok(second.generating);
+    assert.ok(signingOut.generating);
     await stopped('Settings');
     await click(`[data-action=provider-sign-out][data-provider="${provider}"]`);
     await until(
@@ -122,7 +131,8 @@ export async function checkReplyTimer(
       `${provider} signs out`,
     );
     await stopped('sign-out');
-    await archive.remove(second.record.id);
+    await archive.remove(first.record.id);
+    await archive.remove(signingOut.record.id);
     await refresh();
   } finally {
     Object.defineProperty(dialog, 'showMessageBox', original);
