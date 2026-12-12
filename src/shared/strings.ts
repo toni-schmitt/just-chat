@@ -59,6 +59,7 @@ export function matchesRenderedPrompt(echo: string, draft: string | undefined): 
   const open: { marker: string; visible: boolean }[] = [];
   let from = 0;
   let offset = 0;
+  let quoted = draft.startsWith('> ');
   const consume = (value: string): boolean => {
     if (!echo.startsWith(value, offset)) return false;
     offset += value.length;
@@ -66,12 +67,22 @@ export function matchesRenderedPrompt(echo: string, draft: string | undefined): 
   };
   const word = /[\p{L}\p{N}_]/u;
   const tokens =
-    /^```[^\n]*\n([^`]*?)\n```$|`([^`\n]+)`|\[([^[\]\n]+)\]\(https?:\/\/[^\s[\])]+\)|\*+|_+|~~|^> |^#{1,6} |\n+/gm;
-  for (const token of draft.matchAll(tokens)) {
+    /^```[^\n]*|`([^`\n]+)`|\[([^[\]\n]+)\]\(https?:\/\/[^\s[\])]+\)|\*+|_+|~~|^> |^#{1,6} |\n+/gm;
+  for (let token = tokens.exec(draft); token; token = tokens.exec(draft)) {
     if (!consume(draft.slice(from, token.index))) return false;
-    const [marker, fence, code, label] = token;
+    const [marker, code, label] = token;
     from = token.index + marker.length;
-    const literal = fence ?? code ?? label;
+    if (marker.startsWith('```')) {
+      // Skip the entire block, including any literal backticks in the code.
+      const end = draft.indexOf('\n```', from);
+      if (end < 0) return false;
+      if (!consume(draft.slice(token.index, end + 4)) && !consume(draft.slice(from + 1, end)))
+        return false;
+      from = end + 4;
+      tokens.lastIndex = from;
+      continue;
+    }
+    const literal = code ?? label;
     if (literal !== undefined) {
       // Neither emphasis nor a link inside inline code is formatting.
       if (!consume(marker) && !consume(literal)) return false;
@@ -82,7 +93,12 @@ export function matchesRenderedPrompt(echo: string, draft: string | undefined): 
       continue;
     }
     if (marker.startsWith('\n')) {
-      if (open.some(span => !span.visible) || !(consume(marker) || consume(' '))) return false;
+      if (open.some(span => !span.visible)) return false;
+      // Claude puts a paragraph break on either side of the quoted history.
+      const nextQuoted = draft.startsWith('> ', from);
+      if (quoted !== nextQuoted && marker === '\n' && echo.startsWith('\n\n', offset)) offset++;
+      quoted = nextQuoted;
+      if (!(consume(marker) || consume(' '))) return false;
       open.length = 0;
       continue;
     }
@@ -90,7 +106,19 @@ export function matchesRenderedPrompt(echo: string, draft: string | undefined): 
     const after = draft[from] ?? '';
     const underscore = marker.startsWith('_');
     const top = open.at(-1);
-    if (top?.marker === marker && !/\s/.test(before) && !(underscore && word.test(after))) {
+    const outer = open.at(-2);
+    if (
+      marker === '***' &&
+      top &&
+      outer &&
+      top.marker + outer.marker === marker &&
+      !/\s/.test(before)
+    ) {
+      // Bold and italic can share a closing run, as in **a *word***.
+      if (top.visible && !consume(top.marker)) return false;
+      if (outer.visible && !consume(outer.marker)) return false;
+      open.length -= 2;
+    } else if (top?.marker === marker && !/\s/.test(before) && !(underscore && word.test(after))) {
       if (top.visible && !consume(marker)) return false;
       open.pop();
     } else if (
@@ -103,8 +131,12 @@ export function matchesRenderedPrompt(echo: string, draft: string | undefined): 
       // characters on the enclosing emphasis.
       const end = after === '`' ? draft.indexOf('`', from + 1) : -1;
       const startsWithCode = end > from + 1 && echo.startsWith(draft.slice(from + 1, end), offset);
-      const visible = !startsWithCode && consume(marker);
-      open.push({ marker, visible });
+      if (marker === '***') {
+        open.push({ marker: '**', visible: !startsWithCode && consume('**') });
+        open.push({ marker: '*', visible: !startsWithCode && consume('*') });
+      } else {
+        open.push({ marker, visible: !startsWithCode && consume(marker) });
+      }
     } else if (!consume(marker)) return false;
   }
   return open.every(span => span.visible) && draft.slice(from) === echo.slice(offset);

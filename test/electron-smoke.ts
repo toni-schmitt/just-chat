@@ -1062,7 +1062,12 @@ async function checkFormattedDelivery(
   await dispatch('new', { provider });
   const session = current();
   assert.ok(session);
-  const { contents, record } = session;
+  const { contents } = session;
+  let record = session.record;
+  const mixedHTML =
+    'Here is a formatting sample: Run **<code>npm test</code>** now. Keep **bold**text. Read <strong>a <em>short</em> note</strong>. Keep ***<code>my_var_name</code>***. Reply with only the word DONE.';
+  const linkHTML =
+    'Here is another formatting sample: Rename <code>my_var_name</code>. A <a href="https://example.com">link</a> follows. Reply only DONE.';
   const first = '11111111-2222-4333-8444-555555555555';
   await until(() => session.verified && session.composerReady, `${provider} opens the editor`);
   if (provider !== MISTRAL_ID) {
@@ -1074,8 +1079,19 @@ async function checkFormattedDelivery(
     `(() => {
       const root = document.querySelector('#messages');
       const box = document.querySelector('textarea,[contenteditable]');
+      // A paragraph editor keeps a separate empty block for a blank line.
+      if (box.isContentEditable) box.oninput = () => setTimeout(() => {
+        const blocks = [...box.childNodes];
+        if (!blocks.some(node => node.nodeName === 'DIV')) return;
+        box.replaceChildren(...blocks.map(block => {
+          const paragraph = document.createElement('p');
+          paragraph.append(block.textContent || document.createElement('br'));
+          return paragraph;
+        }));
+      }, 0);
       document.querySelector('[aria-label="Send message"]').onclick = () => {
-        const draft = box.value ?? box.innerText;
+        const draft = box.querySelector('p') ? [...box.children].map(p => p.textContent).join('\\n') : (box.value ?? box.innerText);
+        window.sentText = draft;
         if ('value' in box) box.value = ''; else box.textContent = '';
         const user = document.createElement('div');
         user.dataset.messageAuthorRole = 'user';
@@ -1083,9 +1099,9 @@ async function checkFormattedDelivery(
         const echo = draft.length > 10240 ? draft.slice(0, 10240) : draft.replace(/[\x60*]/g, '').replace('[guide](https://example.org)', 'guide');
         if (draft === ${JSON.stringify(mixedPrompt)}) {
           user.dataset.testid = 'user-message';
-          user.innerHTML = '<span></span><div><p>Here is a formatting sample: Run **<code>npm test</code>** now. Keep **bold**text. Read <strong>a <em>short</em> note</strong>. Keep ***<code>my_var_name</code>***. Reply with only the word DONE.</p></div>';
+          user.innerHTML = '<span></span><div><p>' + ${JSON.stringify(mixedHTML)} + '</p></div>';
         } else if (draft === ${JSON.stringify(linkPrompt)}) {
-          user.innerHTML = 'Here is another formatting sample: Rename <code>my_var_name</code>. A <a href="https://example.com">link</a> follows. Reply only DONE.';
+          user.innerHTML = ${JSON.stringify(linkHTML)};
         } else if (${String(provider === CLAUDE_ID)} && echo.includes('\\n\\n')) {
           user.dataset.testid = 'user-message';
           for (const paragraph of echo.split('\\n\\n')) {
@@ -1107,7 +1123,7 @@ async function checkFormattedDelivery(
           }
           const answer = document.createElement('div');
           answer.dataset.messageAuthorRole = 'assistant';
-          answer.textContent = 'Done';
+          answer.textContent = ${JSON.stringify(provider === CLAUDE_ID ? 'DONE' : 'Done')};
           root.append(user, answer);
         };
         if (!window.holdSend) window.finishSend();
@@ -1116,8 +1132,12 @@ async function checkFormattedDelivery(
   );
   const expected: string[] = [];
   const send = async (text: string): Promise<void> => {
-    await dispatch('send', { id: record.id, text });
-    expected.push(text, 'Done');
+    await assert.doesNotReject(
+      dispatch('send', { id: record.id, text }),
+      `${provider} accepts the formatted draft`,
+    );
+    assert.equal(await evalString(contents, 'window.sentText'), text);
+    expected.push(text, provider === CLAUDE_ID ? 'DONE' : 'Done');
   };
   const check = async (): Promise<void> => {
     await until(
@@ -1131,6 +1151,15 @@ async function checkFormattedDelivery(
     assert.equal(state().current?.missingMessage, '');
     assert.equal(state().current?.deliveryIssue, '');
     assert.equal(session.delivery, null);
+    if (expected.at(-2) === mixedPrompt) {
+      assert.equal(
+        await evalString(
+          contents,
+          "[...document.querySelectorAll('#messages [data-testid=user-message]')].at(-1).innerText",
+        ),
+        mixedEcho,
+      );
+    }
     await until(
       () =>
         evalBool(
@@ -1225,6 +1254,19 @@ async function checkFormattedDelivery(
   }
   // Mistral only verifies private mode on its temporary page, which has no chat ID.
   if (provider !== MISTRAL_ID) await delayed(formatted);
+  if (provider === CLAUDE_ID) {
+    await evalVoid(
+      contents,
+      `document.querySelector('#messages').replaceChildren();
+      history.pushState({}, '', '/chat/33333333-4444-4555-8666-777777777777')`,
+    );
+    await until(
+      () => session.record.id !== record.id && session.verified && session.routeVerified,
+      'Claude opens a fresh chat for the three questions',
+    );
+    record = session.record;
+    expected.length = 0;
+  }
   const sample =
     provider === CLAUDE_ID ? mixedPrompt : 'Run **`npm test`** now. Keep **bold**text.';
   await send(sample);
@@ -1333,38 +1375,25 @@ async function checkFormattedDelivery(
       () => evalBool(shellContents, 'document.querySelector("#context-count")?.options.length > 1'),
       'Claude offers saved messages',
     );
-    const question = 'Keep **`my_var_name`**next.';
+    const question = 'Keep **`my_var_name`**next. Reply only DONE.';
     await useClaudeParagraphs(resumed.contents, 1);
     await evalVoid(
       resumed.contents,
       `void (document.querySelector('[aria-label="Send message"]').onclick = () => {
         const box = document.querySelector('textarea,[contenteditable]');
-        const draft = [...box.querySelectorAll('p[data-line]')].map(p => p.textContent).join('\\n');
+        window.sentContext = [...box.querySelectorAll('p[data-line]')].map(p => p.textContent).join('\\n');
         window.quotedLines = box.querySelectorAll('p > span[data-quote-mark]').length;
         const user = document.createElement('div');
         user.dataset.testid = 'user-message';
-        const link = '[link](https://example.com)';
-        const lines = draft.split('\\n');
-        lines.forEach((line, index) => {
-          if (index) user.append(document.createElement('br'));
-          line = line.replace(${JSON.stringify(mixedPrompt)}, ${JSON.stringify(mixedEcho)});
-          for (const [part, text] of line.split('\\x60').entries()) {
-            if (part % 2) {
-              const code = document.createElement('code');
-              code.textContent = text;
-              user.append(code);
-            } else if (text.includes(link)) {
-              const anchor = document.createElement('a');
-              anchor.href = 'https://example.com';
-              anchor.textContent = 'link';
-              const [before, after] = text.split(link);
-              user.append(before, anchor, after);
-            } else user.append(text);
-          }
-        });
+        const mixed = ${JSON.stringify(mixedHTML)};
+        const link = ${JSON.stringify(linkHTML)};
+        user.innerHTML = '<span></span><div><p>Earlier conversation (quoted for context)</p>' +
+          '<blockquote><p>You: ' + mixed + '<br>Assistant: DONE<br>You: ' + link +
+          '<br>Assistant: DONE<br>You: ' + mixed + '<br>Assistant: DONE</p></blockquote>' +
+          '<p>My new message<br>Keep **<code>my_var_name</code>**next. Reply only DONE.</p></div>';
         const answer = document.createElement('div');
         answer.dataset.messageAuthorRole = 'assistant';
-        answer.textContent = 'Done';
+        answer.textContent = 'DONE';
         document.querySelector('#messages').append(user, answer);
       })`,
     );
@@ -1386,7 +1415,18 @@ async function checkFormattedDelivery(
       'Claude answers the continuation',
     );
     assert.equal(resumed.delivery, null);
-    assert.ok((await evalNumber(resumed.contents, 'window.quotedLines')) >= expected.length);
+    assert.equal(await evalNumber(resumed.contents, 'window.quotedLines'), 6);
+    assert.equal(
+      await evalString(resumed.contents, 'window.sentContext'),
+      savedContext(resumed.baseline, 6) + question,
+    );
+    assert.equal(
+      await evalNumber(
+        resumed.contents,
+        'document.querySelector(\'[data-testid="user-message"]\').innerText.length',
+      ),
+      540,
+    );
     assert.equal(state().current?.missingMessage, '');
     assert.equal(state().current?.deliveryIssue, '');
     await until(
@@ -1402,7 +1442,7 @@ async function checkFormattedDelivery(
     });
     assert.deepEqual(
       saved.messages.map(m => m.content),
-      [...expected, question, 'Done'],
+      [...expected, question, 'DONE'],
     );
   }
 }

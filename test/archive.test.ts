@@ -748,6 +748,13 @@ void test('rendered prompts keep their submitted text through a reply and a redr
     ['*run `x` now*', 'run x now'],
     ['Keep ***this***.', 'Keep this.'],
     ['Read **a *short* note**.', 'Read a short note.'],
+    ['Read **this *word*** now.', 'Read this word now.'],
+    ['Read **this *word*** now.', 'Read **this word** now.'],
+    ['Read **this *word*** now.', 'Read this *word* now.'],
+    ['Read ***this* word** now.', 'Read this word now.'],
+    ['Read ***this* word** now.', 'Read **this word** now.'],
+    ['Read ***this* word** now.', 'Read *this* word now.'],
+    ['Print this.\n```js\nlet code = `x`\n```', 'Print this.\nlet code = `x`'],
     ['Keep ***`my_var_name`***.', 'Keep my_var_name.'],
     ['**bold**text and in*line*word', 'boldtext and inlineword'],
     ['**`my_var_name`**next to `__name__`', 'my_var_namenext to __name__'],
@@ -826,6 +833,10 @@ void test('a different literal or identifier cannot confirm a formatted prompt',
     ['Run **`npm test`**.', 'Run npm test**.'],
     ['Keep **`x + y`**.', 'Keep x - y.'],
     ['Keep `a  b`.', 'Keep `a b`.'],
+    ['Print this.\n```js\nlet code = `x`\n```', 'Print this.\n```js\nlet code = x\n```'],
+    ['Print this.\n```js\nlet code = `x`\n```', 'Print this.\nlet code = x'],
+    ['Read **this *word*** now.', 'Read **this word* now.'],
+    ['Read ***this* word** now.', 'Read *this word** now.'],
     ['First.\nLast!', 'First.\nLast?'],
     ['Read this.\n\n```js\nlet count = 2;\n```', 'Read this.\n\nlet count = 2'],
     ['Use `x` for my_var_name', 'Use x for myvarname'],
@@ -842,15 +853,20 @@ void test('a different literal or identifier cannot confirm a formatted prompt',
 void test('a continued chat matches the question independently of rendered saved messages', () => {
   const record = newConversation(CLAUDE_ID);
   for (const content of [mixedPrompt, linkPrompt, mixedPrompt]) {
-    record.messages.push({ role: 'user', content }, { role: 'assistant', content: 'Done' });
+    record.messages.push({ role: 'user', content }, { role: 'assistant', content: 'DONE' });
   }
   const prefix = savedContext(record.messages, record.messages.length);
   const rendered = prefix
     .replaceAll(mixedPrompt, mixedEcho)
     .replaceAll('`', '')
     .replace('[link](https://example.com)', 'link');
-  const question = 'Keep **`my_var_name`**next.';
-  const echo = rendered + question.replaceAll('`', '');
+  const question = 'Keep **`my_var_name`**next. Reply only DONE.';
+  const echo =
+    rendered
+      .replace('\n> ', '\n\n')
+      .replaceAll('\n> ', '\n')
+      .replace('\nMy new message', '\n\nMy new message') + question.replaceAll('`', '');
+  assert.equal(echo.length, 540);
   const prompt = { role: 'user', turnKey: 'prompt', content: echo } as const;
   const reply = { role: 'assistant', turnKey: 'reply', content: 'Done' } as const;
   const submitted = new Map<string, string>();
