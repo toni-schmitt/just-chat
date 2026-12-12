@@ -2878,30 +2878,62 @@ export function createAdapter(
       return null;
     }
     const spans = [...input.querySelectorAll('span')];
-    const [before, outer, middle, url] = spans;
     const controls = spans.filter(span => span.contentEditable === 'false');
     if (
+      controls.length !== 2 ||
+      controls.some(control => control.textContent) ||
+      !controls.some(control => control.querySelector('svg')) ||
+      spans.some(
+        span =>
+          span.textContent &&
+          (!visible(span) ||
+            !hasCheckVisibility(span) ||
+            !span.checkVisibility({ opacityProperty: true })),
+      )
+    )
+      return null;
+
+    const matchesLink = (prefix: string, url: string): boolean =>
+      /\[[^[\]]+\]\($/.test(prefix) &&
+      /^https?:\/\/[^\s)]+$/.test(url) &&
+      rendered.startsWith(prefix + '\n' + url + ')');
+    // ChatGPT can wrap the surrounding text in spans or leave it as
+    // text nodes on either side of the decorated URL.
+    const paragraph = input.firstElementChild;
+    if (isTextNode(paragraph.firstChild)) {
+      const [wrapper, link, control, icon, spacer] = spans;
+      if (
+        paragraph.childNodes.length === 3 &&
+        isTextNode(paragraph.lastChild) &&
+        spans.length === 5 &&
+        wrapper &&
+        wrapper === paragraph.firstElementChild &&
+        link?.parentElement === wrapper &&
+        wrapper.textContent === link.textContent &&
+        control &&
+        control === controls[0] &&
+        control.parentElement === link &&
+        icon &&
+        icon === controls[1] &&
+        icon.parentElement === control &&
+        icon.querySelector('svg') &&
+        spacer?.parentElement === control &&
+        matchesLink(paragraph.firstChild.data, link.textContent)
+      )
+        return input.textContent;
+      return null;
+    }
+    const [before, outer, middle, url] = spans;
+    if (
       before &&
-      /\[[^[\]]+\]\($/.test(before.textContent) &&
       outer &&
       middle &&
       url &&
       middle.parentElement === outer &&
       url.parentElement === middle &&
-      /^https?:\/\/[^\s)]+$/.test(url.textContent) &&
       outer.textContent === url.textContent &&
       middle.textContent === url.textContent &&
-      rendered.startsWith(before.textContent + '\n' + url.textContent + ')') &&
-      controls.length === 2 &&
-      controls.every(control => !control.textContent) &&
-      controls.some(control => control.querySelector('svg')) &&
-      spans.every(
-        span =>
-          !span.textContent ||
-          (visible(span) &&
-            hasCheckVisibility(span) &&
-            span.checkVisibility({ opacityProperty: true })),
-      )
+      matchesLink(before.textContent, url.textContent)
     ) {
       return input.textContent;
     }

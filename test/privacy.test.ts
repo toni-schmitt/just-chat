@@ -20,6 +20,7 @@ import {
 import { isAuthURL, isProviderURL, providerFor } from '../src/shared/providers.ts';
 import { isWidgetDocument } from '../src/shared/widget-frames.ts';
 import { formattedReply, poem, program } from './answer-fixture.ts';
+import { linkPrompt } from './prompt-fixture.ts';
 
 function adapterWindow(
   window: ReturnType<typeof parseHTML>['window'],
@@ -1496,6 +1497,61 @@ void test('adapter.send refuses to click while a quarantined outgoing transcript
   assert.equal(clicked, false);
   // Quarantine must remain active after the rejected send attempt.
   assert.equal(page.snapshot(true).stale, true);
+});
+
+void test('ChatGPT can decorate a Markdown URL between two plain text nodes', async () => {
+  const { document, window } = parseHTML(`<html><body>
+    <header><span>Temporary Chat</span></header>
+    <form><div id="prompt-textarea" contenteditable="true" role="textbox"></div>
+    <button aria-label="Send message">Send</button></form>
+  </body></html>`);
+  const editor = document.querySelector('#prompt-textarea');
+  const button = document.querySelector('button');
+  assert.ok(editor && button);
+  const page = createAdapter(CHATGPT_ID, document, adapterWindow(window));
+  const received: string[] = [];
+  button.addEventListener('click', () => received.push(editor.textContent));
+  const rendered = linkPrompt.replace('](https:', '](\nhttps:');
+  let variant = '';
+  Object.defineProperty(editor, 'innerText', { get: () => (editor.firstChild ? rendered : '') });
+  Object.defineProperty(document, 'execCommand', {
+    value(command: string, _showUI: boolean, value: string) {
+      editor.replaceChildren();
+      if (command === 'delete') return true;
+      const paragraph = document.createElement('p');
+      const [before, after] = value.split('https://example.com');
+      assert.ok(before && after);
+      paragraph.innerHTML =
+        '<span><span>https://example.com<span contenteditable="false"><span contenteditable="false"><svg><path></path></svg></span><span></span></span></span></span>';
+      paragraph.prepend(before);
+      paragraph.append(after);
+      const wrapper = paragraph.firstElementChild;
+      assert.ok(wrapper);
+      if (variant === 'break') wrapper.before(document.createElement('br'));
+      if (variant === 'newline') paragraph.firstChild?.replaceWith(before + '\n');
+      if (variant === 'controls') wrapper.querySelector('svg')?.remove();
+      if (variant === 'edited') wrapper.querySelector('span')?.prepend('x');
+      if (variant === 'hidden text') wrapper.querySelector('[contenteditable]')?.append('extra');
+      Object.defineProperty(paragraph, 'innerText', { value: rendered });
+      for (const span of paragraph.querySelectorAll('span')) {
+        Object.defineProperty(span, 'contentEditable', {
+          value: span.getAttribute('contenteditable') ?? 'inherit',
+        });
+        Object.defineProperty(span, 'checkVisibility', {
+          value: () => variant !== 'hidden URL' || span !== wrapper,
+        });
+      }
+      editor.append(paragraph);
+      return true;
+    },
+  });
+  for (variant of ['break', 'newline', 'controls', 'edited', 'hidden text', 'hidden URL']) {
+    await assert.rejects(page.send(linkPrompt, Date.now() + 30000), /full message/, variant);
+    assert.deepEqual(received, []);
+  }
+  variant = 'decoration';
+  await page.send(linkPrompt, Date.now() + 30000);
+  assert.deepEqual(received, [linkPrompt]);
 });
 
 void test('a paragraph editor must keep every line, including blank lines, before Send', async () => {
