@@ -68,7 +68,26 @@ export async function checkProviderOverlay(
   const host = "document.querySelector('.inline-result[data-projected] .widget-content')";
   const widget = `${host}?.shadowRoot`;
   const recover = "document.querySelector('#recover-chat')";
-  const unified = 'document.querySelector("[data-mode=unified]")';
+  const unified = 'document.querySelector("#view-toggle button[data-mode=unified]")';
+  const model = "document.querySelector('.composer-controls button[data-control-kind=model]')";
+  const hasModel = `${model}?.checkVisibility() && ${model}.textContent === 'Default'`;
+  const enabledModel = `${hasModel} && !${model}.disabled && !${model}.hasAttribute('aria-disabled')`;
+  const checkLocked = async (): Promise<void> => {
+    assert.ok(
+      await evalBool(shell, `${model} === window.overlayModel && ${model}.disabled`),
+      `${choice} keeps the original model button disabled`,
+    );
+    const blocked = /Controls aren’t available right now/;
+    await assert.rejects(dispatch('control-options', { id, kind: 'model' }), blocked);
+    await assert.rejects(dispatch('control-select', { id, kind: 'model', label: 'Fast' }), blocked);
+  };
+  const returnToChat = async (): Promise<void> => {
+    await clickElement(shell, unified);
+    await waitForUI(
+      `${unified}.getAttribute('aria-pressed') === 'true' && !document.querySelector('.chat-bottom').hidden`,
+      `${choice} returns to Unified view`,
+    );
+  };
   await until(() => session.verified && session.composerReady && !session.loading, 'private chat');
   await evalVoid(
     guest,
@@ -78,12 +97,14 @@ export async function checkProviderOverlay(
     document.querySelector('main').insertAdjacentHTML('beforeend', '<button data-testid="model-selector">Default</button>');
   `,
   );
+  await waitForUI(enabledModel, `${choice} starts with the provider's model button`);
+  await evalVoid(shell, `window.overlayModel = ${model}; void 0`);
   await dispatch('send', {
     id,
     text: spreadsheet ? 'Attach a CSV.' : 'Make an interactive guide.',
   });
   await waitForUI(
-    `${widget}?.querySelector('#gesture') && document.querySelector('#reply-state').textContent === 'Reply complete' && document.querySelector('[data-control-kind=model]')`,
+    `${widget}?.querySelector('#gesture') && document.querySelector('#reply-state').textContent === 'Reply complete' && ${enabledModel}`,
     'finished interactive reply',
   );
   await evalVoid(
@@ -108,6 +129,10 @@ export async function checkProviderOverlay(
   }
 
   const openOriginal = async (): Promise<void> => {
+    await until(
+      () => session.overlay === (spreadsheet ? 'file-viewer' : 'download-confirmation'),
+      `${choice} blocks the provider`,
+    );
     await waitForUI(
       `
       ${recover}.checkVisibility() && ${recover}.textContent === 'Open Original view' &&
@@ -115,26 +140,34 @@ export async function checkProviderOverlay(
       document.querySelector('#chat-status').textContent.includes('${spreadsheet ? 'file viewer' : 'Cancel or Download'}') &&
       document.querySelector('#status-label').textContent === '${spreadsheet ? 'File viewer open' : 'Download confirmation'}' &&
       document.querySelector('[data-action=paste-link]').hidden &&
-      document.querySelector('.send-chat').disabled && document.querySelector('[data-control-kind=model]')?.disabled &&
+      document.querySelector('.send-chat').disabled && ${hasModel} && ${model}.disabled &&
       ${host}?.inert && ${host}.checkVisibility()`,
       `${choice} is pending in Unified view`,
     );
     assert.equal(session.verified, false);
     await assert.rejects(dispatch('send', { id, text: 'Blocked' }), /private chat/);
+    await checkLocked();
     await clickElement(shell, recover);
     await waitForUI(
-      'document.querySelector("webview[data-mounted=original]")?.checkVisibility({opacityProperty:true})',
+      `${unified}.getAttribute('aria-pressed') === 'false' &&
+       document.querySelector("webview[data-mounted=original]")?.checkVisibility({opacityProperty:true})`,
       'Original view shows the provider',
     );
     if (spreadsheet) {
       // The wider page reveals the header while the viewer is still open.
       await until(() => session.verified, 'wide ChatGPT header');
       assert.equal(session.panel, 'original');
+      // The changing badge moves the Unified button. Measure it after the shell catches up.
+      await waitForUI(
+        "document.querySelector('#session-status').classList.contains('verified')",
+        'Original view shows the verified wide header',
+      );
     }
+    await checkLocked();
     assert.ok(await evalBool(guest, 'window.choice === undefined'));
   };
   await openOriginal();
-  await clickElement(shell, unified);
+  await returnToChat();
   await openOriginal();
 
   await clickElement(
@@ -150,20 +183,35 @@ export async function checkProviderOverlay(
       !session.verified,
     `${choice} leaves private mode unverified`,
   );
-  await clickElement(shell, unified);
   await waitForUI(
-    `${recover}.checkVisibility() && ${recover}.textContent === 'Open provider setup' && document.querySelector('.send-chat').disabled`,
-    'closing alone does not unlock sending',
+    "document.querySelector('#status-label').textContent.startsWith('Waiting for ')",
+    `${choice} shows that the provider needs verification before the second return`,
   );
+  await returnToChat();
+  await waitForUI(
+    `${recover}.checkVisibility() && ${recover}.textContent === 'Open provider setup' &&
+     document.querySelector('.send-chat').disabled && ${model}?.checkVisibility() && ${model}.disabled`,
+    'closing alone does not unlock sending or model choices',
+  );
+  await checkLocked();
+  await evalVoid(shell, "document.querySelector('#chat-draft').focus()");
   await evalVoid(guest, "document.querySelector('header').removeAttribute('aria-hidden')");
   await waitForUI(
     `
     ${recover}.hidden && document.querySelector('#chat-draft').value === 'Next question' &&
     document.querySelector('#session-status').classList.contains('verified') &&
-    document.querySelector('[data-control-kind=model]:enabled') &&
+    ${enabledModel} &&
     !document.querySelector('.send-chat').disabled && ${widget}?.querySelector('#gesture') && !${host}.inert`,
     'fresh verification restores the draft and result',
   );
+  assert.ok(
+    await evalBool(
+      shell,
+      `${model} === window.overlayModel && document.activeElement === document.querySelector('#chat-draft')`,
+    ),
+    `${choice} restores the same model button without taking focus from the draft`,
+  );
+  await evalVoid(shell, 'delete window.overlayModel');
   await clickElement(shell, `${widget}.querySelector('#gesture')`);
   await waitForUI(
     `${widget}?.querySelector('#gesture')?.textContent === 'Right edge'`,
