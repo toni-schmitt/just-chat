@@ -3000,7 +3000,8 @@ export function createAdapter(
       if (routeStillMatches() && privateState().verified && original === composer()) {
         const current = editorState();
         if (current && current === inserted) fill(previous);
-        else if (readInputValue(original) === null) throw new Error(unreadableDraft);
+        else if (readInputValue(original) === null)
+          throw new Error(unreadableDraft, { cause: error });
       }
       throw error;
     }
