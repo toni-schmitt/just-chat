@@ -1594,6 +1594,26 @@ void test('Claude verifies all paragraphs when a long paste or saved conversatio
   }
 });
 
+void test('a quoted line inside a saved reply keeps both quote characters in Claude', async () => {
+  const saved = [{ role: 'assistant', content: 'Background\n> Quoted line' }] as const;
+  const draft = savedContext(saved, 1) + 'Explain that line.';
+  assert.match(draft, /\n> > Quoted line\n/);
+  const ordinary = claudeParagraphEditor(draft);
+  await ordinary.page.send(draft, Date.now() + 30000);
+  assert.deepEqual(ordinary.received, [draft]);
+
+  // Only a single leading marker is known to represent a literal quote.
+  const doubled = claudeParagraphEditor(draft, editor => {
+    const row = editor.querySelector('p:nth-child(3)');
+    assert.ok(row);
+    row.innerHTML =
+      '<span data-quote-mark>&gt;</span> <span data-quote-mark>&gt;</span> Quoted line';
+    assert.equal(row.textContent, '> > Quoted line');
+  });
+  await assert.rejects(doubled.page.send(draft, Date.now() + 30000), /full message/);
+  assert.deepEqual(doubled.received, []);
+});
+
 void test('Claude rejects hidden, altered or ambiguous quote markers before clicking Send', async () => {
   const draft = '> You: Text';
   const cases: Record<string, (marker: Element, style: CSSStyleDeclaration) => void> = {
