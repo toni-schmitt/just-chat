@@ -1112,8 +1112,8 @@ async function checkLateClaudeReload({
   shellContents,
 }: SmokeContext): Promise<void> {
   const question = 'Name the first month.';
-  const exchange = [question, 'January'];
-  const reload = async () => {
+  const second = 'Name the second month.';
+  const reload = async (count: 1 | 2 = 1) => {
     const before = (await archive.list()).length;
     await dispatch('new', { provider: CLAUDE_ID });
     const session = current();
@@ -1129,6 +1129,17 @@ async function checkLateClaudeReload({
       () => !session.delivery && session.record.messages.length === 2,
       'Claude finishes the first reply',
     );
+    const expected = [question, 'January'];
+    const firstPair = await evalString(contents, 'document.querySelector("#messages").innerHTML');
+    if (count === 2) {
+      await evalVoid(contents, "window.claudeTurn = 'second'; window.fixtureReply = 'February'");
+      await dispatch('send', { id, text: second });
+      await until(
+        () => !session.delivery && session.record.messages.length === 4,
+        'Claude finishes the second reply',
+      );
+      expected.push(second, 'February');
+    }
     const markup = await evalString(contents, 'document.querySelector("#messages").innerHTML');
     const keys = session.turnKeys;
     assert.ok(
@@ -1145,7 +1156,7 @@ async function checkLateClaudeReload({
     const saved = await archive.get(id);
     assert.deepEqual(
       saved.messages.map(m => m.content),
-      exchange,
+      expected,
     );
     // The composer stays ready through several empty snapshots.
     for (let i = 0; i < 3; i++) await dispatch('check');
@@ -1164,11 +1175,17 @@ async function checkLateClaudeReload({
         'Claude reports the exchange in the new document',
       );
     };
-    return { before, session, contents, id, saved, keys, markup, show };
+    return { before, session, contents, id, saved, keys, expected, firstPair, markup, show };
   };
 
-  for (const action of ['resume', 'switch', 'follow-up']) {
-    const { before, session, contents, id, saved, keys, show } = await reload();
+  for (const [action, count] of [
+    ['resume', 1],
+    ['switch', 1],
+    ['follow-up', 1],
+    ['resume', 2],
+    ['follow-up', 2],
+  ] as const) {
+    const { before, session, contents, id, saved, keys, expected, show } = await reload(count);
     if (action === 'follow-up') {
       await evalVoid(
         shellContents,
@@ -1180,13 +1197,29 @@ async function checkLateClaudeReload({
       );
     }
     await show();
-    assert.equal(session.record.id, id, 'the restored exchange belongs to the original record');
+    assert.equal(session.record.id, id, 'the restored chat belongs to the original record');
     assert.deepEqual(session.record.messages, saved.messages);
-    assert.notEqual(session.turnKeys[0], keys[0]);
-    assert.notEqual(session.turnKeys[1], keys[1]);
+    for (const [index, key] of keys.entries()) {
+      const restored = session.turnKeys[index];
+      assert.ok(key && restored);
+      assert.notEqual(restored, key);
+      assert.equal(restored.slice(restored.indexOf('/')), key.slice(key.indexOf('/')));
+    }
     await until(
-      () => evalBool(shellContents, "document.querySelectorAll('.chat-turn').length === 2"),
-      'the restored exchange appears once in Unified view',
+      () =>
+        evalBool(
+          shellContents,
+          `document.querySelectorAll('.chat-turn').length === ${String(expected.length)}`,
+        ),
+      'the restored chat appears once in Unified view',
+    );
+    assert.deepEqual(
+      await evalSchema(
+        shellContents,
+        `[...document.querySelectorAll('.chat-turn :is(.transcript-text,.answer-body)')].map(el => el.innerText)`,
+        stringArraySchema,
+      ),
+      expected,
     );
     if (action === 'resume') {
       assert.deepEqual((await dispatch('read', { id })).messages, saved.messages);
@@ -1198,7 +1231,7 @@ async function checkLateClaudeReload({
         await evalVoid(contents, "window.claudeTurn = 'next'; window.fixtureReply = 'December'");
         await evalVoid(shellContents, "document.querySelector('#chat-draft').form.requestSubmit()");
         await until(
-          () => !session.delivery && session.record.messages.length === 4,
+          () => !session.delivery && session.record.messages.length === expected.length + 2,
           'the draft sends to the restored chat',
         );
       }
@@ -1206,7 +1239,7 @@ async function checkLateClaudeReload({
       assert.equal(current()?.record.provider, GEMINI_ID);
       assert.deepEqual(
         (await archive.get(id)).messages.map(m => m.content),
-        action === 'switch' ? exchange : [...exchange, 'And the last?', 'December'],
+        action === 'switch' ? expected : [...expected, 'And the last?', 'December'],
       );
     }
     assert.equal((await archive.list()).length, before + 1);
@@ -1223,13 +1256,12 @@ async function checkLateClaudeReload({
     assert.deepEqual(current()?.baseline, saved.messages);
   }
 
-  for (const [from, to] of [
-    ['first-assistant', 'other-assistant'],
-    ['January', 'February'],
-  ] as const) {
-    const { session, contents, id, saved, markup, show } = await reload();
+  for (const change of ['turn ID', 'reply', 'partial chat']) {
+    const { session, contents, id, saved, firstPair, markup, show } = await reload(2);
     const freshId = session.record.id;
-    await show(markup.replace(from, to));
+    if (change === 'turn ID') await show(markup.replace('second-assistant', 'other-assistant'));
+    else if (change === 'reply') await show(markup.replace('February', 'March'));
+    else await show(firstPair);
     assert.equal(session.record.id, freshId);
     assert.deepEqual(session.record.messages, []);
     await assert.rejects(dispatch('resume', { id }), /still updating/);
@@ -1718,7 +1750,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   }
 
   await checkLateClaudeReload(context);
-  results.push('Claude restores a saved exchange after the empty composer appears.');
+  results.push('Claude restores complete saved chats after the empty composer appears.');
   await checkRepeatedReplyControls({ dispatch, current, archive });
   await checkSavedRepeat({ dispatch, current });
   results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');

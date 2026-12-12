@@ -1316,7 +1316,7 @@ function matchingStaleRouteTurns(
   };
 }
 
-// Claude can show an empty, ready composer before restoring the saved exchange.
+// Claude can show an empty, ready composer before restoring the saved chat.
 // Only the first populated snapshot in this document can reclaim its record.
 function takeClaudeReload(
   target: LiveSession,
@@ -1342,6 +1342,7 @@ function takeClaudeReload(
     target.sentDocumentVersion !== target.documentVersion &&
     !isDeletionBlocked(record.id) &&
     incoming.length === record.messages.length &&
+    new Set(keys).size === keys.length &&
     record.messages.every((message, index) => {
       const row = incoming[index];
       return (
@@ -1407,9 +1408,11 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
       !target.delivery &&
       !target.baseline.length &&
       target.savedAt === target.record.updatedAt &&
-      target.sessionMessages.length === 2 &&
-      target.sessionMessages[0]?.role === 'user' &&
-      target.sessionMessages[1]?.role === 'assistant'
+      target.sessionMessages.length > 0 &&
+      target.sessionMessages.length % 2 === 0 &&
+      target.sessionMessages.every(
+        (message, index) => message.role === (index % 2 === 0 ? 'user' : 'assistant'),
+      )
     ) {
       target.claudeReload = { record: target.record, turnKeys: target.turnKeys };
     }
