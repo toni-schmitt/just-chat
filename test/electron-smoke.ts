@@ -794,6 +794,37 @@ async function checkInterruptedReplies(
     assert.equal(session.sessionMessages.at(-1)?.content, 'First line');
     assert.ok(!(await evalBool(contents, "Boolean(document.querySelector('#native-stop'))")));
     assert.equal(await evalNumber(contents, 'window.unrelatedStops'), 0);
+    if (mode === 'unified') {
+      await evalVoid(
+        contents,
+        `document.body.insertAdjacentHTML('beforeend', '<select id="model-after-stop" aria-label="Select model"><option selected>First model</option><option>Second model</option></select>');
+         document.querySelector('#model-after-stop').onchange = event => { event.target.selectedIndex = 0; };
+         void 0`,
+      );
+      const model = '.composer-pill[data-control-kind="model"]';
+      await until(
+        () => shell(`document.querySelector('${model}')?.textContent === 'First model'`),
+        `${provider} offers model choices after Stop`,
+      );
+      for (const selected of [true, false]) {
+        await click(model);
+        const option = `.composer-option[aria-checked="${String(selected)}"]`;
+        await until(
+          () => shell(`Boolean(document.querySelector('${option}'))`),
+          `${provider} loads model choices after Stop`,
+        );
+        await click(option);
+        const feedback = selected ? 'already selected' : 'Couldn’t choose';
+        await until(
+          () =>
+            shell(`document.querySelector('#chat-status').textContent.startsWith('Reply stopped.') &&
+              document.querySelector('#chat-status').textContent.includes('${feedback}') &&
+              document.querySelector('#edit-missing').checkVisibility()`),
+          `${provider} shows model feedback alongside the stopped reply`,
+        );
+      }
+      await evalVoid(contents, "document.querySelector('#model-after-stop').remove()");
+    }
     if (mode === 'interrupted')
       await evalVoid(contents, "document.querySelector('#notice').remove()");
   }

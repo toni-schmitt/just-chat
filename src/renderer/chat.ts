@@ -1401,7 +1401,7 @@ export function createChat(
       (chat.crashed ? issue : problem?.message) ??
       (chat.deliveryIssue ||
         restored ||
-        issue ||
+        (issue && controlNotice ? `${issue} ${controlNotice}` : issue) ||
         (chat.usageLimit
           ? chat.usageLimit
           : missing && !stalled
