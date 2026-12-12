@@ -92,10 +92,22 @@ export async function checkReplySources(
         await evalVoid(contents, "window.open('https://example.org/blocked'); void 0");
         await until(
           () => state().notice.includes('Original view'),
-          'blocked popups explain where to check the source',
+          'blocked popups explain where to check the reply',
         );
         assert.doesNotMatch(state().notice, /provider view|copy/i);
+        await evalVoid(
+          shellContents,
+          "document.querySelector('#view-toggle [data-mode=original]').click()",
+        );
+        await until(() => session.panel === 'original', 'check the same link in Original view');
+        await evalVoid(contents, "window.open('https://example.org/blocked'); void 0");
+        await until(
+          () => state().notice === 'External links are blocked here.',
+          'Original view does not promise a copy action',
+        );
         assert.deepEqual(opened, []);
+        await evalVoid(shellContents, unified);
+        await until(() => session.panel === 'inline', 'return to the Gemini reply');
       }
     }
   } finally {
