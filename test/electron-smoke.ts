@@ -204,9 +204,7 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         user.dataset.messageAuthorRole = 'user';
         user.textContent = userText;
       }
-      if (window.literalEcho) {
-        user.style.whiteSpace = 'pre-wrap';
-      } else if (window.received && !isGemini) {
+      if (window.received && !isGemini) {
         user.replaceChildren();
         if (${JSON.stringify(provider === CLAUDE_ID)}) {
           for (const paragraph of userText.split('\\n')) {
@@ -1346,10 +1344,8 @@ async function checkAnswerFormat(
     'document.querySelector(".saved-context pre").textContent',
   );
   assert.ok(preview.includes(answer.replaceAll('\n', '\n> ')));
-  await evalVoid(
-    resumed.contents,
-    "window.received = []; window.literalEcho = true; window.fixtureReply = 'Received'",
-  );
+  await evalVoid(resumed.contents, "window.received = []; window.fixtureReply = 'Received'");
+  if (provider === CLAUDE_ID) await useClaudeParagraphs(resumed.contents, 1);
   const followUp = 'Show  another example.';
   await dispatch('send', {
     id,
@@ -1363,7 +1359,12 @@ async function checkAnswerFormat(
   assert.deepEqual(await evalSchema(resumed.contents, 'window.received', stringArraySchema), [
     preview + followUp,
   ]);
-  assert.equal(resumed.record.messages[2]?.content, followUp);
+  assert.equal(resumed.deliveryIssue, '');
+  assert.deepEqual(resumed.record.messages[2], {
+    role: 'user',
+    content: followUp,
+    includedMessages: 1,
+  });
 }
 
 async function checkChatGPTProgress({

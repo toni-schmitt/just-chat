@@ -149,6 +149,23 @@ export interface Continuation {
   readonly count: number;
 }
 
+// Gemini can collapse the quote into one paragraph. Claude can put each
+// line in a separate paragraph. Match only a known quote in those layouts,
+// then apply the usual prompt checks to the new question on its own.
+function matchesReflowedContext(echo: string, { text, question }: Continuation): boolean {
+  const prefix = text.slice(0, -question.length);
+  if (!prefix.includes('`')) return false;
+  const matches = (quote: string): boolean =>
+    echo.startsWith(quote) && matchesRenderedPrompt(echo.slice(quote.length), question);
+  if (matches(prefix.replace(/\s+/g, ' '))) return true;
+  return matches(
+    prefix
+      .split('\n')
+      .map(line => line.trim().replace(/\s+/g, ' '))
+      .join('\n\n'),
+  );
+}
+
 // Keep the provider's full text for matching live turns. Only the local copy
 // replaces the quoted history with the question and a link to the preceding rows.
 export function mergeSnapshot(
@@ -160,7 +177,11 @@ export function mergeSnapshot(
   const messages = validateMessages(snapshot, false);
   const first = messages[0];
   if (baseline.length && first?.role === 'user') {
-    if (continuation && matchesRenderedPrompt(first.content, continuation.text)) {
+    if (
+      continuation &&
+      (matchesRenderedPrompt(first.content, continuation.text) ||
+        matchesReflowedContext(first.content, continuation))
+    ) {
       first.content = continuation.question;
       first.includedMessages = continuation.count;
     } else {
@@ -392,7 +413,8 @@ export function restoreSubmittedText(
         index === 0 &&
         continuation?.count &&
         draft === continuation.text &&
-        item.content === draft.slice(0, draft.indexOf('\n'))
+        (item.content === draft.slice(0, draft.indexOf('\n')) ||
+          matchesReflowedContext(item.content, continuation))
       )
         return true;
       return matchesUserEcho(item.content, draft);
