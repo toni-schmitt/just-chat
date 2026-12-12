@@ -1001,6 +1001,25 @@ void test('reply notices come from the provider, outside prompts and answer text
   assert.deepEqual(adapter.messages(), [{ role: 'user', content: 'Name a fruit' }]);
 });
 
+void test('a nested ChatGPT alert belongs to the outermost turn until the next prompt', () => {
+  const { document, adapter } = create(
+    CHATGPT_ID,
+    `
+    <article data-turn="assistant">
+      <div data-message-author-role="assistant">
+        <div class="markdown">Partial reply</div>
+        <div role="alert">Connection interrupted. <b>Waiting for the complete answer</b></div>
+      </div>
+    </article>`,
+  );
+  assert.equal(adapter.interrupted(), true);
+  document.body.insertAdjacentHTML(
+    'beforeend',
+    '<article data-turn="user">Next question</article>',
+  );
+  assert.equal(adapter.interrupted(), false);
+});
+
 void test('reply notices can start with icons and span inline elements without an alert role', () => {
   for (const [provider, notice] of [
     [

@@ -2819,7 +2819,7 @@ export function createAdapter(
       )
         continue;
       const owner = node.closest(messageSelector);
-      if (!owner || (owner === messageNodes().at(-1) && (tryAgain || node.closest(notices))))
+      if (!owner || (messageNodes().at(-1)?.contains(node) && (tryAgain || node.closest(notices))))
         return true;
     }
     return false;
