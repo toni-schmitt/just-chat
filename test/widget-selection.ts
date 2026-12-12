@@ -50,7 +50,8 @@ function gestureGuide(provider: ProviderId): string {
   <output id="status">Left edge selected</output>
 </section>
 <button id="plain" style="background:transparent;color:#374151">
-  Help <span id="badge" style="background:#e5e7eb;color:#111"><b id="count">3</b></span>
+  Help <span id="slate" style="color:#334155">topics</span>
+  <span id="badge" style="background:#e5e7eb;color:#111"><b id="count">3</b></span>
 </button>
 <div id="tabs"><button class="active">One</button><button>Two</button></div>
 <script>
@@ -244,7 +245,7 @@ export async function checkWidgetSelection(
               `(() => {
               const css = selector => getComputedStyle(${root}.querySelector(selector));
               const buttons = ${tabs};
-              return css('#plain').color === '${ink}' &&
+              return css('#plain').color === '${ink}' && css('#slate').color === '${ink}' &&
                 css('#badge').backgroundColor === 'rgb(229, 231, 235)' &&
                 css('#badge').color === 'rgb(17, 17, 17)' && css('#count').color === 'rgb(17, 17, 17)' &&
                 getComputedStyle(buttons[${String(index)}]).color === 'rgb(37, 99, 235)' &&

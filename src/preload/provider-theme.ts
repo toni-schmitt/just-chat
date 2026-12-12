@@ -74,8 +74,8 @@ function createColorSampler(root: Element): (value: string) => SampledColor | nu
         ? null
         : {
             neutral: spread < 24,
-            // Include slightly tinted grays such as #374151 on transparent controls.
-            plainLabel: spread < 32,
+            // Transparent controls often use slate grays such as #334155.
+            plainLabel: spread < 48,
             light: r * 0.213 + g * 0.715 + b * 0.072,
           };
     if (colors.size >= 512) colors.clear();
