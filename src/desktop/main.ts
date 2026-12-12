@@ -1424,10 +1424,12 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
     }
     const rawDeliveryText = target.delivery?.text ?? '';
     const authPromptRecovery = leavingToSignIn || inAuthRecoveryChain;
+    const originRecord = target.delivery?.routeRecovery ?? target.record.id;
     let preservedPrompt =
       target.delivery &&
       (leavingToSignIn ||
         !target.delivery.missing ||
+        isPersistentRouteKey(target.nativeKey) ||
         Boolean(target.delivery.routeRecovery) ||
         Boolean(target.delivery.authRecovery) ||
         inAuthRecoveryChain)
@@ -1509,9 +1511,9 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
     target.delivery = preservedPrompt
       ? {
           text: preservedPrompt,
-          start: target.sessionMessages.length,
+          start: authPromptRecovery ? target.sessionMessages.length : (target.delivery?.start ?? 0),
           missing: true,
-          ...(authPromptRecovery ? { authRecovery: true } : { routeRecovery: true }),
+          ...(authPromptRecovery ? { authRecovery: true } : { routeRecovery: originRecord }),
         }
       : null;
   } else if (target.nativeKey !== nativeKey) {
@@ -3515,8 +3517,13 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       publish();
       return;
     }
+    // Keep an unconfirmed prompt editable elsewhere. Only its original chat
+    // can confirm it, after the turns that were present at submission.
     const delivery =
-      target.delivery?.authRecovery || target.delivery?.routeRecovery ? null : target.delivery;
+      target.delivery?.authRecovery ||
+      (target.delivery?.routeRecovery && target.delivery.routeRecovery !== target.record.id)
+        ? null
+        : target.delivery;
     const pendingDraft =
       delivery?.start === 0 && target.prefix
         ? stripResumePrefix(delivery.text, target.prefix)
@@ -3801,7 +3808,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         keys,
         target.sessionMessages,
         visible,
-        delivery,
+        delivery?.routeRecovery ? null : delivery,
         reconciledAmbiguous,
         restoredCount > 0 ? 0 : (remountedOffset ?? restoredPriorOffset),
       ) ??
@@ -3935,6 +3942,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       clearTimeout(delivery.timer);
       delivery.onEcho?.();
       target.delivery = null;
+      target.deliveryIssue = '';
       target.sending = false;
     } else if (target.delivery?.authRecovery) {
       const authRecovery = target.delivery;

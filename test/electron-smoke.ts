@@ -152,7 +152,8 @@ export function fixture(provider: ProviderId, signingIn = false): string {
     } else showComposer();
     document.querySelector('[aria-label="Send message"]').onclick = () => {
       const root = document.querySelector('#messages');
-      const userText = box.value ?? box.innerText;
+      const draft = box.value ?? box.innerText;
+      const userText = window.firstParagraphOnly ? draft.split('\\n')[0] : draft;
       const sharedTurn = isChatGPT && window.fixtureReply && !window.legacyTurns;
       const user = document.createElement(isGemini ? 'user-query' : 'div');
       if (isGemini) {
@@ -564,6 +565,182 @@ async function checkSavedRepeat({
   );
   await until(() => !session.verified, 'stop accepting new snapshots');
   assert.equal((await dispatch('read', { id })).messages.length, 6);
+}
+
+async function checkEditorChanges(
+  provider: ProviderId,
+  { dispatch, current, shellContents }: SmokeContext,
+): Promise<void> {
+  await dispatch('new', { provider });
+  const session = current();
+  assert.ok(session);
+  const { contents } = session;
+  await until(() => session.verified && session.composerReady, 'formatted editor ready');
+  const draft = provider === CHATGPT_ID ? 'Read [this](https://example.org)' : 'Answer ~~later~~';
+  await evalVoid(
+    contents,
+    `(() => {
+    const box = document.createElement('div');
+    box.id = 'prompt-textarea';
+    box.contentEditable = 'true';
+    box.setAttribute('role', 'textbox');
+    document.querySelector('textarea,[contenteditable]').replaceWith(box);
+    box.oninput = () => {
+      box.textContent = box.innerText.includes('](') ? box.innerText.replace('](', ']( ') : '';
+    };
+    box.onpaste = event => {
+      event.preventDefault();
+      box.textContent = window.acceptPaste ? event.clipboardData.getData('text/plain') : '';
+    };
+    window.sent = [];
+    document.querySelector('[aria-label="Send message"]').onclick = () => {
+      window.sent.push(box.innerText);
+      const user = document.createElement('div');
+      user.dataset.messageAuthorRole = 'user';
+      user.textContent = box.innerText;
+      document.querySelector('#messages').append(user);
+    };
+  })()`,
+  );
+  await evalVoid(
+    shellContents,
+    `(() => {
+    const input = document.querySelector('#chat-draft');
+    input.value = ${JSON.stringify(draft)};
+    input.dispatchEvent(new Event('input'));
+    input.form.requestSubmit();
+  })()`,
+  );
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        `
+    document.querySelector('#chat-draft').value === ${JSON.stringify(draft)} &&
+    !document.querySelector('.send-chat').disabled &&
+    document.querySelector('#chat-status').textContent.includes('formatting')`,
+      ),
+    `${provider} keeps the original editable if the editor changes the draft`,
+  );
+  assert.equal(await evalNumber(contents, 'window.sent.length'), 0);
+  await evalVoid(contents, 'window.acceptPaste = true');
+  await evalVoid(shellContents, 'document.querySelector(".send-chat").click()');
+  await until(
+    () => session.record.messages[0]?.content === draft && !session.delivery,
+    `${provider} accepts the literal draft on retry`,
+  );
+  assert.deepEqual(await evalUnknown(contents, 'window.sent'), [draft]);
+}
+
+async function checkFormattedDelivery(
+  provider: ProviderId,
+  { dispatch, current, state, shellContents, archive }: SmokeContext,
+): Promise<void> {
+  await dispatch('new', { provider });
+  const session = current();
+  assert.ok(session);
+  const { contents, record } = session;
+  const first = '11111111-2222-4333-8444-555555555555';
+  await until(() => session.verified && session.composerReady, `${provider} opens the editor`);
+  if (provider !== MISTRAL_ID) {
+    await evalVoid(contents, `history.pushState({}, '', '/chat/${first}')`);
+    await until(() => session.nativeKey === first && session.verified, 'named chat ready');
+  }
+  await evalVoid(
+    contents,
+    `(() => {
+      const root = document.querySelector('#messages');
+      const box = document.querySelector('textarea,[contenteditable]');
+      document.querySelector('[aria-label="Send message"]').onclick = () => {
+        const draft = box.value ?? box.innerText;
+        if ('value' in box) box.value = ''; else box.textContent = '';
+        const user = document.createElement('div');
+        user.dataset.messageAuthorRole = 'user';
+        user.style.whiteSpace = 'pre-wrap';
+        user.textContent = draft.length > 10240 ? draft.slice(0, 10240) : draft.replace(/\x60/g, '').replace('[guide](https://example.org)', 'guide');
+        window.finishSend = () => {
+          const answer = document.createElement('div');
+          answer.dataset.messageAuthorRole = 'assistant';
+          answer.textContent = 'Done';
+          root.append(user, answer);
+        };
+        if (!window.holdSend) window.finishSend();
+      };
+    })()`,
+  );
+  const expected: string[] = [];
+  const send = async (text: string): Promise<void> => {
+    await dispatch('send', { id: record.id, text });
+    expected.push(text, 'Done');
+  };
+  const check = async (): Promise<void> => {
+    await until(
+      () => session.record.messages.length === expected.length,
+      `${provider} receives the reply`,
+    );
+    assert.deepEqual(
+      session.record.messages.map(m => m.content),
+      expected,
+    );
+    assert.equal(state().current?.missingMessage, '');
+    assert.equal(state().current?.deliveryIssue, '');
+    assert.equal(session.delivery, null);
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `
+      document.querySelector('#edit-missing').hidden &&
+      !document.querySelector('#chat-status').textContent &&
+      [...document.querySelectorAll('.chat-turn.user')].at(-1)?.textContent === ${JSON.stringify(expected.at(-2))}`,
+        ),
+      `${provider} shows the submitted text without a resend prompt`,
+    );
+    await session.pending;
+    assert.deepEqual(
+      (await archive.get(record.id)).messages.map(m => m.content),
+      expected,
+    );
+  };
+  const formatted = 'Run `npm test`.\n\nRead the [guide](https://example.org).';
+  await send(formatted);
+  await check();
+  if (provider === CHATGPT_ID) {
+    await send('Keep every line.\n' + 'item 123\n'.repeat(2892) + 'End');
+    await check();
+  }
+  // Mistral only verifies private mode on its temporary page, which has no chat ID.
+  if (provider === MISTRAL_ID) return;
+  await evalVoid(contents, 'window.holdSend = true');
+  await send(formatted);
+  await evalVoid(
+    contents,
+    `
+    window.firstChat = document.querySelector('#messages').innerHTML;
+    history.pushState({}, '', '/chat/22222222-3333-4444-8555-666666666666');
+    document.querySelector('#messages').replaceChildren();`,
+  );
+  await until(
+    () => session.record.id !== record.id && state().current?.missingMessage === formatted,
+    'an unconfirmed send stays editable in the other chat',
+  );
+  await evalVoid(
+    contents,
+    `
+    history.pushState({}, '', '/chat/${first}');
+    document.querySelector('#messages').innerHTML = window.firstChat;`,
+  );
+  await until(
+    () => session.record.id === record.id && session.lastRawSnapshotTranscript !== null,
+    'the earlier exchange returns with new nodes',
+  );
+  assert.equal(state().current?.missingMessage, formatted);
+  assert.deepEqual(
+    session.record.messages.map(m => m.content),
+    expected.slice(0, -2),
+  );
+  await evalVoid(contents, 'window.finishSend()');
+  await check();
 }
 
 async function checkReload(
@@ -1286,6 +1463,9 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   await checkSavedRepeat({ dispatch, current });
   results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');
   for (const provider of [CHATGPT_ID, MISTRAL_ID, GEMINI_ID, CLAUDE_ID]) {
+    if (provider === CLAUDE_ID || provider === CHATGPT_ID)
+      await checkEditorChanges(provider, context);
+    await checkFormattedDelivery(provider, context);
     await checkReload(provider, { dispatch, current, state, archive, shellContents });
     results.push(`${provider} shows and saves repeated questions and replies once after reload.`);
   }
@@ -1780,16 +1960,20 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     const resumedSession = current();
     assert.ok(resumedSession);
     const pfx = resumedSession.prefix;
-    await evalVoid(
-      resumedSession.contents,
-      `(() => { const root = document.querySelector('#messages'); for (const [role, content] of ${JSON.stringify(
-        [
-          ['user', `${pfx}Continue, please.`],
-          ['assistant', 'Continuing with the saved context.'],
-        ],
-      )}) { const node = document.createElement('div'); node.setAttribute('data-message-author-role', role); node.textContent = content; root.append(node); } })()`,
-    );
+    if (provider === CLAUDE_ID) {
+      await evalVoid(
+        resumedSession.contents,
+        "window.firstParagraphOnly = true; window.fixtureReply = 'Continuing with the saved context.'",
+      );
+      await sendText(`${pfx}Continue, please.`);
+    } else {
+      await appendTurns(resumedSession.contents, [
+        ['user', `${pfx}Continue, please.`],
+        ['assistant', 'Continuing with the saved context.'],
+      ]);
+    }
     await until(() => state().current?.count === 4, `${provider} resumed archive merge`);
+    assert.equal(resumedSession.delivery, null);
     await current()?.pending;
     assert.equal((await archive.get(id)).messages[2]?.content, 'Continue, please.');
     // Starting another native conversation must create a different local record,

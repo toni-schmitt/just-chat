@@ -1,7 +1,7 @@
 import { answerTags } from '../shared/answer-format.ts';
 import { CHATGPT_ID, CLAUDE_ID, GEMINI_ID, MISTRAL_ID, type ProviderId } from '../shared/ids.ts';
 import { nativeConversationKey } from '../shared/providers.ts';
-import { firstNonEmpty, matchesSubmittedText } from '../shared/strings.ts';
+import { firstNonEmpty, isExactSubmittedMatch, matchesSubmittedText } from '../shared/strings.ts';
 import {
   DELIVERY_TIMEOUT_MS,
   type ComposerControl,
@@ -1650,6 +1650,20 @@ export function createAdapter(
               '[data-testid="message-content"], .whitespace-pre-wrap, .rich-text-editor[contenteditable="false"], .query-text, [data-test-id="user-query-content"]',
             ) ?? node;
           content = text(contentNode);
+          if (
+            provider === CLAUDE_ID &&
+            contentNode !== node &&
+            contentNode.matches('.whitespace-pre-wrap')
+          ) {
+            const blocks = '.whitespace-pre-wrap, pre';
+            content = [...node.querySelectorAll(blocks)]
+              .filter(block => {
+                const parent = block.parentElement?.closest(blocks);
+                return visible(block) && (!parent || !node.contains(parent));
+              })
+              .map(text)
+              .join('\n\n');
+          }
         }
         if (!content) continue;
         result.push(withKeys ? { role, content, turnKey: turnKey(node, role) } : { role, content });
@@ -2649,7 +2663,6 @@ export function createAdapter(
     }
     // Allow controlled editors to commit the input and replace their voice/send controls.
     await new Promise(resolve => setTimeout(resolve, 50));
-    const normalized = (str: string): string => str.replace(/\s+/g, ' ').trim();
     const controls = (): Element[] =>
       all('button').filter(
         button =>
@@ -2670,6 +2683,21 @@ export function createAdapter(
       const limit = usageLimit();
       if (limit) throw new Error(limit);
       input = composer();
+      // Some rich editors interpret typed Markdown as formatting. Give the
+      // editor one chance to accept plain text without using the clipboard.
+      if (
+        attempt === 0 &&
+        input &&
+        !isHTMLTextAreaElement(input) &&
+        (provider === CLAUDE_ID || provider === CHATGPT_ID) &&
+        !isExactSubmittedMatch(readInputValue(input), value) &&
+        !generating() &&
+        Date.now() < expiresAt
+      ) {
+        fill(value, true);
+        await new Promise(resolve => setTimeout(resolve, 50));
+        continue;
+      }
       const candidates = controls();
       button =
         candidates.find(candidate =>
@@ -2679,7 +2707,7 @@ export function createAdapter(
               ?.contains(candidate),
           ),
         ) ?? (candidates.length === 1 ? candidates[0] : undefined);
-      if (button && input && normalized(readInputValue(input)) === normalized(value)) break;
+      if (button && input && isExactSubmittedMatch(readInputValue(input), value)) break;
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     if (!routeStillMatches()) {
@@ -2690,22 +2718,19 @@ export function createAdapter(
     }
     const finalLimit = usageLimit();
     if (finalLimit) throw new Error(finalLimit);
-    if (
-      !button ||
-      !privateState().verified ||
-      generating() ||
-      !input ||
-      input !== composer() ||
-      normalized(readInputValue(input)) !== normalized(value)
-    ) {
+    if (!privateState().verified || generating() || !input || input !== composer()) {
       throw new Error('The private chat isn’t ready. Try sending again.');
     }
+    if (!isExactSubmittedMatch(readInputValue(input), value)) {
+      throw new Error('Message not sent. Check the formatting and try again.');
+    }
+    if (!button) throw new Error('The private chat isn’t ready. Try sending again.');
     if (Date.now() >= expiresAt) throw new Error('The message wasn’t sent. Try again.');
     allowedFirstPromptOnRoute = { routeKey: startRoute, text: value };
     clickElement(button);
   }
 
-  function fill(value: string): boolean {
+  function fill(value: string, paste = false): boolean {
     if (!privateState().verified) throw new Error('Private mode is not verified.');
     const input = composer();
     if (!input) throw new Error('Just Chat couldn’t find the message box.');
@@ -2725,6 +2750,13 @@ export function createAdapter(
       range.selectNodeContents(input);
       selection?.removeAllRanges();
       selection?.addRange(range);
+      if (paste) {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData('text/plain', value);
+        return !input.dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+        );
+      }
       if (!tryInsertTextCommand(doc, value)) {
         throw new Error('The provider could not accept this draft.');
       }

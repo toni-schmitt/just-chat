@@ -1023,6 +1023,25 @@ void test('route change with delayed DOM replacement does not mix outgoing chat 
   assert.equal(page.snapshot(true).stale, true);
 });
 
+void test('Claude reads every paragraph and code block in the same user turn once', () => {
+  const page = adapter(
+    CLAUDE_ID,
+    `
+    <div data-testid="user-message">
+      <p class="whitespace-pre-wrap">First paragraph.</p>
+      <p class="whitespace-pre-wrap">Run <code>npm test</code> and read the <a href="https://example.org">guide</a>.</p>
+      <pre><code>let count = 2;</code></pre>
+      <button>Edit</button>
+    </div>`,
+  );
+  assert.deepEqual(page.messages(), [
+    {
+      role: 'user',
+      content: 'First paragraph.\n\nRun npm test and read the guide.\n\nlet count = 2;',
+    },
+  ]);
+});
+
 void test('adapter.send allows collapsed multiline echo and short/diverging streaming replies on B', async () => {
   const { document, window } = parseHTML(
     `<html><body>

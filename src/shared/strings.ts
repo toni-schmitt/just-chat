@@ -11,7 +11,7 @@ export function isExactSubmittedMatch(echo: string, draft: string | undefined): 
   return echo === draft || normalized(echo) === normalized(draft);
 }
 
-export function matchesSubmittedText(echo: string, draft: string | undefined): draft is string {
+export function matchesSubmittedText(echo: string, draft: string | undefined): boolean {
   if (!draft || !echo) return false;
   if (isExactSubmittedMatch(echo, draft)) return true;
   const normalized = (text: string): string => text.replace(/\s+/g, ' ').trim();

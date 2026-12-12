@@ -665,6 +665,82 @@ void test('a collapsed provider echo keeps the submitted prompt across updates',
   );
 });
 
+void test('rendered prompts keep their submitted text through a reply and a redraw', () => {
+  const long = 'List these entries.\n' + 'item 123\n'.repeat(2892);
+  for (const [draft, echo] of [
+    ['Run `npm test`.', 'Run npm test.'],
+    ['Open [the guide](https://example.org/start).', 'Open the guide.'],
+    ['Use _one_ *word* **only** ~~today~~.', 'Use one word only today.'],
+    ['Read this.\n\n```js\nlet count = 2;\n```', 'Read this.'],
+    ['Read this.\n```js\nlet count = 2;\n```', 'Read this.'],
+    [
+      'Run `npm test` and use [this](https://example.org)',
+      'Run npm test and use [this](https://example.org)',
+    ],
+    ['# Title\n> quote\nExplain.', 'Title quote Explain.'],
+    [long, long.slice(0, 10240)],
+  ] as const) {
+    const saved = new Map<string, string>();
+    const pair: SnapshotMessage[] = [
+      { role: 'user', turnKey: 'prompt', content: echo },
+      { role: 'assistant', turnKey: 'answer', content: 'Done' },
+    ];
+    restoreSubmittedText(pair, saved, { text: draft, start: 0 }, []);
+    assert.equal(pair[0]?.content, draft);
+    const redraw: SnapshotMessage[] = [
+      { role: 'user', turnKey: 'replacement', content: echo },
+      { role: 'assistant', turnKey: 'answer', content: 'Done' },
+    ];
+    restoreSubmittedText(redraw, saved, null, ['prompt', 'answer'], pair);
+    assert.equal(redraw[0]?.content, draft);
+  }
+});
+
+void test('a continued chat keeps the question when the provider shows only the opening paragraph', () => {
+  const prefix = resumePrefix(newConversation(CLAUDE_ID));
+  const question = 'What does `npm test` run?';
+  const pair: SnapshotMessage[] = [
+    { role: 'user', turnKey: 'prompt', content: prefix.split('\n')[0] ?? '' },
+    { role: 'assistant', turnKey: 'answer', content: 'The test suite.' },
+  ];
+  const submitted = new Map<string, string>();
+  const redraw = structuredClone(pair);
+  restoreSubmittedText(pair, submitted, { text: prefix + question, start: 0 }, []);
+  const saved = mergeSnapshot([], pair, prefix);
+  assert.equal(saved[0]?.content, question);
+  const prompt = redraw[0];
+  assert.ok(prompt);
+  prompt.turnKey = 'replacement';
+  restoreSubmittedText(redraw, submitted, null, ['prompt', 'answer'], saved);
+  assert.equal(mergeSnapshot([], redraw, prefix)[0]?.content, question);
+});
+
+void test('two links with the same label need distinct turns to confirm the second send', () => {
+  const first = 'Open [a link](https://example.org/one)';
+  const second = 'Open [a link](https://example.org/two)';
+  const previous: ChatMessage[] = [
+    { role: 'user', content: first },
+    { role: 'assistant', content: 'Done' },
+  ];
+  const submitted = new Map([['first', first]]);
+  const pending = { text: second, start: 2 };
+  const keys = ['first', 'answer'];
+  const echo: SnapshotMessage = { role: 'user', content: 'Open a link', turnKey: 'second' };
+  const isolated = restoreSubmittedText([echo], submitted, pending, keys, previous);
+  assert.ok(isolated.ambiguous.has(0));
+  assert.equal(submitted.has('second'), false);
+  const full: SnapshotMessage[] = [
+    { ...echo, turnKey: 'first' },
+    { role: 'assistant', content: 'Done', turnKey: 'answer' },
+    echo,
+  ];
+  restoreSubmittedText(full, submitted, pending, keys, previous);
+  assert.deepEqual(
+    full.map(m => m.content),
+    [first, 'Done', second],
+  );
+});
+
 void test('a new provider node can replace a raw echo with a rendered table', () => {
   const draft = 'A reference\n\n| Gesture | Action |\n|---|---|\n| Swipe | Home |';
   const saved = new Map<string, string>();
