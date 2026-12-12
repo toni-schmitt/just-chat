@@ -671,8 +671,8 @@ void test('ChatGPT keeps blank lines, inline code and multiple fences without ed
     CHATGPT_ID,
     `<div data-response-body><div class="markdown">
     <p>Use <code>print</code>.</p>
-    <div data-code-block><div data-code-block-controls><button>Run</button></div>
-      <div class="cm-content" data-language="python">
+    <div data-code-block><div data-code-block-controls><span>Python</span><button>Run</button></div>
+      <div class="cm-content">
         <div class="cm-line"><span hidden>hidden</span>start()</div>
         <div class="cm-line"><br></div><div class="cm-line"><br></div>
         <div class="cm-line">end()<script>ignored()</script></div>
@@ -692,7 +692,7 @@ void test('ChatGPT keeps blank lines, inline code and multiple fences without ed
       { tag: 'p', children: ['Use ', { tag: 'code', children: ['print'] }, '.'] },
       {
         tag: 'pre',
-        children: [{ tag: 'code', language: 'python', children: ['start()\n\n\nend()'] }],
+        children: [{ tag: 'code', language: 'Python', children: ['start()\n\n\nend()'] }],
       },
       { tag: 'pre', children: [{ tag: 'code', language: 'JavaScript', children: ['done()'] }] },
     ],

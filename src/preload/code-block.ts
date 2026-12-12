@@ -81,8 +81,9 @@ export function editorCode(block: Element): CodeBlock | null {
     line => !line.matches(nonCode),
   );
   if (!lines.length) return null;
+  const controls = block.querySelector('[data-code-block-controls]');
   return {
-    language: codeLanguage(editor),
+    language: (codeLanguage(editor) || (controls ? codeText(controls).trim() : '')).slice(0, 40),
     text: lines.map(line => codeText(line).replace(/\n$/, '')).join('\n'),
   };
 }
