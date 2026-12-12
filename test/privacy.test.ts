@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseHTML } from 'linkedom';
-import { mergeSessionMessages, turnOffset } from '../src/desktop/archive.ts';
+import { alignSessionMessages, mergeSessionMessages, turnOffset } from '../src/desktop/archive.ts';
 import { requestDecision } from '../src/desktop/network-policy.ts';
 import {
   createAdapter,
@@ -429,6 +429,56 @@ void test('a new generation identifies a repeat even before the composer clears 
   }
 });
 
+void test('Original view keeps both exchanges when a repeat appears before generation starts', () => {
+  for (const restoreEarlier of [false, true]) {
+    for (const answer of ['Same answer', 'Different answer']) {
+      const { page, first, thread, exchange } = repeatedQuestion();
+      let saved = mergeSessionMessages([], first);
+      let before = first.map(m => m.turnKey ?? null);
+      const capture = () => {
+        const visible = page.messages(true);
+        const keys = visible.map(m => m.turnKey ?? null);
+        const offset = turnOffset(before, keys, saved, visible);
+        const rows = alignSessionMessages(saved, visible, before, keys, offset);
+        saved = mergeSessionMessages(saved, visible, rows);
+        before = rows.map(row =>
+          'source' in row ? (keys[row.source] ?? null) : (before[row.previous] ?? null),
+        );
+        return saved.map(m => m.content);
+      };
+
+      page.observeSend();
+      thread.innerHTML = '<user-query>Same question</user-query>';
+      assert.deepEqual(capture(), ['Same question', 'Same answer']);
+      if (restoreEarlier) {
+        thread.insertAdjacentHTML('afterbegin', exchange);
+        capture();
+      }
+
+      thread.insertAdjacentHTML(
+        'beforeend',
+        `<model-response aria-busy="true"><message-content>${answer}</message-content></model-response>`,
+      );
+      const expected = ['Same question', 'Same answer', 'Same question', answer];
+      assert.deepEqual(capture(), expected);
+      const reply = thread.querySelector('model-response[aria-busy]');
+      assert.ok(reply);
+      reply.removeAttribute('aria-busy');
+      assert.deepEqual(capture(), expected);
+    }
+  }
+});
+
+void test('redrawing the old answer without generation cancels a possible repeat', () => {
+  const { page, first, thread, render, startReply } = repeatedQuestion();
+  page.observeSend();
+  thread.innerHTML = '<user-query>Same question</user-query>';
+  page.messages(true);
+  assert.equal(mergeSessionMessages(first, render()).length, 2);
+  startReply();
+  assert.equal(mergeSessionMessages(first, render()).length, 2);
+});
+
 void test('pressing Enter during an existing reply does not identify a new send', () => {
   const { page, first, input, render, startReply } = repeatedQuestion();
   startReply();
@@ -438,9 +488,11 @@ void test('pressing Enter during an existing reply does not identify a new send'
 });
 
 void test('a send gesture expires before an unrelated generation', t => {
-  const { page, first, render, startReply } = repeatedQuestion();
+  const { page, first, thread, render, startReply } = repeatedQuestion();
   const clock = t.mock.method(Date, 'now', () => 1000);
   page.observeSend();
+  thread.innerHTML = '<user-query>Same question</user-query>';
+  page.messages(true);
   clock.mock.mockImplementation(() => 14000);
   startReply();
   assert.equal(mergeSessionMessages(first, render()).length, 2);

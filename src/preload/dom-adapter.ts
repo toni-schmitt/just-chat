@@ -2221,20 +2221,30 @@ export function createAdapter(
       const index = result.findLastIndex(m => m.role === 'user');
       const message = result[index];
       const node = resultNodes[index];
-      if (node && message && !submission.existing.has(node)) {
+      const { existing, last } = submission;
+      if (node && message && !existing.has(node)) {
         // Clearing the draft doesn't prove the provider accepted it. Look for
         // a prompt after the old last row or a reply that just started.
-        const last = submission.last;
-        const appended = last && resultNodes.slice(0, index).includes(last);
-        if (
+        const preceding = resultNodes.slice(0, index);
+        const appended = last && preceding.includes(last);
+        const matches =
           message.turnKey === keys.get(node) &&
-          matchesRenderedPrompt(message.content, submission.text) &&
-          (appended || generating())
-        ) {
+          matchesRenderedPrompt(message.content, submission.text);
+        // A first send in an empty chat can't be a repeat. Otherwise keep waiting
+        // while a matching prompt is last and no earlier rows have been redrawn.
+        // Changing its key after those rows return can add the same exchange twice.
+        if (matches && (appended || generating())) {
           message.turnKey = `${documentKey}/sent/${String(++sequence)}`;
           keys.set(node, message.turnKey);
+          submission = undefined;
+        } else if (
+          !matches ||
+          !last ||
+          index !== result.length - 1 ||
+          preceding.some(row => !existing.has(row))
+        ) {
+          submission = undefined;
         }
-        submission = undefined;
       }
     }
     if (withKeys) liveNodes = nextNodes;
