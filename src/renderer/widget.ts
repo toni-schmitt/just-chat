@@ -183,7 +183,7 @@ export function paintWidget(
       :host([data-opening-file]) .answer-file{opacity:.65;cursor:progress}
       button:not(.answer-file):not(.jc-copy-btn):not(.jc-diagram-btn):not(.diagram-btn):not(:disabled):hover,[role=button]:not([aria-disabled=true]):hover,[role=tab]:not([aria-disabled=true]):hover{filter:brightness(.94)}
       button:not(:disabled):active,[role=button]:not([aria-disabled=true]):active{transform:scale(.985)}
-      [data-jc-control]:is(button,[role=button],[role=tab],[role=radio]):not(:disabled,[aria-disabled=true]):active{filter:brightness(.8)!important}
+      [data-jc-control]:is(button,[role=button],[role=tab],[role=radio]):not(:disabled,[aria-disabled=true],.jc-diagram-btn):active{filter:brightness(.8)!important}
       [data-jc-default-control]{border-radius:8px!important;border:1px solid var(--jc-outline,var(--border))!important;box-shadow:0 1px 2px var(--shadow)!important;padding:6px 12px!important;font:500 13px/1.35 System,-apple-system,sans-serif!important}
       [data-jc-table] th :is(button,button[data-jc-paper],button[data-jc-default-control]){background:transparent!important;border:0!important;box-shadow:none!important;padding:2px 4px!important;color:var(--muted)!important;font:inherit!important;border-radius:5px!important}
       [data-jc-table] th :is(button,button[data-jc-paper],button[data-jc-default-control]):hover{background:var(--hover)!important;color:var(--text)!important}
