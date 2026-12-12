@@ -66,11 +66,12 @@ export function matchesRenderedPrompt(echo: string, draft: string | undefined): 
     return true;
   };
   const word = /[\p{L}\p{N}_]/u;
+  const multiline = draft.includes('\n');
   const tokens =
-    /^```[^\n]*|`([^`\n]+)`|\[([^[\]\n]+)\]\((https?:\/\/[^\s[\])]+)\)|\*+|_+|~~|^> |^#{1,6} |\n+/gm;
+    /^```[^\n]*|`([^`\n]+)`|\[([^[\]\n]+)\]\((https?:\/\/[^\s[\])]+)\)|^> |(?:^|(?<=^> ))(#{1,6} | {0,3}[-+*] )|\*+|_+|~~|\n+/gm;
   for (let token = tokens.exec(draft); token; token = tokens.exec(draft)) {
     if (!consume(draft.slice(from, token.index))) return false;
-    const [marker, code, label, url] = token;
+    const [marker, code, label, url, linePrefix] = token;
     from = token.index + marker.length;
     if (marker.startsWith('```')) {
       // Skip the entire block, including any literal backticks in the code.
@@ -91,8 +92,11 @@ export function matchesRenderedPrompt(echo: string, draft: string | undefined): 
       if (!consume(marker) && !consume(literal)) return false;
       continue;
     }
-    if (marker === '> ' || marker.startsWith('#')) {
-      consume(marker);
+    // A heading or list item may render independently of its quote marker.
+    // Keep single-line punctuation such as a leading minus sign literal.
+    if (marker === '> ' || linePrefix) {
+      const optional = multiline || marker === '> ' || marker.startsWith('#');
+      if (!consume(marker) && !optional) return false;
       continue;
     }
     if (marker.startsWith('\n')) {

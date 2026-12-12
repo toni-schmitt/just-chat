@@ -740,6 +740,8 @@ void test('rendered prompts keep their submitted text through a reply and a redr
   for (const [draft, echo] of [
     [mixedPrompt, mixedEcho],
     [linkPrompt, linkedURLPrompt],
+    ['Steps:\n- first\n- second', 'Steps:\nfirst\nsecond'],
+    ['Steps:\n* first\n  + `two_words`', 'Steps:\nfirst\ntwo_words'],
     ['Run `npm test`.', 'Run npm test.'],
     ['Rename `my_var_name`', 'Rename my_var_name'],
     ["What does `__name__ == '__main__'` do?", "What does __name__ == '__main__' do?"],
@@ -852,6 +854,10 @@ void test('a different literal or identifier cannot confirm a formatted prompt',
     ['Read **this *word*** now.', 'Read **this word* now.'],
     ['Read ***this* word** now.', 'Read *this word** now.'],
     ['First.\nLast!', 'First.\nLast?'],
+    ['- 3', '3'],
+    ['Steps:\n- first\n- second', 'Steps:\nfirst\nchanged'],
+    ['Steps:\n- x - y', 'Steps:\nx y'],
+    ['Steps:\n- `- keep this`', 'Steps:\nkeep this'],
     ['Read this.\n\n```js\nlet count = 2;\n```', 'Read this.\n\nlet count = 2'],
     ['Use `x` for my_var_name', 'Use x for myvarname'],
     ['Try 2 * 3 * 4', 'Try 2 3 4'],
@@ -862,6 +868,19 @@ void test('a different literal or identifier cannot confirm a formatted prompt',
     assert.equal(prompt.content, echo);
     assert.equal(saved.size, 0);
   }
+});
+
+void test('a continued chat keeps the question when a quoted heading and bullets render', () => {
+  const saved: ChatMessage[] = [{ role: 'user', content: 'Plan\n# Steps\n- first\n- second' }];
+  const question = 'Which comes first?';
+  const text = savedContext(saved, 1) + question;
+  const echo = text.replace('> # Steps\n> - first\n> - second', '> Steps\nfirst\nsecond');
+  const continuation = { text, count: 1, question };
+  assert.deepEqual(mergeSnapshot(saved, [{ role: 'user', content: echo }], continuation).at(-1), {
+    role: 'user',
+    content: question,
+    includedMessages: 1,
+  });
 });
 
 void test('a continued chat matches the question independently of rendered saved messages', () => {
