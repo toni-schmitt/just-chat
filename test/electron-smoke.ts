@@ -219,7 +219,13 @@ export function fixture(provider: ProviderId, signingIn = false): string {
       }
       if (window.received && !isGemini) {
         user.replaceChildren();
-        if (${JSON.stringify(provider === CLAUDE_ID)}) {
+        if (window.fixtureQuotedList) {
+          user.dataset.testid = 'user-message';
+          user.innerHTML = window.fixtureQuotedList;
+        } else if (window.fixtureEscapedQuote) {
+          user.style.whiteSpace = 'pre-wrap';
+          user.textContent = userText.replace(/^>|\x60/gm, '\\\\$&').replaceAll('\\n', '\\n\\n');
+        } else if (${JSON.stringify(provider === CLAUDE_ID)}) {
           for (const paragraph of userText.split('\\n')) {
             const part = document.createElement('p');
             part.className = 'whitespace-pre-wrap';
@@ -4474,7 +4480,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');
   await checkChatGPTProgress(context);
   for (const provider of PROVIDER_IDS) await checkAnswerFormat(provider, context);
-  await checkListContinuation(context, until);
+  for (const provider of PROVIDER_IDS) await checkListContinuation(provider, context, until);
   for (const provider of [CHATGPT_ID, MISTRAL_ID, GEMINI_ID, CLAUDE_ID]) {
     if (provider === CLAUDE_ID || provider === CHATGPT_ID)
       await checkEditorChanges(provider, context);

@@ -1,6 +1,7 @@
 import { answerTags } from '../shared/answer-format.ts';
 import { CHATGPT_ID, CLAUDE_ID, GEMINI_ID, MISTRAL_ID, type ProviderId } from '../shared/ids.ts';
 import { type ProviderStatePayload } from '../shared/ipc.ts';
+import { listText } from '../shared/message-text.ts';
 import { nativeConversationKey } from '../shared/providers.ts';
 import { firstNonEmpty, matchesRenderedPrompt, matchesSubmittedText } from '../shared/strings.ts';
 import {
@@ -1757,6 +1758,15 @@ export function createAdapter(
     }
   }
 
+  function claudeUserBlock(block: Element): string {
+    if (!block.matches('blockquote > ol, blockquote > ul')) return text(block);
+    // Claude renders a quoted list beside the paragraph. innerText alone
+    // loses its start number and the nesting of the items.
+    const hidden = new Set([...block.querySelectorAll('*')].filter(child => !visible(child)));
+    const list = readAnswer({ childNodes: [block] }, answerTags, hidden, new Map())?.[0];
+    return list && typeof list !== 'string' ? listText(list) : text(block);
+  }
+
   function geminiQueryLine(line: Element): string {
     const rendered = text(line);
     // A plain query span keeps the submitted indentation even when Chromium
@@ -1864,13 +1874,13 @@ export function createAdapter(
             contentNode !== node &&
             contentNode.matches('.whitespace-pre-wrap')
           ) {
-            const blocks = '.whitespace-pre-wrap, pre';
+            const blocks = '.whitespace-pre-wrap, pre, blockquote > ol, blockquote > ul';
             content = [...node.querySelectorAll(blocks)]
               .filter(block => {
                 const parent = block.parentElement?.closest(blocks);
                 return visible(block) && (!parent || parent === node || !node.contains(parent));
               })
-              .map(text)
+              .map(claudeUserBlock)
               .join('\n\n');
           }
         }

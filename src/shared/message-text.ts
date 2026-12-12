@@ -20,7 +20,7 @@ function codeBlock(children: AnswerFormatNode[]): string {
   return `${fence}${language}\n${body}${body.endsWith('\n') ? '' : '\n'}${fence}`;
 }
 
-function list(node: AnswerFormatElement): string {
+export function listText(node: AnswerFormatElement): string {
   let number = node.start ?? 1;
   const lines: string[] = [];
   let indent = '';
@@ -66,7 +66,7 @@ function elementText(node: AnswerFormatElement): string {
       return codeBlock(node.children);
     case 'ol':
     case 'ul':
-      return list(node);
+      return listText(node);
     case 'table':
       return table(node.children);
     case 'hr':

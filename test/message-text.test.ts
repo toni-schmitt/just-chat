@@ -12,7 +12,13 @@ import {
 import { Reply } from '../src/desktop/reply.ts';
 import { createAdapter } from '../src/preload/dom-adapter.ts';
 import { savedContext } from '../src/shared/continuation.ts';
-import { CHATGPT_ID, MISTRAL_ID, PROVIDER_IDS, type ProviderId } from '../src/shared/ids.ts';
+import {
+  CHATGPT_ID,
+  CLAUDE_ID,
+  MISTRAL_ID,
+  PROVIDER_IDS,
+  type ProviderId,
+} from '../src/shared/ids.ts';
 import { messageText } from '../src/shared/message-text.ts';
 import { conversationRecordSchema } from '../src/shared/models.ts';
 import { formattedReply, poem, program } from './answer-fixture.ts';
@@ -231,6 +237,52 @@ void test('Gemini can collapse prose list indentation only when every item and t
     assert.deepEqual(mergeSnapshot(saved, pair, continuation).at(-2), {
       role: 'user',
       content: verified ? question : content,
+      includedMessages: verified ? 2 : 0,
+    });
+  }
+});
+
+void test('Claude must show every item in the numbered list inside the quoted history', () => {
+  const saved = [
+    { role: 'user', content: 'Give a short greeting.' },
+    { role: 'assistant', content: 'Apple\n\n3. Banana\n   - Yellow' },
+  ] as const;
+  const question = 'Keep `x` intact. Reply only DONE.';
+  const continuation = { text: savedContext(saved, 2) + question, count: 2, question };
+  const list = '<ol start="3"><li>Banana<ul><li>Yellow</li></ul></li></ol>';
+  for (const markup of [
+    list,
+    '',
+    list.replace('start="3"', 'start="4"'),
+    list.replace('Banana', 'Pear'),
+    list.replace('Yellow', 'Orange'),
+    list.replace('<ul>', '<ul hidden>'),
+  ]) {
+    const [row] = answerPage(
+      CLAUDE_ID,
+      `<div data-testid="user-message">
+      <p class="whitespace-pre-wrap">Earlier conversation (quoted for context)</p>
+      <blockquote><p class="whitespace-pre-wrap">You: Give a short greeting.<br>Assistant: Apple</p>${markup}</blockquote>
+      <p class="whitespace-pre-wrap">My new message<br>Keep <code class="whitespace-pre-wrap">x</code> intact. Reply only DONE.</p>
+      <button>Edit</button>
+    </div>`,
+    ).messages();
+    assert.ok(row?.role === 'user');
+    const verified = markup === list;
+    if (verified)
+      assert.ok(
+        row.content.includes('Apple\n\n3. Banana\n   - Yellow\n\nMy new message'),
+        row.content,
+      );
+    const pair = [
+      { ...row, turnKey: 'first' },
+      { role: 'assistant' as const, turnKey: 'reply', content: 'DONE' },
+    ];
+    restoreSubmittedText(pair, new Map(), continuation, [], [], continuation);
+    assert.equal(pair[0]?.content, verified ? continuation.text : row.content);
+    assert.deepEqual(mergeSnapshot(saved, pair, continuation).at(-2), {
+      role: 'user',
+      content: verified ? question : row.content,
       includedMessages: verified ? 2 : 0,
     });
   }
