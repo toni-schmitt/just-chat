@@ -195,3 +195,10 @@ void test('a nested list beside its parent item keeps the parent numbering', () 
   assert.ok(answer?.role === 'assistant');
   assert.equal(messageText(answer), '10. Apples\n    - Crisp\n    - Sweet\n11. Bananas');
 });
+
+void test('only an explicit true marks an archived reply incomplete', () => {
+  for (const incomplete of [false, null, 'true', 1]) {
+    const row = { role: 'assistant', content: 'Finished' };
+    assert.deepEqual(validateMessages([{ ...row, incomplete }]), [row]);
+  }
+});

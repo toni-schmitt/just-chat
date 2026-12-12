@@ -41,7 +41,7 @@ const rawMessageSchema = z.object({
   includedMessages: includedMessagesSchema.optional(),
   format: z.unknown().optional(),
   hasLiveResult: z.unknown().optional(),
-  incomplete: z.literal(true).optional(),
+  incomplete: z.unknown().optional(),
 });
 
 const rawArchiveRecordSchema = z.object({
@@ -123,7 +123,7 @@ export function validateMessages(messages: unknown, enforceLimits = true): ChatM
         }
       }
     }
-    if (message.incomplete) result.incomplete = true;
+    if (message.incomplete === true) result.incomplete = true;
     if (message.hasLiveResult === true) result.hasLiveResult = true;
     return result;
   });
