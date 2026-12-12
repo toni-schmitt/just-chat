@@ -610,20 +610,31 @@ async function checkInterruptedReplies(
     }
     assert.equal(session.sessionMessages.filter(m => m.content === prompt).length, 1);
   }
-  for (const mode of ['unified', 'original', 'toolbar', 'duplicate', 'interrupted']) {
+  for (const mode of ['unified', 'original', 'toolbar', 'nested', 'duplicate', 'interrupted']) {
     const prompt = 'Stop in ' + mode;
     await send(prompt);
     await writing();
-    if (mode === 'toolbar' || mode === 'duplicate') {
+    const nativeOnly = mode === 'toolbar' || mode === 'nested' || mode === 'duplicate';
+    if (nativeOnly) {
       await evalVoid(
         contents,
         `(() => {
         const stop = document.querySelector('#native-stop');
-        if (${JSON.stringify(mode)} === 'toolbar') {
+        if (${JSON.stringify(mode)} !== 'duplicate') {
           const toolbar = document.createElement('div');
           toolbar.setAttribute('role', 'toolbar');
           document.body.append(toolbar);
-          toolbar.append(stop);
+          if (${JSON.stringify(mode)} === 'nested') {
+            const wrapper = document.createElement('div');
+            wrapper.setAttribute('role', 'button');
+            wrapper.setAttribute('aria-label', stop.getAttribute('aria-label'));
+            if (isChatGPT) wrapper.dataset.testid = 'stop-button';
+            stop.removeAttribute('aria-label');
+            stop.removeAttribute('data-testid');
+            wrapper.append(stop);
+            toolbar.append(wrapper);
+            stop.onclick = () => toolbar.remove();
+          } else toolbar.append(stop);
         } else {
           const duplicate = stop.cloneNode(true);
           duplicate.removeAttribute('id');
@@ -643,7 +654,7 @@ async function checkInterruptedReplies(
         `${provider} keeps writing without clicking a ${mode} button`,
       );
     }
-    if (mode === 'original' || mode === 'toolbar' || mode === 'duplicate') {
+    if (mode === 'original' || nativeOnly) {
       await click('[data-action="view-mode"][data-mode="original"]');
       await until(() => session.panel === 'original', 'Original opens');
       await evalVoid(contents, "document.querySelector('#native-stop').click()");

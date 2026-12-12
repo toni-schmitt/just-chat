@@ -1105,6 +1105,19 @@ void test('a Stop button in a toolbar can signal generation without exposing a c
   assert.equal(adapter.generation(null).stopKey, '');
 });
 
+void test('Original recognizes a click inside a labelled Stop control without exposing it to Unified', () => {
+  const { document, adapter } = create(
+    CLAUDE_ID,
+    `<div role="toolbar">
+       <div role="button" aria-label="Stop response"><button id="inner"></button></div>
+       <button id="other"></button>
+     </div>`,
+  );
+  assert.equal(adapter.isStopEvent(mustSelect(document, '#inner')), true);
+  assert.equal(adapter.isStopEvent(mustSelect(document, '#other')), false);
+  assert.deepEqual(adapter.generation(null), { generating: true, stopKey: '' });
+});
+
 void test('unrelated Stop buttons neither block Send nor receive a reply click', () => {
   for (const provider of [CLAUDE_ID, CHATGPT_ID, MISTRAL_ID, GEMINI_ID]) {
     const { document, adapter } = create(

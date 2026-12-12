@@ -2787,9 +2787,7 @@ export function createAdapter(
 
   function isStopEvent(target: EventTarget | null): boolean {
     // Original view already has a target. Only Unified view must choose a single button.
-    if (!isElement(target)) return false;
-    const button = target.closest('button,[role="button"]');
-    return Boolean(button && generationControls().includes(button));
+    return isElement(target) && generationControls().some(button => button.contains(target));
   }
 
   function stop(key: string, expiresAt: number, expectedRouteKey: string): void {
