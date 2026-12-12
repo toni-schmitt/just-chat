@@ -2692,23 +2692,43 @@ export function createAdapter(
     }
   }
 
+  // Notices can start with an icon or split a sentence across inline elements.
+  // Bound both the walk and the text so wrappers never read an entire transcript.
+  function noticeText(root: Element): string {
+    const first = root.firstChild;
+    if (!first) return '';
+    if (isTextNode(first) && !first.nextSibling) {
+      return first.data.length <= 200 ? cleanUI(first.data) : '';
+    }
+    let remaining = 16;
+    let raw = '';
+    function read(node: Element): boolean {
+      for (const child of node.childNodes) {
+        if (--remaining < 0) return false;
+        if (isTextNode(child)) {
+          if (raw.length + child.data.length > 200) return false;
+          raw += child.data;
+        } else if (
+          isElement(child) &&
+          !child.matches('svg, mat-icon, [hidden], [aria-hidden="true"]') &&
+          !read(child)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }
+    return read(root) ? cleanUI(raw) : '';
+  }
+
   function interrupted(): boolean {
     const notices =
       '[role="alert"], [role="status"], [aria-live], [data-testid*="error" i], [data-test-id*="error" i], simple-snack-bar';
     const retry = provider === GEMINI_ID ? ',button,[role="button"]' : '';
-    const controls = notices + retry;
-    for (const node of doc.querySelectorAll(`${controls}, p, span, div`)) {
+    for (const node of doc.querySelectorAll(`${notices}${retry}, p, span, div`)) {
       if (node.childElementCount > 4) continue;
-      // Only explicit notices and controls need text from nested elements.
-      const first = node.firstChild;
-      const raw =
-        node.childElementCount && node.matches(controls)
-          ? node.textContent
-          : isTextNode(first)
-            ? first.data
-            : '';
-      if (!raw || raw.length > 200) continue;
-      const label = cleanUI(raw);
+      const label = noticeText(node);
+      if (!label) continue;
       const lost =
         /^(?:checking for a response[.…]*|connection interrupted[.\s]+waiting for the complete answer[.…]*|you appear to be offline\b.*)$/i.test(
           label,

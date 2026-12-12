@@ -1001,6 +1001,43 @@ void test('reply notices come from the provider, outside prompts and answer text
   assert.deepEqual(adapter.messages(), [{ role: 'user', content: 'Name a fruit' }]);
 });
 
+void test('reply notices can start with icons and span inline elements without an alert role', () => {
+  for (const [provider, notice] of [
+    [
+      MISTRAL_ID,
+      '<div><svg><title>Offline</title></svg>You appear to be offline. Please try again later.</div>',
+    ],
+    [CHATGPT_ID, '<div>Connection interrupted. <b>Waiting for the complete answer</b></div>'],
+    [CLAUDE_ID, '<p><span>Checking for </span><em>a response…</em></p>'],
+    [GEMINI_ID, '<button><mat-icon>refresh</mat-icon>Try <span>again</span></button>'],
+  ] as const) {
+    const { document, adapter } = create(
+      provider,
+      `
+      <div><span hidden>${notice}</span></div>
+      <div data-message-author-role="assistant"><div class="markdown">${notice}</div></div>
+      <div data-message-author-role="user">${notice}</div>`,
+    );
+    assert.equal(adapter.interrupted(), false, provider);
+    document.body.insertAdjacentHTML('beforeend', notice);
+    assert.equal(adapter.interrupted(), true, provider);
+  }
+});
+
+void test('the notice scan stops before reading an entire conversation wrapper', () => {
+  const { document, adapter } = create(
+    CHATGPT_ID,
+    `<div role="alert"><b>${'<i></i>'.repeat(17)}<i id="end">End</i></b></div>`,
+  );
+  const root = mustSelect(document, 'div');
+  Object.defineProperty(root, 'textContent', { get: () => assert.fail('Read the whole wrapper') });
+  const last = mustSelect(document, '#end');
+  Object.defineProperty(last, 'childNodes', {
+    get: () => assert.fail('Read past the notice budget'),
+  });
+  assert.equal(adapter.interrupted(), false);
+});
+
 void test('a Stop button in a toolbar can signal generation without exposing a click', () => {
   const { adapter } = create(CLAUDE_ID, '<div role="toolbar"><button>Stop response</button></div>');
   assert.equal(adapter.generating(), true);

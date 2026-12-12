@@ -403,12 +403,12 @@ async function checkInterruptedReplies(
 ): Promise<void> {
   const notice =
     provider === CLAUDE_ID
-      ? '<span role="status">Checking for a response…</span>'
+      ? '<span>Checking for <em>a response…</em></span>'
       : provider === CHATGPT_ID
-        ? '<div role="alert">Connection interrupted. Waiting for the complete answer</div>'
+        ? '<div>Connection interrupted. <b>Waiting for the complete answer</b></div>'
         : provider === MISTRAL_ID
-          ? '<div role="alert">You appear to be offline. Please try again later. <button>Retry</button></div>'
-          : '<button>Try again</button>';
+          ? '<div><svg></svg>You appear to be offline. Please try again later. <button>Retry</button></div>'
+          : '<button>Try <span>again</span></button>';
   const stopLabel =
     provider === CHATGPT_ID
       ? 'Stop'
