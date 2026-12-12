@@ -1143,7 +1143,7 @@ export function createChat(
       dots.hidden = !typing;
       updateReplyClock(dots.querySelector('.reply-timer'), busy);
     }
-    const progress = chat.verified && chat.generating ? 'Writing a reply' : 'Waiting for a reply';
+    const progress = wasGenerating ? 'Writing a reply' : 'Waiting for a reply';
     const progressLabel = dots?.querySelector('.reply-label');
     if (progressLabel && progressLabel.textContent !== progress)
       progressLabel.textContent = progress;

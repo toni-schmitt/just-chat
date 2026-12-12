@@ -1762,6 +1762,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       });
       observer.observe(badge, { childList: true });
       observer.observe(status, { childList: true });
+      observer.observe(document.querySelector('#reply-state'), { childList: true });
       window.readStatusChanges = () => { observer.disconnect(); return changes; };
     })()`,
     );
@@ -1825,7 +1826,8 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         !activeSession.sending &&
         evalBool(
           shellContents,
-          `${lockedReply} && document.querySelector('#reply-state').textContent === 'Waiting for a reply'`,
+          `${lockedReply} && document.querySelector('#reply-state').textContent === 'Writing a reply' &&
+           document.querySelector('.reply-label').textContent === 'Writing a reply'`,
         ),
       `${provider} keeps progress when both indicators disappear mid-reply`,
     );
@@ -1854,8 +1856,12 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     assert.ok(elapsedSeconds((await readProgress()).elapsed) > beforeGap);
     assert.deepEqual(
       await evalUnknown(shellContents, 'window.readStatusChanges()'),
-      [['status-label', 'Reply pending']],
-      `${provider} shows no intermediate badge or warning during either update`,
+      [
+        ['status-label', 'Reply pending'],
+        ['reply-state', 'Waiting for a reply'],
+        ['reply-state', 'Writing a reply'],
+      ],
+      `${provider} keeps the badge and reply announcement steady through both updates`,
     );
     await evalVoid(contents, 'window.finishReply(); delete window.holdReply');
     await until(
