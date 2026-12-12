@@ -2192,11 +2192,12 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       "(() => { const i = document.querySelector('#chat-draft'); i.value = 'Next draft'; i.dispatchEvent(new Event('input')); })()",
     );
     const sameModel = `${model} === window.focusedModel`;
-    const lockedReply = (
+    const focusedLock = (
       label: string,
     ) => `${sameModel} && document.activeElement === window.focusedModel &&
-      ${model}.getAttribute('aria-disabled') === 'true' && ${model}.textContent === ${JSON.stringify(label)} &&
-      ${model}.title.includes('reply to finish') && document.querySelector('.composer-menu').hidden &&
+      !${model}.disabled && ${model}.getAttribute('aria-disabled') === 'true' && ${model}.textContent === ${JSON.stringify(label)} &&
+      ${model}.title.includes('reply to finish') && document.querySelector('.composer-menu').hidden`;
+    const lockedReply = (label: string) => `${focusedLock(label)} &&
       document.querySelector('.send-chat').disabled && !document.querySelector('#recover-chat').checkVisibility() &&
       document.querySelector('#chat-status').textContent === '' &&
       document.querySelector('#status-label').textContent === 'Reply pending' &&
@@ -2316,6 +2317,30 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         ['reply-state', 'Writing a reply'],
       ],
       `${provider} keeps the badge and reply announcement steady through both updates`,
+    );
+    await evalVoid(
+      contents,
+      `document.body.insertAdjacentHTML('beforeend', '<div id="offline" role="alert">You’re offline.</div>')`,
+    );
+    await until(
+      () =>
+        activeSession.generating &&
+        evalBool(
+          shellContents,
+          `document.querySelector('#status-label').textContent === 'Offline' &&
+           document.querySelector('.send-chat').disabled && document.querySelector('.typing-row').hidden`,
+        ),
+      `${provider} shows the offline status during the held reply`,
+    );
+    await evalVoid(shellContents, `${model}.click()`);
+    assert.ok(
+      await evalBool(shellContents, focusedLock(changedModel)),
+      `${provider} keeps focus on the locked model while offline during a reply`,
+    );
+    await evalVoid(contents, "document.querySelector('#offline').remove()");
+    await until(
+      () => activeSession.generating && evalBool(shellContents, lockedReply(changedModel)),
+      `${provider} resumes the reply with the same model button focused and locked`,
     );
     await evalVoid(
       contents,

@@ -678,9 +678,9 @@ export function createChat(
   function renderControls(root: Element, separate: boolean): void {
     const host = root.querySelector('.composer-controls');
     if (!(host instanceof HTMLElement) || !chat) return;
-    // Keep the same button through a gap in the provider header. Cached labels
-    // are for the locked reply only, never for a new selection.
-    const replying = writing;
+    // An offline notice can hide reply progress while the provider is still
+    // generating. Keep the button focusable and its last label until the reply ends.
+    const replying = !chat.overlay && (writing || pending || chat.sending || chat.generating);
     if (!replying || chat.controls.some(item => item.kind === 'model')) {
       displayedControls = chat.controls;
     }
@@ -691,14 +691,7 @@ export function createChat(
         : chat.composerReady
           ? [{ kind: 'model', label: 'Model', disabled: true, controlType: 'menu' }]
           : [];
-    const locked =
-      replying ||
-      pending ||
-      chat.sending ||
-      chat.generating ||
-      !providerReady(chat) ||
-      controlBusy ||
-      separate;
+    const locked = replying || !providerReady(chat) || controlBusy || separate;
     if (
       locked ||
       !list.some(
