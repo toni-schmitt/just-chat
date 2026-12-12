@@ -1054,7 +1054,7 @@ void test('unrelated Stop buttons neither block Send nor receive a reply click',
       <div role="menu"><button>Stop generating</button></div>
       <div role="toolbar"><button>Stop</button></div>
       <button>Stop</button>
-      <button aria-label="Stop playback">Stop response</button>`,
+      <button data-testid="stop-button" aria-label="Stop playback">Stop response</button>`,
     );
     for (const button of document.querySelectorAll('button')) {
       button.addEventListener('click', () => assert.fail('Unexpected click'));
@@ -1125,6 +1125,10 @@ void test('Stop only clicks the same enabled provider control on the verified ro
   const stop = () => {
     adapter.stop(key, Date.now() + 1000, 'new');
   };
+  native.setAttribute('data-testid', 'stop-button');
+  native.setAttribute('aria-label', 'Stop playback');
+  assert.throws(stop, /can’t be stopped/);
+  native.setAttribute('aria-label', 'Stop response');
   assert.throws(() => {
     adapter.stop(key, 0, 'new');
   });

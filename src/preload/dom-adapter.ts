@@ -2640,7 +2640,9 @@ export function createAdapter(
     return all('button,[role="button"]').filter(node => {
       if (
         !chrome(node) ||
-        node.closest('a, nav, [role="navigation"], [role="menu"], [role="menubar"]') ||
+        node.closest(
+          'a, nav, [role="link"], [role="navigation"], [role="menu"], [role="menubar"]',
+        ) ||
         isDisabledElement(node) ||
         node.getAttribute('aria-disabled') === 'true'
       )
@@ -2651,10 +2653,10 @@ export function createAdapter(
         text(node),
       ).trim();
       if (/^stop (generating|response|streaming|generation)$/i.test(label)) return true;
+      if (label && !/^stop$/i.test(label)) return false;
       if (node.matches('[data-testid="stop-button"], [data-test-id="stop-button"]')) return true;
       // ChatGPT also uses a bare “Stop” in the prompt form. Elsewhere it could stop playback.
-      if (provider !== CHATGPT_ID || !/^stop$/i.test(label) || node.closest('[role="toolbar"]'))
-        return false;
+      if (provider !== CHATGPT_ID || !label || node.closest('[role="toolbar"]')) return false;
       const input = composer();
       return Boolean(input && node.closest('form')?.contains(input));
     });
