@@ -8,7 +8,7 @@ import {
 } from '../shared/models.ts';
 import { type ProviderConfig } from '../shared/providers.ts';
 import { parseWidgetPayload } from '../shared/widget-constants.ts';
-import { answerBody, chatPage, createChat } from './chat.ts';
+import { answerBody, chatPage, createChat, providerReady } from './chat.ts';
 import { renderHome } from './home.ts';
 import { renderOnboarding, renderProviderList, updateAuthStatus } from './onboarding.ts';
 import { paintWidget, type WidgetHostElement, type WidgetPacket } from './widget.ts';
@@ -26,6 +26,7 @@ const icons: Readonly<Record<string, string>> = {
   'arrow-up-right': '<path d="M7 17 17 7M7 7h10v10"/>',
   arrow: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
   shield: '<path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z"/><path d="m8 12 3 3 5-6"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/>',
   ghost: '<path d="M5 21V10a7 7 0 0 1 14 0v11l-3-2-4 2-4-2-3 2Z"/><path d="M9 10v2m6-2v2"/>',
   reload:
@@ -249,7 +250,37 @@ function archivePage(): string {
   </section>`;
 }
 
-const chatUI = createChat(invoke);
+const chatUI = createChat(invoke, (active, provider, replying, problem) => {
+  if (state?.screen !== 'provider' || state.current !== active) return;
+  const confirmed = active.verified && !replying && !problem && !active.loading;
+  const waitingFor = provider.privateName === 'Temporary' ? 'Temporary Chat' : provider.privateName;
+  const label =
+    problem?.badge ??
+    (replying
+      ? 'Reply pending'
+      : confirmed
+        ? `${provider.privateName} detected`
+        : active.loading
+          ? 'Opening chat'
+          : `Waiting for ${waitingFor}`);
+  if (statusLabel.textContent !== label) {
+    statusLabel.textContent = label;
+    statusIcon.innerHTML = icon(confirmed ? 'shield' : replying ? 'clock' : 'lock');
+  }
+  sessionStatus.classList.toggle('verified', confirmed);
+  sessionStatus.classList.toggle('replying', replying);
+  sessionStatus.title = `${problem?.message ?? (active.verified ? active.evidence : 'Private mode not confirmed')} · Session details and controls`;
+  setHidden(
+    '[data-action="paste-link"]',
+    provider.id !== CLAUDE_ID ||
+      active.verified ||
+      active.loading ||
+      replying ||
+      Boolean(active.overlay) ||
+      Boolean(problem && active.providerIssue !== 'sign-in'),
+    toolbarActions,
+  );
+});
 const workspace = requireHTMLElement('#workspace');
 const chatWorkspace = requireHTMLElement('#chat-workspace');
 chatWorkspace.innerHTML = chatPage();
@@ -772,15 +803,11 @@ function render(next: PublicState): void {
     !archived || next.setup.confirmed.includes(archived.provider),
     toolbarActions,
   );
-  setHidden(
-    '[data-action="paste-link"]',
-    !active || p?.id !== CLAUDE_ID || active.verified || Boolean(active.overlay),
-    toolbarActions,
-  );
+  if (!active) setHidden('[data-action="paste-link"]', true, toolbarActions);
   const prepareBtn = toolbarActions.querySelector('[data-action="prepare"]');
   if (prepareBtn instanceof HTMLButtonElement) {
     prepareBtn.hidden = !active?.needsContext;
-    prepareBtn.disabled = !active?.verified;
+    prepareBtn.disabled = !active || !providerReady(active);
   }
   viewToggle.hidden = !active;
   if (active) {
@@ -796,20 +823,6 @@ function render(next: PublicState): void {
   if (active && p) {
     chatUI.update(active, p);
     if (!active.panel) lastBounds = '';
-    const waitingFor = p.privateName === 'Temporary' ? 'Temporary Chat' : p.privateName;
-    const label = active.overlay
-      ? active.evidence
-      : active.verified
-        ? `${p.privateName} detected`
-        : active.checkingAfterSend
-          ? 'Checking native private mode'
-          : `Waiting for ${waitingFor}`;
-    if (statusLabel.textContent !== label) {
-      statusLabel.textContent = label;
-      statusIcon.innerHTML = icon(active.verified ? 'shield' : 'lock');
-    }
-    sessionStatus.classList.toggle('verified', active.verified);
-    sessionStatus.title = `${active.evidence} · Session details and controls`;
     providerInstruction.textContent = p.instruction;
     providerRetention.textContent = p.retention;
     saveStatus.textContent = active.savedAt

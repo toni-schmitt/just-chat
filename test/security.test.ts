@@ -154,6 +154,11 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
     true,
   );
   assert.equal(
+    providerStatePayloadSchema.safeParse({ verified: false, evidence: '', pageIssue: 'ready' })
+      .success,
+    false,
+  );
+  assert.equal(
     providerStatePayloadSchema.safeParse({ verified: false, evidence: 'x', overlay: 'other' })
       .success,
     false,
