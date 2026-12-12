@@ -479,17 +479,16 @@ void test('Gemini RPC network guard blocks unverified sends and non-temporary pa
       true,
     );
     assert.equal(decision.cancel, true, JSON.stringify(savedPayload));
-    assert.match(decision.reason ?? '', /save this chat to your Gemini history/i);
+    assert.equal(decision.reason, 'Sending was blocked. Check private mode before sending again.');
   }
 
   // batchexecute with explicit saved-history flag is also rejected even when verified
   const savedBatch = formBody([
     [['cOYIDe', JSON.stringify({ save_to_history: true }), null, 'generic']],
   ]);
-  assert.equal(
-    requestDecision(gemini, { url: batchConfigURL, method: 'POST', uploadData: savedBatch }, true)
-      .cancel,
-    true,
+  assert.deepEqual(
+    requestDecision(gemini, { url: batchConfigURL, method: 'POST', uploadData: savedBatch }, true),
+    { cancel: true, reason: 'Just Chat can’t save this chat to your Gemini history.' },
   );
 });
 

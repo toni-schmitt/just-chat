@@ -682,9 +682,19 @@ void test('network guard rejects unverified chat requests and explicitly saved h
               ),
             },
           ]
-        : [{ bytes: Buffer.from('{"is_temporary":false}') }];
+        : [{ bytes: Buffer.from('{"is_temporary":false,"messages":[{"content":"Hello"}]}') }];
     assert.deepEqual(
       requestDecision(providerFor(id), { url, method: 'POST', uploadData: saved }, true),
+      { cancel: true, reason: 'Sending was blocked. Check private mode before sending again.' },
+    );
+    if (id === GEMINI_ID) continue;
+    const history = [{ bytes: Buffer.from('{"save_to_history":true}') }];
+    assert.deepEqual(
+      requestDecision(
+        providerFor(id),
+        { url: new URL('/api/chat/123', url).href, method: 'PATCH', uploadData: history },
+        true,
+      ),
       {
         cancel: true,
         reason: `Just Chat can’t save this chat to your ${providerFor(id).name} history.`,
