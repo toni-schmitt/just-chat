@@ -561,10 +561,14 @@ async function checkInterruptedReplies(
     } else {
       for (const screen of ['home', 'privacy', 'archive'] as const) {
         await dispatch('screen', { screen });
+        await evalVoid(contents, "window.chunk('Line while hidden')");
         await until(
-          () => shell("document.querySelector('.reply-timer').textContent === ''"),
+          () =>
+            session.sessionMessages.at(-1)?.content === 'Line while hidden' &&
+            shell("document.querySelector('.reply-timer').textContent === ''"),
           `${provider} stops the hidden clock on ${screen}`,
         );
+        await evalVoid(contents, "window.chunk('First line')");
         await dispatch('screen', { screen: 'provider' });
         await writing();
       }
@@ -603,6 +607,29 @@ async function checkInterruptedReplies(
   );
   await evalVoid(contents, "document.querySelector('#limit').remove()");
   await until(() => !session.usageLimit, 'provider lifts the usage limit');
+
+  const streaming = 'Recover a partial reply';
+  await evalVoid(contents, 'window.thinkingOnly = false');
+  await send(streaming);
+  await writing();
+  await session.pending;
+  const savedId = session.record.id;
+  contents.forcefullyCrashRenderer();
+  await until(() => session.crashed, 'fixture renderer stopped during the reply');
+  await dispatch('screen', { screen: 'provider' });
+  await problem('The provider page stopped.', streaming);
+  await click('#recover-chat');
+  await until(ready, `${provider} reloads after a partial answer`);
+  await problem('Reply interrupted.', streaming);
+  assert.equal(
+    await evalNumber(contents, "document.querySelector('#messages').children.length"),
+    0,
+  );
+  const archived = (await archive.get(savedId)).messages;
+  assert.deepEqual(
+    archived.slice(-2).map(message => message.content),
+    [streaming, 'First line'],
+  );
 
   await dispatch('new', { provider });
   const fresh = current();
