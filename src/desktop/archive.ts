@@ -291,7 +291,12 @@ function matchesUserEcho(echo: string, draft: string | undefined): draft is stri
   if (echo === resumeIntroduction && draft.startsWith(`${resumeIntroduction}\n\n`)) return true;
   const fence = draft.indexOf('\n```');
   if (fence > 0 && isExactSubmittedMatch(echo, draft.slice(0, fence))) return true;
-  const inline = draft.replace(/`([^`\n]+)`/g, '$1').replace(/(\*\*?|__?|~~)([^*_~\n]+)\1/g, '$2');
+  // Match a whole code span before looking for emphasis. Underscores
+  // inside code or in the middle of an identifier are literal.
+  const inline = draft.replace(
+    /`([^`\n]+)`|(?<![\p{L}\p{N}_])(\*\*?|__?|~~)([^*_`~\n]+)\2(?![\p{L}\p{N}_])/gu,
+    '$1$3',
+  );
   if (inline !== draft && isExactSubmittedMatch(echo, inline)) return true;
   const rendered = inline.replace(/\[([^[\]\n]+)\]\(https?:\/\/[^\s)]+\)/g, '$1');
   return rendered !== inline && isExactSubmittedMatch(echo, rendered);

@@ -669,6 +669,9 @@ void test('rendered prompts keep their submitted text through a reply and a redr
   const long = 'List these entries.\n' + 'item 123\n'.repeat(2892);
   for (const [draft, echo] of [
     ['Run `npm test`.', 'Run npm test.'],
+    ['Rename `my_var_name`', 'Rename my_var_name'],
+    ["What does `__name__ == '__main__'` do?", "What does __name__ == '__main__' do?"],
+    ['Use `x` for my_var_name', 'Use x for my_var_name'],
     ['Open [the guide](https://example.org/start).', 'Open the guide.'],
     ['Use _one_ *word* **only** ~~today~~.', 'Use one word only today.'],
     ['Read this.\n\n```js\nlet count = 2;\n```', 'Read this.'],
