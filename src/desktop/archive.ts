@@ -423,7 +423,6 @@ export function restoreSubmittedText(
   for (const [index, item] of messages.entries()) {
     if (item.role !== 'user' || !item.turnKey) continue;
     const matchesEcho = (draft: string | undefined): draft is string => {
-      if (item.content === draft) return true;
       // Only a known continuation can start with the saved context alone.
       if (
         index === 0 &&
