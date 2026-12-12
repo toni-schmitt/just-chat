@@ -249,6 +249,7 @@ interface ChatProblem {
 function chatProblem(
   issue: CurrentSessionState['providerIssue'],
   name: string,
+  hasMessages: boolean,
 ): ChatProblem | null {
   switch (issue) {
     case 'load':
@@ -260,7 +261,9 @@ function chatProblem(
     case 'connection':
       return {
         badge: 'Request failed',
-        message: `Couldn’t reach ${name}. Check your connection, then reload.`,
+        message: hasMessages
+          ? `Couldn’t reach ${name}. Check your connection. Reloading may open a new chat.`
+          : `Couldn’t reach ${name}. Check your connection, then reload.`,
         reload: true,
       };
     case 'offline':
@@ -1040,7 +1043,7 @@ export function createChat(
             ? `${provider.name} webpage`
             : chat.fileTitle || 'Original answer';
     }
-    const problem = chatProblem(chat.providerIssue, provider.name);
+    const problem = chatProblem(chat.providerIssue, provider.name, chat.count > 0);
     const emptyEl = thread.querySelector('.chat-empty');
     if (emptyEl instanceof HTMLElement) {
       emptyEl.hidden = Boolean(pending || chat.sending || chat.missingMessage);

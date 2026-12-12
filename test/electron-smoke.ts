@@ -776,7 +776,7 @@ async function checkReadiness(
   })()`,
   );
   await until(
-    () => status('Check your connection', 'Reload provider'),
+    () => status('Reloading may open a new chat', 'Reload provider'),
     `${provider} loses connection after an exchange`,
   );
   await reload();
@@ -788,7 +788,8 @@ async function checkReadiness(
       state().current?.missingMessage === 'Follow-up' &&
       evalBool(
         shell,
-        "!document.querySelector('#edit-missing').hidden && document.querySelector('#shell-notice').hidden",
+        `!document.querySelector('#edit-missing').hidden && document.querySelector('#shell-notice').hidden &&
+         document.querySelector('#chat-status').textContent.includes('Reload opened a new chat')`,
       ),
     `${provider} keeps the follow-up available after an empty reload`,
   );
