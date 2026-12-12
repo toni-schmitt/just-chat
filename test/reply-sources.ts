@@ -8,6 +8,9 @@ import { type UntilFn } from './inline-result.ts';
 const widget = "document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot";
 const unified = "document.querySelector('#view-toggle [data-mode=unified]').click()";
 const reference = 'https://example.org/orders';
+const prose =
+  '<td>Delivery is available on weekdays. Please call the front desk before leaving the package.</td>';
+const comparisons = [2, 3].map(count => `<table><tr>${prose.repeat(count)}</tr></table>`).join('');
 const orders = `<table>
   <thead><tr><th>Date</th><th>Customer</th><th>Product</th><th>Quantity</th><th>Unit price</th><th>Discount</th><th>Tax</th><th>Total</th><th>Status</th><th>Notes</th></tr></thead>
   <tbody><tr><td>12/11/2026</td><td>Woodbridge</td><td>Headphones</td><td>4</td><td>$350.00</td><td>10%</td><td>$63.00</td><td>$1,323.00</td><td>Dispatched</td><td>The customer requested delivery on Monday. Leave the package with the front desk before noon.</td></tr></tbody>
@@ -37,7 +40,7 @@ export async function checkReplySources(
           ? `<div class="table-block-component"><response-element><table-block><div class="table-block new-table-style compact-tables"><div class="table-content-wrapper"><div class="table-content">${orders}</div></div></div></table-block></response-element></div>`
           : orders;
       const summary = '<table><tr><th>Quantity</th><td>4</td></tr></table>';
-      const body = `<div class="markdown">${table}${summary}${citation}</div>`;
+      const body = `<div class="markdown">${table}${summary}${comparisons}${citation}</div>`;
       const answer =
         provider === GEMINI_ID
           ? `<model-response><message-content>${body}</message-content></model-response>`
@@ -63,6 +66,7 @@ export async function checkReplySources(
           shellContents,
           `(() => {
         const wrap = document.querySelector('.chat-thread .chat-table');
+        wrap.parentElement.style.width = '702px';
         wrap.scrollLeft = 100;
         const lines = selector => {
           const range = document.createRange();
@@ -71,13 +75,35 @@ export async function checkReplySources(
         };
         const notes = wrap.querySelector('td:last-child').clientWidth;
         const summary = document.querySelectorAll('.chat-thread .chat-table')[1];
-        return wrap.scrollLeft > 0 && lines('th:nth-child(4)') === 1 && lines('td:nth-child(5)') === 1
+        return wrap.clientWidth === 702 && wrap.scrollLeft > 0 && lines('th:nth-child(4)') === 1 && lines('td:nth-child(5)') === 1
           && notes >= 240 && notes < 480 && lines('td:last-child') <= 4
           && summary.scrollWidth === summary.clientWidth
           && wrap.parentElement.scrollWidth <= wrap.parentElement.clientWidth;
       })()`,
         ),
         `${provider} scrolls inside the table, keeps Quantity and $350.00 intact and gives notes room to wrap`,
+      );
+      for (const count of [2, 3]) {
+        assert.ok(
+          await evalBool(
+            shellContents,
+            `(() => {
+            const wrap = document.querySelectorAll('.chat-thread .chat-table')[${String(count)}];
+            const cells = [...wrap.querySelectorAll('td')];
+            return wrap.clientWidth === 702 && wrap.scrollWidth === wrap.clientWidth &&
+              cells.length === ${String(count)} && cells.every(cell => {
+                const range = document.createRange();
+                range.selectNodeContents(cell);
+                return range.getClientRects().length > 1;
+              });
+          })()`,
+          ),
+          `${provider} wraps ${String(count)} prose columns without scrolling at 702px`,
+        );
+      }
+      await evalVoid(
+        shellContents,
+        "document.querySelector('.chat-thread .chat-table').parentElement.style.removeProperty('width')",
       );
       opened.length = 0;
       await evalVoid(
