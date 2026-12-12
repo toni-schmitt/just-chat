@@ -672,6 +672,17 @@ void test('rendered prompts keep their submitted text through a reply and a redr
     ['Rename `my_var_name`', 'Rename my_var_name'],
     ["What does `__name__ == '__main__'` do?", "What does __name__ == '__main__' do?"],
     ['Use `x` for my_var_name', 'Use x for my_var_name'],
+    ['Run **`npm test`** now.', 'Run npm test now.'],
+    ['Run **`npm test`** now.', 'Run **npm test** now.'],
+    ['*run `x` now*', 'run x now'],
+    ['**bold**text and in*line*word', 'boldtext and inlineword'],
+    ['**`my_var_name`**next to `__name__`', 'my_var_namenext to __name__'],
+    ['*`**literal**` and `a*b*c`*', '**literal** and a*b*c'],
+    ['Keep `1` and **`0`**.', 'Keep 1 and 0.'],
+    [
+      'Read `[sample](https://example.org)` and [guide](https://example.org)',
+      'Read [sample](https://example.org) and guide',
+    ],
     ['Open [the guide](https://example.org/start).', 'Open the guide.'],
     ['Use _one_ *word* **only** ~~today~~.', 'Use one word only today.'],
     ['Read this.\n\n```js\nlet count = 2;\n```', 'Read this.'],
@@ -696,6 +707,21 @@ void test('rendered prompts keep their submitted text through a reply and a redr
     ];
     restoreSubmittedText(redraw, saved, null, ['prompt', 'answer'], pair);
     assert.equal(redraw[0]?.content, draft);
+  }
+});
+
+void test('a different literal or identifier cannot confirm a formatted prompt', () => {
+  for (const [draft, echo] of [
+    ['Read `[sample](https://example.org)`', 'Read sample'],
+    ['Print `**name**`', 'Print name'],
+    ['Use `x` for my_var_name', 'Use x for myvarname'],
+    ['Try 2 * 3 * 4', 'Try 2 3 4'],
+  ] as const) {
+    const saved = new Map<string, string>();
+    const prompt: SnapshotMessage = { role: 'user', turnKey: 'prompt', content: echo };
+    restoreSubmittedText([prompt], saved, { text: draft, start: 0 }, []);
+    assert.equal(prompt.content, echo);
+    assert.equal(saved.size, 0);
   }
 });
 

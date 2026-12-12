@@ -669,7 +669,7 @@ async function checkFormattedDelivery(
         const user = document.createElement('div');
         user.dataset.messageAuthorRole = 'user';
         user.style.whiteSpace = 'pre-wrap';
-        user.textContent = draft.length > 10240 ? draft.slice(0, 10240) : draft.replace(/\x60/g, '').replace('[guide](https://example.org)', 'guide');
+        user.textContent = draft.length > 10240 ? draft.slice(0, 10240) : draft.replace(/[\x60*]/g, '').replace('[guide](https://example.org)', 'guide');
         window.finishSend = () => {
           if (window.replaceTurns) {
             root.replaceChildren();
@@ -765,6 +765,8 @@ async function checkFormattedDelivery(
   }
   // Mistral only verifies private mode on its temporary page, which has no chat ID.
   if (provider !== MISTRAL_ID) await delayed(formatted);
+  await send('Run **`npm test`** now. Keep **bold**text.');
+  await check();
   if (provider === CLAUDE_ID) {
     const code = 'Rename `my_var_name`';
     await send(code);

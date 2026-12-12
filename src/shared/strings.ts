@@ -33,13 +33,21 @@ export function matchesSubmittedText(echo: string, draft: string | undefined): b
 // contain the whole draft, and a label alone cannot identify a chat.
 export function matchesRenderedPrompt(echo: string, draft: string): boolean {
   if (matchesSubmittedText(echo, draft)) return true;
-  // Match a whole code span before looking for emphasis. Underscores
-  // inside code or in the middle of an identifier are literal.
-  const inline = draft.replace(
-    /`([^`\n]+)`|(?<![\p{L}\p{N}_])(\*\*?|__?|~~)([^*_`~\n]+)\2(?![\p{L}\p{N}_])/gu,
-    '$1$3',
-  );
-  if (inline !== draft && isExactSubmittedMatch(echo, inline)) return true;
+  // Keep code literal while matching emphasis around it and links beside it.
+  const spans: string[] = [];
+  const masked = draft.replace(/`([^`\n]+)`/g, (_match: string, code: string) => {
+    const index = spans.length;
+    spans.push(code);
+    return '`' + String(index) + '`';
+  });
+  const restoreCode = (text: string): string =>
+    text.replace(/`(\d+)`/g, (match: string, index: string) => spans[Number(index)] ?? match);
+  if (spans.length && isExactSubmittedMatch(echo, restoreCode(masked))) return true;
+  // Asterisks can touch a word. Underscores inside identifiers are literal.
+  const inline = masked
+    .replace(/(\*\*?|~~)(?!\s)([^*~\n]+)(?<!\s)\1/g, '$2')
+    .replace(/(?<![\p{L}\p{N}_])(__?)(?!\s)([^_\n]+)(?<!\s)\1(?![\p{L}\p{N}_])/gu, '$2');
+  if (inline !== masked && isExactSubmittedMatch(echo, restoreCode(inline))) return true;
   const rendered = inline.replace(/\[([^[\]\n]+)\]\(https?:\/\/[^\s)]+\)/g, '$1');
-  return rendered !== inline && isExactSubmittedMatch(echo, rendered);
+  return rendered !== inline && isExactSubmittedMatch(echo, restoreCode(rendered));
 }
