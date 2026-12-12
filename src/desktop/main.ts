@@ -3940,7 +3940,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
             documentVersion: target.documentVersion,
             ...(source.length !== rawMessages.length
               ? {}
-              : anchor !== undefined
+              : splicedAssistants > 0 && anchor !== undefined
                 ? { offset: anchor, replaceCount: source.length + splicedAssistants }
                 : { rows }),
           }

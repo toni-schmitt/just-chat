@@ -464,6 +464,56 @@ async function checkRepeatedReplyControls({
   assert.deepEqual((await archive.get(id)).messages, complete);
 }
 
+async function checkSavedRepeat({
+  dispatch,
+  current,
+}: Pick<SmokeContext, 'dispatch' | 'current'>): Promise<void> {
+  await dispatch('new', { provider: GEMINI_ID });
+  const session = current();
+  assert.ok(session);
+  const { contents } = session;
+  const id = session.record.id;
+  await until(
+    () => session.verified && session.composerReady,
+    'Gemini opens before saving a repeat',
+  );
+  const prompt = '<user-query>Same</user-query>';
+  const pair = prompt + '<model-response><message-content>OK</message-content></model-response>';
+  await evalVoid(
+    contents,
+    `document.querySelector('#messages').innerHTML = '${pair.repeat(2)}${prompt}'`,
+  );
+  await until(() => session.record.messages.length === 5, 'five rows before the final reply');
+  await session.pending;
+  // A known reply and a fresh pair look like three contiguous rows from the
+  // middle of the saved chat. The new pair actually finishes the last turn.
+  await evalVoid(
+    contents,
+    `(() => {
+    const root = document.querySelector('#messages');
+    root.replaceChildren(root.children[1]);
+    root.insertAdjacentHTML('beforeend', '${pair}');
+  })()`,
+  );
+  await until(
+    () => session.record.messages.length === 6 && Boolean(session.liveKeys[5]),
+    'saved the last repeat',
+  );
+  await session.pending;
+  // Make the entire saved conversation visible without accepting a new snapshot.
+  // A read must recognize the six rows the desktop just acknowledged.
+  await evalVoid(
+    contents,
+    `(() => {
+    document.querySelector('#temp-off-wrap').remove();
+    document.querySelector('#sidebar-temp').remove();
+    document.querySelector('#messages').innerHTML = '${pair.repeat(3)}';
+  })()`,
+  );
+  await until(() => !session.verified, 'stop accepting new snapshots');
+  assert.equal((await dispatch('read', { id })).messages.length, 6);
+}
+
 async function checkReload(
   provider: ProviderId,
   {
@@ -1084,6 +1134,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   );
 
   await checkRepeatedReplyControls({ dispatch, current, archive });
+  await checkSavedRepeat({ dispatch, current });
   results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');
   for (const provider of [CHATGPT_ID, MISTRAL_ID, GEMINI_ID, CLAUDE_ID]) {
     await checkReload(provider, { dispatch, current, state, archive, shellContents });
