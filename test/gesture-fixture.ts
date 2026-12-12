@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { nativeImage } from 'electron';
 import type { SmokeContext } from '../src/desktop/test-hooks.ts';
 import { CHATGPT_ID } from '../src/shared/ids.ts';
 import { evalBool, evalVoid } from './eval-helpers.ts';
@@ -25,8 +27,8 @@ export async function checkGestureFixture(context: SmokeContext, until: UntilFn)
     <style>button[aria-pressed=true] { background: #1f1f1f; color: white }</style>
     <button aria-pressed="true">Left edge</button>
     <button aria-pressed="false" style="width:260px;text-align:left"><span>Right edge</span></button>
-    <p>Left edge selected</p>
-    <div style="height:1300px">Phone</div><p>Practice</p>
+    <div style="height:1300px">Phone</div>
+    <p>Left edge selected</p><p>Practice</p>
     <script>
       const [left, right] = document.querySelectorAll("button");
       right.onclick = () => {
@@ -88,7 +90,19 @@ export async function checkGestureFixture(context: SmokeContext, until: UntilFn)
     if (event.isTrusted && event.composedPath().some(el => el.classList?.contains('widget-content'))) window.gestureClicked = true;
   }, { capture: true, once: true })`,
   );
-  await checkGesture(context, 10000);
+  const folder = path.join(context.developmentRoot, 'tooling', 'verification');
+  const output = {
+    label: path.join(folder, 'fixture-gesture-label.png'),
+    context: path.join(folder, 'fixture-gesture-context.png'),
+  };
+  await checkGesture(context, 10000, output);
+  const label = nativeImage.createFromPath(output.label).getSize();
+  const group = nativeImage.createFromPath(output.context).getSize();
+  assert.ok(label.width > 0 && label.height > 0);
+  assert.ok(
+    group.width > 260 && group.height > label.height * 2 && group.height < 160,
+    `Only the controls and distant status are saved: ${JSON.stringify({ label, group })}`,
+  );
   assert.ok(await highlighted('Right'), 'Right edge stays highlighted after scrolling');
   assert.ok(await evalBool(shell, 'window.gestureClicked'), 'trusted click on the projection');
   assert.ok(

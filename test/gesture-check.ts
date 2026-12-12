@@ -1,11 +1,11 @@
 import { writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
-import type { WebContents } from 'electron';
+import type { NativeImage, WebContents } from 'electron';
 import { z } from 'zod';
 import type { PrivateCheckContext } from '../src/desktop/test-hooks.ts';
 import type { CurrentSessionState } from '../src/shared/models.ts';
-import { evalBool, evalSchema, evalVoid } from './eval-helpers.ts';
+import { errorMessage, evalBool, evalSchema, evalVoid } from './eval-helpers.ts';
 
 export function gestureReplyIssue(
   chat: Pick<CurrentSessionState, 'messages' | 'generating' | 'sending' | 'replyStatus'> | null,
@@ -30,7 +30,8 @@ const controls = `
   const find = side => buttons.find(el => el.innerText?.toLowerCase().replace(/\\s+/g, ' ').includes(side + ' edge'));
   const left = find('left'), right = find('right');
   const lines = [...root?.children ?? []].flatMap(el => (el.innerText || '').split('\\n')).map(line => line.trim());
-  const selected = lines.some(line => /^right edge (?:is )?selected[.!]?$/i.test(line));
+  const rightStatus = /^right edge (?:is )?selected[.!]?$/i;
+  const selected = lines.some(line => rightStatus.test(line));
   const initial = lines.some(line => /^left edge (?:is )?selected[.!]?$/i.test(line));
 `;
 
@@ -147,7 +148,88 @@ async function locateButton(shell: WebContents, timeout: number, returning = fal
   );
 }
 
-export async function checkGestureContrast(shell: WebContents, output?: string): Promise<void> {
+interface GestureOutput {
+  label: string;
+  context: string;
+}
+
+// The status can be below a tall diagram. Capture two tight rows of the projected
+// guide so the evidence never needs a screenshot of the conversation or window.
+async function captureGestureRow(
+  shell: WebContents,
+  row: 'buttons' | 'status',
+): Promise<NativeImage> {
+  const script = `(() => {
+    ${controls}
+    if (!left || !right || !selected || initial) return null;
+    let boxes = [left.getBoundingClientRect(), right.getBoundingClientRect()];
+    if (${JSON.stringify(row)} === 'status') {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let status;
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (rightStatus.test(node.textContent.trim()) && visible(node.parentElement)) {
+          status = node;
+          break;
+        }
+      }
+      // A status split across spans needs its enclosing element.
+      status ??= [...root.querySelectorAll('*')].reverse().find(el =>
+        visible(el) && rightStatus.test(el.innerText?.trim()));
+      if (!status) return null;
+      const range = document.createRange();
+      range.selectNodeContents(status);
+      boxes = [range.getBoundingClientRect()];
+    }
+    const s = slot.closest('.chat-scroll'), clip = s.getBoundingClientRect(), widget = host.getBoundingClientRect();
+    const x = Math.floor(Math.min(...boxes.map(b => b.left))), y = Math.floor(Math.min(...boxes.map(b => b.top)));
+    const end = Math.ceil(Math.max(...boxes.map(b => b.right))), bottom = Math.ceil(Math.max(...boxes.map(b => b.bottom)));
+    if (y < clip.top || bottom > clip.bottom) {
+      s.scrollTop += (y + bottom - clip.top - clip.bottom) / 2;
+      return null;
+    }
+    if (x < Math.floor(widget.left) || end > Math.ceil(widget.right) || y < Math.floor(widget.top) || bottom > Math.ceil(widget.bottom)
+      || x < clip.left || end > clip.right || end <= x || bottom <= y) return null;
+    for (const px of [x + 0.5, (x + end) / 2, end - 0.5]) {
+      for (const py of [y + 0.5, (y + bottom) / 2, bottom - 0.5]) {
+        if (document.elementFromPoint(px, py) !== host) return null;
+      }
+    }
+    return { x, y, width: end - x, height: bottom - y };
+  })()`;
+  const measure = () => evalSchema(shell, script, rect.nullable());
+  const bounds = await stable(measure, `Could not isolate the gesture ${row} in the transcript.`);
+  const image = await shell.capturePage(bounds);
+  if (image.isEmpty() || !isDeepStrictEqual(bounds, await measure()))
+    throw new Error(`The gesture ${row} moved during capture.`);
+  return image;
+}
+
+async function saveGestureContext(shell: WebContents, output: string): Promise<void> {
+  const buttons = await captureGestureRow(shell, 'buttons');
+  const status = await captureGestureRow(shell, 'status');
+  const width = Math.max(buttons.getSize().width, status.getSize().width);
+  const height = buttons.getSize().height + status.getSize().height;
+  const pixels = Buffer.alloc(width * height * 4);
+  let top = 0;
+  for (const image of [buttons, status]) {
+    const size = image.getSize();
+    const data = image.toBitmap({ scaleFactor: 1 });
+    const stride = size.width * 4;
+    if (data.length !== stride * size.height) throw new Error('Unexpected gesture capture scale.');
+    for (let y = 0; y < size.height; y++) {
+      data.copy(pixels, (top + y) * width * 4, y * stride, (y + 1) * stride);
+    }
+    top += size.height;
+  }
+  const { nativeImage } = await import('electron');
+  await writeFile(output, nativeImage.createFromBitmap(pixels, { width, height }).toPNG());
+}
+
+export async function checkGestureContrast(
+  shell: WebContents,
+  output?: GestureOutput,
+): Promise<void> {
   await locateButton(shell, 10000, true);
   let evidence: Buffer | undefined;
   const sample = await stable(async () => {
@@ -169,12 +251,20 @@ export async function checkGestureContrast(shell: WebContents, output?: string):
     if (output) evidence = shot.toPNG();
     return { button, darkest, brightest };
   }, 'The painted gesture label did not settle.');
-  if (output && evidence) await writeFile(output, evidence);
+  const failures: string[] = [];
   if (sample.button.contrast < 4.5)
-    throw new Error(`Selected gesture label has low contrast: ${String(sample.button.contrast)}`);
-  if (sample.brightest - sample.darkest < 65) {
-    throw new Error(`Selected label blends into its painted button: ${JSON.stringify(sample)}`);
+    failures.push(`Selected gesture label has low contrast: ${String(sample.button.contrast)}`);
+  if (sample.brightest - sample.darkest < 65)
+    failures.push(`Selected label blends into its painted button: ${JSON.stringify(sample)}`);
+  if (output && evidence) {
+    try {
+      await writeFile(output.label, evidence);
+      await saveGestureContext(shell, output.context);
+    } catch (error: unknown) {
+      failures.push(`Could not save gesture evidence: ${errorMessage(error)}`);
+    }
   }
+  if (failures.length) throw new Error(failures.join('\n'));
 }
 
 const positionSchema = z.object({
@@ -236,7 +326,7 @@ export async function checkGesture(
   { shellContents: shell, dispatch }: Pick<PrivateCheckContext, 'shellContents' | 'dispatch'>,
   // ChatGPT can finish the text minutes before controls replace the placeholder.
   timeout = 210000,
-  output?: string,
+  output?: GestureOutput,
 ): Promise<void> {
   const button = await locateButton(shell, timeout);
   if (!button.initial || button.selected)

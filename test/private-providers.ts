@@ -58,7 +58,10 @@ async function verifyGesture(context: PrivateCheckContext): Promise<void> {
   await waitFor(() => current()?.panel === 'inline', 15000, 'The inline result did not appear.');
   const output = path.join(context.developmentRoot, 'tooling', 'verification');
   await mkdir(output, { recursive: true });
-  await checkGesture(context, undefined, path.join(output, 'live-chatgpt-gesture.png'));
+  await checkGesture(context, undefined, {
+    label: path.join(output, 'live-chatgpt-gesture.png'),
+    context: path.join(output, 'live-chatgpt-gesture-context.png'),
+  });
 }
 
 async function submit(shell: WebContents, text: string): Promise<void> {
