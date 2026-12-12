@@ -835,8 +835,21 @@ async function checkInterruptedReplies(
     !document.querySelector('.saved-context').hidden &&
     !document.querySelector('.saved-context pre').textContent`),
   );
-  await evalVoid(resumePage, 'window.received = []; window.holdReply = true');
+  await evalVoid(
+    resumePage,
+    'window.received = []; window.holdSend = true; window.holdReply = true',
+  );
   await click('.send-chat');
+  await until(
+    async () =>
+      resumed.sending &&
+      (await evalBool(resumePage, 'window.received.length === 1')) &&
+      shell(`document.querySelector('#reply-state').textContent === 'Waiting for a reply' &&
+        !document.querySelector('.reply-activity') &&
+        document.querySelectorAll('.saved-copy .chat-turn').length === ${String(archived.length)}`),
+    `${provider} waits for the recovered question without attaching activity to saved turns`,
+  );
+  await evalVoid(resumePage, 'window.resumeSend()');
   await until(
     () =>
       resumed.generating &&

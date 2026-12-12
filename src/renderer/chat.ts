@@ -458,6 +458,12 @@ export function createChat(
   ): HTMLDetailsElement | null {
     if (!chat || !provider) return null;
     const promptIndex = displayed.findLastIndex(message => message.role === 'user');
+    // Saved turns belong to the History section. Wait for a live question
+    // before placing its activity row in the new chat.
+    if (chat.baselineCount && promptIndex < chat.baselineCount) {
+      stopActivity(false);
+      return null;
+    }
     if (activeActivity && (activeActivity.promptIndex !== promptIndex || !busy)) {
       stopActivity(displayed[activeActivity.promptIndex + 1]?.role === 'assistant');
     }
