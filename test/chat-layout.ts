@@ -24,6 +24,7 @@ const toolbarFits = `(() => {
 export async function checkChatLayout(
   { win, shellContents: shell, state, dispatch }: SmokeContext,
   until: Wait,
+  shellErrors: readonly string[],
 ): Promise<void> {
   const [width, height] = win.getSize();
   assert.ok(width && height);
@@ -221,6 +222,11 @@ export async function checkChatLayout(
       await evalVoid(
         shell,
         'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))',
+      );
+      assert.deepEqual(
+        shellErrors,
+        [],
+        `${provider} renderer errors after folding and shortening a prompt`,
       );
       show([eight, { role: 'assistant', content: long }, { role: 'user', content: long }], {
         ...noSteps,

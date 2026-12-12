@@ -4266,7 +4266,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   );
   await capture('home.png');
   results.push('Desktop home renders with four native-mode provider choices.');
-  await checkChatLayout(context, until);
+  await checkChatLayout(context, until, shellErrors);
   assert.deepEqual(shellErrors, [], 'chat layout must leave the renderer console clear');
   results.push(
     'All four providers passed checks for the dark emblem, mixed text direction, prompt folding, selection, reply progress and steps.',
