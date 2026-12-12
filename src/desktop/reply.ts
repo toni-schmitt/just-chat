@@ -35,6 +35,27 @@ export class Reply {
     return !this.status && (this.active || this.settling !== undefined);
   }
 
+  // A new send can start generating before its prompt appears. Until then
+  // the last archived answer belongs to the previous exchange.
+  updateIncomplete(messages: readonly ChatMessage[]): boolean {
+    const last = messages.at(-1);
+    if (!this.hasAnswer || last?.role !== 'assistant') return false;
+    const incomplete = this.status !== 'complete';
+    let changed = Boolean(last.incomplete) !== incomplete;
+    if (incomplete) last.incomplete = true;
+    else delete last.incomplete;
+    // Some providers split one answer into several streamed rows.
+    for (let i = messages.length - 2; i >= 0; i--) {
+      const fragment = messages[i];
+      if (fragment?.role !== 'assistant') break;
+      if (fragment.incomplete) {
+        delete fragment.incomplete;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   get recovery(): string {
     return this.status && this.status !== 'complete' ? this.prompt : '';
   }

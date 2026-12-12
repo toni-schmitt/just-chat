@@ -1,4 +1,7 @@
+import { messageText } from './message-text.ts';
 import { MAX_CONVERSATION_MESSAGES, MAX_CONVERSATION_TEXT, type ChatMessage } from './models.ts';
+
+export const CONTINUATION_HEADER = 'Earlier conversation (quoted for context)';
 
 export function savedContext(messages: readonly ChatMessage[], count: number): string {
   if (!Number.isInteger(count) || count < 0 || count > messages.length) {
@@ -8,10 +11,10 @@ export function savedContext(messages: readonly ChatMessage[], count: number): s
   const lines = messages
     .slice(-count)
     .map(
-      ({ role, content }) =>
-        `> ${role === 'user' ? 'You' : 'Assistant'}: ${content.replace(/\r\n?|\n/g, '\n> ')}`,
+      message =>
+        `> ${message.role === 'user' ? 'You' : 'Assistant'}: ${messageText(message).replace(/\r\n?|\n/g, '\n> ')}`,
     );
-  return `Earlier conversation (quoted for context)\n${lines.join('\n')}\nMy new message\n`;
+  return `${CONTINUATION_HEADER}\n${lines.join('\n')}\nMy new message\n`;
 }
 
 export function continuationLabel(included: number): string {

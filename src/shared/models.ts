@@ -81,6 +81,7 @@ export interface AssistantMessage {
   content: string;
   format?: AnswerFormatNode[];
   hasLiveResult?: true;
+  incomplete?: true;
 }
 
 export type ChatMessage = UserMessage | AssistantMessage;
@@ -240,6 +241,7 @@ const rawChatMessageSchema = z.discriminatedUnion('role', [
     content: z.string(),
     format: z.unknown().optional(),
     hasLiveResult: z.literal(true).optional(),
+    incomplete: z.literal(true).optional(),
   }),
 ]);
 
@@ -261,6 +263,7 @@ const chatMessageSchema: z.ZodType<ChatMessage> = rawChatMessageSchema.transform
         return z.NEVER;
       }
     }
+    if (item.incomplete) message.incomplete = true;
     if (item.hasLiveResult === true) message.hasLiveResult = true;
     return message;
   },

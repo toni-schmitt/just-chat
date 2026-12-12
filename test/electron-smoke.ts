@@ -15,6 +15,7 @@ import {
 } from 'electron';
 import { z } from 'zod';
 import { newConversation } from '../src/desktop/archive.ts';
+import { messageText } from '../src/shared/message-text.ts';
 import { savedContext } from '../src/shared/continuation.ts';
 import { readAppearance } from '../src/desktop/appearance.ts';
 import {
@@ -54,6 +55,7 @@ import {
 import { checkSavedChats } from './history-check.ts';
 import { editInlineResult, readInlineResult } from './inline-result.ts';
 import { checkComposerCycle, checkOptionsKeyboard } from './keyboard-check.ts';
+import { checkListContinuation } from './list-continuation.ts';
 import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
 import { checkChatLayout, checkContinuedChat, checkReadingPosition } from './chat-layout.ts';
 import { checkTranscriptNotices, observeNotices } from './notice-check.ts';
@@ -199,8 +201,18 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         document.querySelector('#private-label')?.removeAttribute('hidden');
         const body = document.createElement('div'); body.className = 'query-text';
         const sr = document.createElement('h5'); sr.className = 'cdk-visually-hidden'; sr.textContent = 'You said ' + userText;
-        const line = document.createElement('p'); line.className = 'query-text-line'; line.textContent = userText;
-        body.append(sr, line);
+        body.append(sr);
+        for (const value of window.fixtureQueryLines ? userText.split('\\n') : [userText]) {
+          const line = document.createElement('p');
+          line.className = 'query-text-line';
+          if (window.fixtureQueryLines) line.style.whiteSpace = window.fixtureQueryLines;
+          if (window.fixtureQueryLines === 'normal') {
+            const span = document.createElement('span');
+            span.textContent = value;
+            line.append(span);
+          } else line.textContent = value;
+          body.append(line);
+        }
         user.append(body);
       } else if (sharedTurn) {
         root.classList.add('thread-scroll-container');
@@ -213,7 +225,13 @@ export function fixture(provider: ProviderId, signingIn = false): string {
       }
       if (window.received && !isGemini) {
         user.replaceChildren();
-        if (${JSON.stringify(provider === CLAUDE_ID)}) {
+        if (window.fixtureQuotedList) {
+          user.dataset.testid = 'user-message';
+          user.innerHTML = window.fixtureQuotedList;
+        } else if (window.fixtureEscapedQuote) {
+          user.style.whiteSpace = 'pre-wrap';
+          user.textContent = userText.replace(/^>|\x60/gm, '\\\\$&').replaceAll('\\n', '\\n\\n');
+        } else if (${JSON.stringify(provider === CLAUDE_ID)}) {
           for (const paragraph of userText.split('\\n')) {
             const part = document.createElement('p');
             part.className = 'whitespace-pre-wrap';
@@ -472,7 +490,7 @@ const stringArraySchema = z.array(z.string());
 
 async function checkInterruptedReplies(
   provider: ProviderId,
-  { dispatch, current, state, archive, shellContents }: SmokeContext,
+  { dispatch, current, state, archive, shellContents, developmentRoot }: SmokeContext,
 ): Promise<void> {
   const notice =
     provider === CLAUDE_ID
@@ -538,7 +556,13 @@ async function checkInterruptedReplies(
   assert.ok(session);
   const { contents } = session;
   const ready = () => session.verified && session.composerReady && !session.loading;
-  await until(ready, `${provider} is ready for interruptions`);
+  await until(
+    () =>
+      ready() &&
+      shell(`document.querySelector('#chat-draft')?.checkVisibility() &&
+        document.querySelector('#chat-status')?.textContent === ''`),
+    `${provider} renders the ready composer before the first interruption test`,
+  );
   await evalVoid(
     contents,
     `
@@ -617,6 +641,8 @@ async function checkInterruptedReplies(
       await evalVoid(contents, 'window.disconnect()');
     }
     await problem(interrupted, prompt);
+    const interruptedAnswer = (await dispatch('read', { id: session.record.id })).messages.at(-1);
+    assert.ok(interruptedAnswer?.role === 'assistant' && interruptedAnswer.incomplete);
     await evalVoid(contents, "window.chunk('Buffered line')");
     await until(
       () => state().current?.messages.at(-1)?.content === 'Buffered line',
@@ -639,6 +665,8 @@ async function checkInterruptedReplies(
     }
     await evalVoid(contents, "window.chunk('Last line')");
     await complete('Last line');
+    const recovered = (await dispatch('read', { id: session.record.id })).messages.at(-1);
+    assert.ok(recovered?.role === 'assistant' && !recovered.incomplete);
     if (prompt === 'Follow-up question') {
       const alert =
         provider === CHATGPT_ID || provider === CLAUDE_ID
@@ -668,6 +696,47 @@ async function checkInterruptedReplies(
     }
     assert.equal(session.sessionMessages.filter(m => m.content === prompt).length, 1);
   }
+  await evalVoid(contents, 'window.thinkingOnly = true');
+  const pending = 'Stop before the first line';
+  await send(pending);
+  await until(
+    () => Boolean(state().current?.stopKey && session.record.messages.at(-1)?.content === pending),
+    'provider starts an answer without text',
+  );
+  const save = dialog.showSaveDialog.bind(dialog);
+  const filePath = path.join(developmentRoot, `${provider}-pending.md`);
+  try {
+    dialog.showSaveDialog = () => Promise.resolve({ canceled: false, filePath });
+    for (const phase of ['writing', 'interrupted', 'stopped']) {
+      if (phase === 'interrupted') {
+        await evalVoid(contents, 'window.disconnect(true)');
+        await until(
+          () => state().current?.replyStatus === 'interrupted',
+          `${provider} reports an interruption before the first line`,
+        );
+      } else if (phase === 'stopped') {
+        await click('#stop-reply');
+        await problem('Reply stopped.', pending);
+      }
+      assert.equal(
+        (await dispatch('export', { id: session.record.id })).notice,
+        'Chat exported as Markdown with an incomplete reply.',
+      );
+      assert.ok(
+        (await readFile(filePath, 'utf8'))
+          .trimEnd()
+          .endsWith(pending + '\n\n## Reply\n\n[Incomplete reply]'),
+      );
+      assert.equal(session.record.messages.at(-1)?.role, 'user');
+    }
+  } finally {
+    dialog.showSaveDialog = save;
+  }
+  await evalVoid(
+    contents,
+    "document.querySelector('#notice').remove(); window.thinkingOnly = false",
+  );
+
   for (const mode of ['unified', 'original', 'toolbar', 'nested', 'duplicate', 'interrupted']) {
     const prompt = 'Stop in ' + mode;
     const holdFollowUp = mode === 'original';
@@ -801,6 +870,8 @@ async function checkInterruptedReplies(
       await click('#stop-reply');
     }
     await problem('Reply stopped.', prompt);
+    const stopped = (await dispatch('read', { id: session.record.id })).messages.at(-1);
+    assert.ok(stopped?.role === 'assistant' && stopped.incomplete);
     assert.equal(session.sessionMessages.at(-1)?.content, 'First line');
     assert.ok(!(await evalBool(contents, "Boolean(document.querySelector('#native-stop'))")));
     assert.equal(await evalNumber(contents, 'window.unrelatedStops'), 0);
@@ -1166,7 +1237,7 @@ async function checkRepeatedReplyControls({
 
 async function checkAnswerFormat(
   provider: ProviderId,
-  { dispatch, current, historyView, shellContents, developmentRoot }: SmokeContext,
+  { dispatch, current, state, historyView, shellContents, developmentRoot }: SmokeContext,
 ): Promise<void> {
   await dispatch('new', { provider });
   const session = current();
@@ -1180,11 +1251,68 @@ async function checkAnswerFormat(
     `${provider} opens before checking formatting`,
   );
   const question = '<div data-message-author-role="user">Write a poem and a program.</div>';
+  const start = question + formattedReply(provider).replace('Footprints', 'In progress');
   await evalVoid(
     contents,
-    `document.querySelector('#messages').innerHTML = ${JSON.stringify(question + formattedReply(provider))}`,
+    `
+    document.querySelector('#messages').innerHTML = ${JSON.stringify(start)};
+    document.body.insertAdjacentHTML('beforeend', '<button id="stop" class="send-button stop" aria-label="${provider === GEMINI_ID ? 'Stop response' : 'Stop generating'}"></button>');
+  `,
   );
-  await until(() => session.record.messages.length === 2, `${provider} receives the program`);
+  await until(
+    () => session.generating && session.record.messages.length === 2,
+    `${provider} starts the program`,
+  );
+  const copy = () =>
+    evalSchema(
+      shellContents,
+      `(() => {
+    const values = [];
+    const clipboard = navigator.clipboard;
+    const write = clipboard.writeText;
+    try {
+      clipboard.writeText = async value => values.push(value);
+      document.querySelector('.chat-code .chat-copy').click();
+      document.querySelector('.answer-actions .chat-copy').click();
+      return values;
+    } finally { clipboard.writeText = write; }
+  })()`,
+      stringArraySchema,
+    );
+  const filePath = path.join(developmentRoot, `${provider}.md`);
+  const save = dialog.showSaveDialog.bind(dialog);
+  try {
+    for (const finish of [false, true]) {
+      dialog.showSaveDialog = async () => {
+        await evalVoid(
+          contents,
+          `
+          document.querySelector('#messages p').innerHTML = document.querySelector('#messages p').innerHTML.replace('In progress', 'Footprints');
+          if (${String(finish)}) document.querySelector('#stop').remove();
+        `,
+        );
+        if (finish)
+          await until(
+            () => session.reply.status === 'complete',
+            `${provider} finishes during export`,
+          );
+        return { canceled: false, filePath };
+      };
+      const result = await dispatch('export', { id });
+      assert.equal(
+        result.notice,
+        finish
+          ? 'Chat exported as Markdown.'
+          : 'Chat exported as Markdown with an incomplete reply.',
+      );
+      const exported = await readFile(filePath, 'utf8');
+      assert.ok(exported.includes(poem));
+      assert.equal(exported.includes('[Incomplete reply]'), !finish);
+      if (!finish) assert.ok((await copy())[1]?.startsWith('[Incomplete reply]'));
+    }
+  } finally {
+    dialog.showSaveDialog = save;
+  }
   assert.equal(await evalString(contents, "document.querySelector('#messages p').innerText"), poem);
   const checkBody = async (selector: string): Promise<void> => {
     await until(
@@ -1219,35 +1347,19 @@ async function checkAnswerFormat(
     );
   };
   await checkBody('.chat-thread');
-  const copied = await evalSchema(
-    shellContents,
-    `(() => {
-    const values = [];
-    const clipboard = navigator.clipboard;
-    const write = clipboard.writeText;
-    try {
-      clipboard.writeText = async value => values.push(value);
-      document.querySelector('.chat-code .chat-copy').click();
-      document.querySelector('.answer-actions .chat-copy').click();
-      return values;
-    } finally { clipboard.writeText = write; }
-  })()`,
-    stringArraySchema,
-  );
+  const copied = await copy();
   assert.equal(copied[0], program);
   const saved = await dispatch('read', { id });
-  const answer = saved.messages[1]?.content;
-  assert.ok(answer && answer.includes(poem) && answer.includes(program));
+  const reply = saved.messages[1];
+  assert.ok(reply?.role === 'assistant' && !reply.hasLiveResult);
+  const answer = messageText(reply);
   assert.equal(copied[1], answer);
-  const filePath = path.join(developmentRoot, `${provider}.md`);
-  const save = dialog.showSaveDialog.bind(dialog);
-  try {
-    dialog.showSaveDialog = () => Promise.resolve({ canceled: false, filePath });
-    await dispatch('export', { id });
-    assert.ok((await readFile(filePath, 'utf8')).includes(answer));
-  } finally {
-    dialog.showSaveDialog = save;
-  }
+  assert.ok(answer.includes(poem));
+  assert.ok(answer.includes('3. Apples\n   - Crisp texture\n4. Bananas'));
+  assert.match(answer, /\| Fruit \| Colour \|\n\| --- \| --- \|/);
+  assert.ok(answer.toLowerCase().includes('```python\n' + program + '\n```'));
+  assert.doesNotMatch(answer, /Run|Copy|Incomplete reply/);
+  assert.ok((await readFile(filePath, 'utf8')).includes('## Reply\n\n' + answer));
   // A real control in the same response switches the whole reply to the
   // inline view. Its projected code must still use the same lines.
   await evalVoid(
@@ -1305,6 +1417,44 @@ async function checkAnswerFormat(
     '0',
     'reading the saved reply does not include it in the new chat',
   );
+  const resumed = current();
+  assert.ok(resumed);
+  await chooseContext(shellContents, 1);
+  const preview = await evalString(
+    shellContents,
+    'document.querySelector(".saved-context pre").textContent',
+  );
+  assert.ok(preview.includes(answer.replaceAll('\n', '\n> ')));
+  await evalVoid(resumed.contents, "window.received = []; window.fixtureReply = 'Received'");
+  if (provider === GEMINI_ID)
+    await evalVoid(resumed.contents, "window.fixtureQueryLines = 'pre-wrap'");
+  if (provider === CLAUDE_ID) await useClaudeParagraphs(resumed.contents, 1);
+  const followUp = 'Show  another example.';
+  await dispatch('send', {
+    id,
+    text: followUp,
+    context: { sessionId: resumed.sessionId, count: 1 },
+  });
+  await until(
+    () => !resumed.delivery && resumed.record.messages.length === 4,
+    `${provider} continues with the formatted answer`,
+  );
+  assert.deepEqual(await evalSchema(resumed.contents, 'window.received', stringArraySchema), [
+    preview + followUp,
+  ]);
+  assert.equal(resumed.deliveryIssue, '');
+  assert.equal(state().current?.missingMessage, '', `${provider} does not offer a false edit`);
+  if (provider === GEMINI_ID) {
+    assert.equal(
+      resumed.lastRawSnapshotTranscript?.[0]?.[1],
+      preview.replace(/^> $/gm, '>') + followUp,
+    );
+  }
+  assert.deepEqual(resumed.record.messages[2], {
+    role: 'user',
+    content: followUp,
+    includedMessages: 1,
+  });
 }
 
 async function checkChatGPTProgress({
@@ -1781,6 +1931,10 @@ async function checkFormattedDelivery(
         ),
       `${provider} shows the submitted text without a resend prompt`,
     );
+    // The mixed continuation below quotes completed answers. A direct test
+    // dispatch can otherwise send again while the previous reply is settling.
+    if (scenario === 'mixed')
+      await until(() => session.reply.status === 'complete', 'Claude finishes the quoted answer');
     await session.pending;
     assert.deepEqual(
       (await archive.get(record.id)).messages.map(m => m.content),
@@ -3096,6 +3250,8 @@ async function checkLateClaudeReload({
   await interrupted.show();
   assert.equal(interrupted.session.record.id, interrupted.id);
   assert.equal(interrupted.session.reply.status, 'interrupted');
+  const restoredAnswer = interrupted.session.record.messages.at(-1);
+  assert.ok(restoredAnswer?.role === 'assistant' && restoredAnswer.incomplete);
   assert.equal(interrupted.session.reply.recovery, question);
   await until(
     () =>
@@ -3725,7 +3881,7 @@ async function checkDrafts(provider: ProviderId, context: SmokeContext): Promise
     );
     assert.match(
       await evalString(shellContents, 'document.querySelector("#context-note").textContent'),
-      /Files, formatting/,
+      /Files and interactive controls/,
     );
     await select(count);
     const added = savedContext(saved, count);
@@ -4363,6 +4519,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   await checkGestureFixture(context, until);
   await checkReplySources(context, until);
   for (const provider of PROVIDER_IDS) await checkAnswerFormat(provider, context);
+  for (const provider of PROVIDER_IDS) await checkListContinuation(provider, context, until);
   for (const provider of [CHATGPT_ID, MISTRAL_ID, GEMINI_ID, CLAUDE_ID]) {
     if (provider === CLAUDE_ID || provider === CHATGPT_ID)
       await checkEditorChanges(provider, context);

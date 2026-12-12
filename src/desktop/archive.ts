@@ -3,6 +3,7 @@ import { constants as fsConstants } from 'node:fs';
 import { chmod, mkdir, open, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import { messageText } from '../shared/message-text.ts';
 import { continuationLabel } from '../shared/continuation.ts';
 import { validateFormat } from '../shared/answer-format.ts';
 import {
@@ -40,6 +41,7 @@ const rawMessageSchema = z.object({
   includedMessages: includedMessagesSchema.optional(),
   format: z.unknown().optional(),
   hasLiveResult: z.unknown().optional(),
+  incomplete: z.unknown().optional(),
 });
 
 const rawArchiveRecordSchema = z.object({
@@ -123,6 +125,7 @@ export function validateMessages(messages: unknown, enforceLimits = true): ChatM
         }
       }
     }
+    if (message.incomplete === true) result.incomplete = true;
     if (message.hasLiveResult === true) result.hasLiveResult = true;
     return result;
   });
@@ -148,6 +151,88 @@ export interface Continuation {
   readonly count: number;
 }
 
+// Claude can keep a bullet in a paragraph or render the list as its own block.
+// Keep the quote depth and every item, including the original list numbers.
+function claudeNestedQuote(prefix: string, renderLists: boolean): string | undefined {
+  const lines = prefix.split('\n');
+  const body: string[] = [];
+  let previousQuote = '';
+  let previousList = false;
+  let hasList = false;
+  for (const raw of lines.slice(1, -2)) {
+    if (!raw.startsWith('> ')) return undefined;
+    const line = raw.slice(2);
+    const marks = /^(?:> ?)+/.exec(line)?.[0] ?? '';
+    const quote = marks.replaceAll(' ', '').replaceAll('>', '> ');
+    let value = line.slice(marks.length);
+    const marker = quote && /^([-*+]|\d+[.)]) /.exec(value)?.[1];
+    if (marker) hasList = true;
+    const list = renderLists && Boolean(marker);
+    if ((quote !== previousQuote || list !== previousList) && body.at(-1)) body.push('');
+    if (list && marker) {
+      const bullet = marker.length === 1 ? '-' : marker.slice(0, -1) + '.';
+      value = bullet + value.slice(marker.length);
+    }
+    body.push(quote + value);
+    previousQuote = quote;
+    previousList = list;
+  }
+  return hasList ? [lines[0], '', ...body, '', lines.at(-2), ''].join('\n') : undefined;
+}
+
+// These layouts only identify the quoted part of a known continuation.
+// Check the new question separately from any changes to the quoted history.
+function matchesReflowedContext(echo: string, { text, question }: Continuation): boolean {
+  const prefix = text.slice(0, -question.length);
+  const matches = (quote: string): boolean =>
+    echo.startsWith(quote) && matchesRenderedPrompt(echo.slice(quote.length), question);
+
+  // Mistral escapes the quote marks and backticks and separates paragraphs.
+  if (echo.includes('\n\n\\> ')) {
+    const mistralEcho = (value: string): string =>
+      value.replace(/^>|`/gm, '\\$&').replaceAll('\n', '\n\n');
+    const quote = mistralEcho(prefix);
+    if (!echo.startsWith(quote)) return false;
+    const tail = echo.slice(quote.length);
+    return tail === question || tail === mistralEcho(question);
+  }
+  if (prefix.includes('\n> >') && !prefix.includes('`') && !prefix.includes('~~~')) {
+    for (const renderLists of [false, true]) {
+      const quote = claudeNestedQuote(prefix, renderLists);
+      if (quote && matches(quote)) return true;
+    }
+  }
+  // Inline code in the question also disables whitespace folding for the full prompt.
+  if (!text.includes('`')) return false;
+  // Gemini can collapse the quote into one paragraph.
+  if (matches(prefix.replace(/\s+/g, ' '))) return true;
+  const lines = prefix.split('\n');
+  // Gemini trims the end of each query line and can fold the indentation
+  // before a nested list marker. Keep quoted code and the question separate.
+  const trimmed = lines.map(line => line.trimEnd()).join('\n');
+  if (matches(trimmed)) return true;
+  if (
+    !prefix.includes('`') &&
+    !prefix.includes('~~~') &&
+    matches(trimmed.replace(/^> {2,}(?=(?:-|\d+\.) )/gm, '> '))
+  )
+    return true;
+  // Claude can put each line in a separate paragraph or render the quote and its code.
+  if (matches(lines.map(line => line.trim().replace(/\s+/g, ' ')).join('\n\n'))) return true;
+
+  const body: string[] = [];
+  let fence = '';
+  for (const raw of lines.slice(1, -2)) {
+    if (!raw.startsWith('> ')) return false;
+    const line = raw.slice(2);
+    const opening = /^(`{3,})[\w+#.-]*$/.exec(line)?.[1];
+    if (!fence && opening) fence = opening;
+    else if (fence && line === fence) fence = '';
+    else body.push(line);
+  }
+  return !fence && matches([lines[0], '', ...body, '', lines.at(-2), ''].join('\n'));
+}
+
 // Keep the provider's full text for matching live turns. Only the local copy
 // replaces the quoted history with the question and a link to the preceding rows.
 export function mergeSnapshot(
@@ -159,7 +244,11 @@ export function mergeSnapshot(
   const messages = validateMessages(snapshot, false);
   const first = messages[0];
   if (baseline.length && first?.role === 'user') {
-    if (continuation && matchesRenderedPrompt(first.content, continuation.text)) {
+    if (
+      continuation &&
+      (matchesRenderedPrompt(first.content, continuation.text) ||
+        matchesReflowedContext(first.content, continuation))
+    ) {
       first.content = continuation.question;
       first.includedMessages = continuation.count;
     } else {
@@ -178,7 +267,7 @@ export function markdown(conversation: ConversationRecord): string {
           message.role === 'user' && message.includedMessages !== undefined
             ? `## ${continuationLabel(message.includedMessages)}\n\n`
             : '';
-        return `${boundary}## ${message.role === 'user' ? 'You' : 'Reply'}\n\n${message.content}\n`;
+        return `${boundary}## ${message.role === 'user' ? 'You' : 'Reply'}\n\n${messageText(message)}\n`;
       })
       .join('\n')
   );
@@ -386,14 +475,16 @@ export function restoreSubmittedText(
   for (const [index, item] of messages.entries()) {
     if (item.role !== 'user' || !item.turnKey) continue;
     const matchesEcho = (draft: string | undefined): draft is string => {
-      // Only a known continuation can start with the saved context alone.
-      if (
-        index === 0 &&
-        continuation?.count &&
-        draft === continuation.text &&
-        item.content === draft.slice(0, draft.indexOf('\n'))
-      )
-        return true;
+      if (index === 0 && continuation?.count && draft === continuation.text) {
+        // A header alone can confirm prose, but lists need visible items even inside blockquotes.
+        if (item.content === draft.slice(0, draft.indexOf('\n'))) {
+          const prefix = draft.slice(0, -continuation.question.length);
+          return !/^> (?:(?:You|Assistant): )?[ \t]*(?:>[ \t]*)*(?:[-*+]|\d+[.)])(?:[ \t]|$)/m.test(
+            prefix,
+          );
+        }
+        if (matchesReflowedContext(item.content, continuation)) return true;
+      }
       return matchesUserEcho(item.content, draft);
     };
     let draft = submitted.get(item.turnKey);
@@ -601,6 +692,16 @@ export function turnOffset(
   return undefined;
 }
 
+// Provider snapshots carry no local completion state. Keep it on matched
+// replies when the provider redraws earlier turns during a follow-up.
+type AlignedRow = SnapshotRow & { incomplete?: true };
+
+function sourceRow(source: number, previous?: ChatMessage): AlignedRow {
+  return previous?.role === 'assistant' && previous.incomplete
+    ? { source, incomplete: true }
+    : { source };
+}
+
 // A viewport can contain holes in the middle as well as at either end. Keep the
 // source of each row so the transcript, turn keys and live controls stay aligned.
 export function alignSessionMessages(
@@ -609,8 +710,8 @@ export function alignSessionMessages(
   previousKeys: readonly (string | null)[] = previous.map(m => m.turnKey ?? null),
   keys: readonly (string | null)[] = snapshot.map(m => m.turnKey ?? null),
   anchoredOffset?: number,
-): SnapshotRow[] {
-  const rows: SnapshotRow[] = [];
+): AlignedRow[] {
+  const rows: AlignedRow[] = [];
   let cursor = 0;
   const retainUntil = (end: number): void => {
     while (cursor < end) rows.push({ previous: cursor++ });
@@ -625,7 +726,7 @@ export function alignSessionMessages(
       (saved, i) => saved.role === snapshot[i]?.role && saved.content === snapshot[i].content,
     )
   ) {
-    return snapshot.map((_, source) => ({ source }));
+    return snapshot.map((_, source) => sourceRow(source, previous[source]));
   }
 
   // A text match can preserve the transcript without identifying a live control.
@@ -642,7 +743,7 @@ export function alignSessionMessages(
       keys[source] !== previousKeys[at] &&
       saved.content === snapshot[source]?.content &&
       repeated(saved);
-    rows.push(ambiguous ? { previous: at } : { source });
+    rows.push(ambiguous ? { previous: at } : sourceRow(source, saved));
   };
   // The last prompt may have been saved before the provider redrew the page
   // with its reply. Reserve that exchange before inferring a contiguous offset
@@ -750,7 +851,7 @@ export function alignSessionMessages(
     // A repeated prompt on a reused node may have been matched by text on an earlier scroll.
     if (saved.role === 'user' && key?.includes('/node/') && repeated(saved)) continue;
     mergeUntil(i, at);
-    rows.push({ source: i });
+    rows.push(sourceRow(i, saved));
     source = i + 1;
     cursor = at + 1;
   }
@@ -767,12 +868,12 @@ export function alignSessionMessages(
 // arrive in that same snapshot, so the finished reply may be in the middle.
 // Keep the original row indices for live controls and the save acknowledgement.
 export function chatGPTReplyRows(
-  rows: SnapshotRow[],
+  rows: AlignedRow[],
   previous: readonly ChatMessage[],
   previousKeys: readonly (string | null)[],
   source: readonly SnapshotMessage[],
   anchor?: number,
-): { rows: SnapshotRow[]; removed: number[] } {
+): { rows: AlignedRow[]; removed: number[] } {
   const positions = uniquePositions(previousKeys);
   const fragments = new Set<number>();
   for (const row of rows) {
@@ -815,7 +916,7 @@ export function chatGPTReplyRows(
 export function mergeSessionMessages(
   previous: readonly ChatMessage[],
   snapshot: readonly SnapshotMessage[],
-  alignment?: number | readonly SnapshotRow[],
+  alignment?: number | readonly AlignedRow[],
   enforceLimits = true,
 ): ChatMessage[] {
   const rows =
@@ -823,7 +924,13 @@ export function mergeSessionMessages(
       ? alignSessionMessages(previous, snapshot, undefined, undefined, alignment)
       : alignment;
   return validateMessages(
-    rows.map(row => ('source' in row ? snapshot[row.source] : previous[row.previous])),
+    rows.map(row => {
+      if ('previous' in row) return previous[row.previous];
+      const message = snapshot[row.source];
+      return row.incomplete && message?.role === 'assistant'
+        ? { ...message, incomplete: true }
+        : message;
+    }),
     enforceLimits,
   );
 }
@@ -851,6 +958,7 @@ function serializeArchiveRecord(record: ConversationRecord): {
         ? {
             role: 'assistant',
             content: message.content,
+            ...(message.incomplete ? { incomplete: true } : {}),
             ...(message.hasLiveResult ? { hasLiveResult: true } : {}),
           }
         : message,

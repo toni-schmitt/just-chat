@@ -1,6 +1,8 @@
 import { answerTags } from '../shared/answer-format.ts';
+import { CONTINUATION_HEADER } from '../shared/continuation.ts';
 import { CHATGPT_ID, CLAUDE_ID, GEMINI_ID, MISTRAL_ID, type ProviderId } from '../shared/ids.ts';
 import { type ProviderStatePayload } from '../shared/ipc.ts';
+import { listText } from '../shared/message-text.ts';
 import { nativeConversationKey } from '../shared/providers.ts';
 import { firstNonEmpty, matchesRenderedPrompt, matchesSubmittedText } from '../shared/strings.ts';
 import {
@@ -1066,6 +1068,9 @@ export function createAdapter(
     return (
       diagrams ||
       candidates(root, 'button, [role="button"]').some(button => {
+        // Mistral wraps each column name in a sort button. Keep its text.
+        if (provider === MISTRAL_ID && button.matches('table.rich-table thead th > button'))
+          return false;
         const label = firstNonEmpty(
           button.getAttribute('aria-label'),
           getElementTitle(button),
@@ -1754,6 +1759,46 @@ export function createAdapter(
     }
   }
 
+  function claudeUserBlock(block: Element, context: Element | null): string {
+    let value = text(block);
+    if (block.matches('blockquote > ol, blockquote > ul')) {
+      // innerText loses the list's start number and the nesting of the items.
+      const hidden = new Set([...block.querySelectorAll('*')].filter(child => !visible(child)));
+      const list = readAnswer({ childNodes: [block] }, answerTags, hidden, new Map())?.[0];
+      if (list && typeof list !== 'string') value = listText(list);
+    }
+    if (!value || !context?.contains(block)) return value;
+    // The continuation adds the outer quote. Keep the saved inner quotes.
+    let prefix = '';
+    for (
+      let parent = block.parentElement;
+      parent && parent !== context;
+      parent = parent.parentElement
+    ) {
+      if (parent.localName === 'blockquote') prefix += '> ';
+    }
+    return prefix ? prefix + value.replaceAll('\n', '\n' + prefix) : value;
+  }
+
+  function geminiQueryLine(line: Element): string {
+    const rendered = text(line);
+    // A plain query span keeps the submitted indentation even when Chromium
+    // displays just one space. Never substitute hidden text or other markup.
+    const span = line.firstChild;
+    if (
+      !rendered.startsWith('>') ||
+      line.localName !== 'p' ||
+      !isElement(span) ||
+      span.localName !== 'span' ||
+      span.nextSibling ||
+      !visible(span)
+    )
+      return rendered;
+    const leaf = span.firstChild;
+    if (!isTextNode(leaf) || leaf.nextSibling || !leaf.data.startsWith('> ')) return rendered;
+    return leaf.data.replace(/[ \t]+/g, ' ').trimEnd() === rendered ? leaf.data : rendered;
+  }
+
   function snapshot(withKeys = false): CapturedSnapshot {
     const routeKey = updateRouteKey();
     const nodes = messageNodes();
@@ -1818,7 +1863,7 @@ export function createAdapter(
         if (provider === GEMINI_ID) {
           const queryLines = [...node.querySelectorAll('.query-text-line')]
             .filter(visible)
-            .map(text)
+            .map(geminiQueryLine)
             .filter(Boolean);
           if (queryLines.length) {
             content = queryLines.join('\n');
@@ -1846,13 +1891,16 @@ export function createAdapter(
             contentNode !== node &&
             contentNode.matches('.whitespace-pre-wrap')
           ) {
-            const blocks = '.whitespace-pre-wrap, pre';
+            const next = contentNode.nextElementSibling;
+            const context =
+              content === CONTINUATION_HEADER && next?.localName === 'blockquote' ? next : null;
+            const blocks = '.whitespace-pre-wrap, pre, blockquote > ol, blockquote > ul';
             content = [...node.querySelectorAll(blocks)]
               .filter(block => {
                 const parent = block.parentElement?.closest(blocks);
                 return visible(block) && (!parent || parent === node || !node.contains(parent));
               })
-              .map(text)
+              .map(block => claudeUserBlock(block, context))
               .join('\n\n');
           }
         }
@@ -1915,6 +1963,14 @@ export function createAdapter(
       // Some replies place a named visual between two Markdown blocks.
       // Keep its provider-supplied title in the transcript and exported text.
       const omit = activityRoots(liveRoot);
+      // ChatGPT can show Run before the first line of code arrives.
+      if (provider === CHATGPT_ID) {
+        for (const toolbar of liveRoot.querySelectorAll('[data-code-block-controls]'))
+          omit.add(toolbar);
+      } else if (provider === MISTRAL_ID) {
+        for (const toolbar of liveRoot.querySelectorAll('[data-rich-table-ui-only]'))
+          omit.add(toolbar);
+      }
       const blocks = new Map<Element, CodeBlock>();
       for (const el of liveRoot.querySelectorAll('pre,[data-code-block]')) {
         if (el.localName === 'pre') {

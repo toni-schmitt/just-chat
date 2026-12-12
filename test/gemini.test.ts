@@ -114,6 +114,26 @@ void test('Gemini saves the earlier question without the open editor controls', 
   );
 });
 
+void test('Gemini keeps quoted spaces only from a single visible text span that agrees with the rendered line', () => {
+  const { adapter, document } = geminiPage(`<user-query>
+    <p class="query-text-line"><span>> </span></p>
+    <p class="query-text-line"><span>>    - Yellow</span></p>
+    <p class="query-text-line"><span>>     print("a  b")</span></p>
+    <p class="query-text-line"><span>>    - Wrong</span></p>
+    <p class="query-text-line"><span hidden>>    - Hidden</span></p>
+    <p class="query-text-line"><span>>   <b>- Nested</b></span></p>
+    <p class="query-text-line"><span>>   - A</span><span> B</span></p>
+  </user-query>`);
+  const rendered = ['>', '> - Yellow', '> print("a b")', '> - Right', '', '> - Nested', '> - A B'];
+  document.querySelectorAll('.query-text-line').forEach((line, index) => {
+    Object.defineProperty(line, 'innerText', { value: rendered[index] });
+  });
+  assert.equal(
+    adapter.messages()[0]?.content,
+    '> \n>    - Yellow\n>     print("a  b")\n> - Right\n> - Nested\n> - A B',
+  );
+});
+
 void test('Gemini keeps saved paragraph breaks when Chromium skips an offscreen reply', () => {
   const { adapter, document } = geminiPage(`
     <section style="content-visibility:auto">
