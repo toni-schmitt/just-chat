@@ -660,7 +660,7 @@ async function checkInterruptedReplies(
   }
   for (const mode of ['unified', 'original', 'toolbar', 'nested', 'duplicate', 'interrupted']) {
     const prompt = 'Stop in ' + mode;
-    const holdFollowUp = mode === 'original' && provider === CLAUDE_ID;
+    const holdFollowUp = mode === 'original';
     if (holdFollowUp) await evalVoid(contents, 'window.holdSend = true');
     await send(prompt);
     if (holdFollowUp) {
@@ -670,17 +670,47 @@ async function checkInterruptedReplies(
           shell(`document.querySelector('#reply-state').textContent === 'Waiting for a reply' &&
             Array.from(document.querySelectorAll('.current-task')).at(-1)?.textContent === 'Reply stopped' &&
             !document.querySelector('.reply-activity.active')`),
-        'Claude keeps the previous stopped status while waiting for the next prompt',
+        `${provider} keeps the previous stopped status while waiting for the next prompt`,
       );
-      await evalVoid(contents, 'window.resumeSend()');
+      // Some providers indicate generation while the previous task is still
+      // the last visible one. It must not move onto the follow-up.
+      await evalVoid(
+        contents,
+        `document.body.insertAdjacentHTML('beforeend', '<button id="early-stop" aria-label="Stop generating"></button>')`,
+      );
+      await until(
+        () =>
+          session.generating &&
+          (provider === CLAUDE_ID || session.activity === 'Searching the web') &&
+          shell(`document.querySelector('#reply-state').textContent === 'Writing a reply' &&
+            Array.from(document.querySelectorAll('.current-task')).at(-1)?.textContent === 'Reply stopped' &&
+            !document.querySelector('.reply-activity.active')`),
+        `${provider} keeps early activity off the stopped turn`,
+      );
+      await evalVoid(
+        contents,
+        "document.querySelector('#early-stop').remove(); window.resumeSend()",
+      );
     }
     await writing();
+    if (mode === 'unified' || holdFollowUp) {
+      if (provider !== CLAUDE_ID)
+        await evalVoid(
+          contents,
+          `document.querySelector('#messages').lastElementChild.insertAdjacentHTML('beforeend',
+            '<div data-testid="thinking-status">Searching the web</div>')`,
+        );
+      await until(
+        () => shell("Boolean(document.querySelector('.reply-activity.active'))"),
+        `${provider} shows activity for the current reply`,
+      );
+    }
     if (holdFollowUp) {
       assert.ok(
         await shell(
           "Array.from(document.querySelectorAll('.current-task')).at(-2)?.textContent === 'Reply stopped'",
         ),
-        'Claude gives the next reply its own activity row',
+        `${provider} gives the next reply its own activity row`,
       );
     }
     const nativeOnly = mode === 'toolbar' || mode === 'nested' || mode === 'duplicate';
