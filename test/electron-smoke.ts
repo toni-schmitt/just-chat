@@ -53,6 +53,7 @@ import {
 } from './eval-helpers.ts';
 import { editInlineResult, readInlineResult } from './inline-result.ts';
 import { checkComposerCycle, checkOptionsKeyboard } from './keyboard-check.ts';
+import { checkListContinuation } from './list-continuation.ts';
 import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
 import { checkTranscriptNotices, observeNotices } from './notice-check.ts';
 import { checkProviderOverlay } from './provider-overlays.ts';
@@ -198,7 +199,7 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         for (const value of window.fixtureQueryLines ? userText.split('\\n') : [userText]) {
           const line = document.createElement('p');
           line.className = 'query-text-line';
-          if (window.fixtureQueryLines) line.style.whiteSpace = 'pre-wrap';
+          if (window.fixtureQueryLines) line.style.whiteSpace = window.fixtureQueryLines;
           line.textContent = value;
           body.append(line);
         }
@@ -1407,7 +1408,8 @@ async function checkAnswerFormat(
   );
   assert.ok(preview.includes(answer.replaceAll('\n', '\n> ')));
   await evalVoid(resumed.contents, "window.received = []; window.fixtureReply = 'Received'");
-  if (provider === GEMINI_ID) await evalVoid(resumed.contents, 'window.fixtureQueryLines = true');
+  if (provider === GEMINI_ID)
+    await evalVoid(resumed.contents, "window.fixtureQueryLines = 'pre-wrap'");
   if (provider === CLAUDE_ID) await useClaudeParagraphs(resumed.contents, 1);
   const followUp = 'Show  another example.';
   await dispatch('send', {
@@ -4468,6 +4470,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');
   await checkChatGPTProgress(context);
   for (const provider of PROVIDER_IDS) await checkAnswerFormat(provider, context);
+  await checkListContinuation(context, until);
   for (const provider of [CHATGPT_ID, MISTRAL_ID, GEMINI_ID, CLAUDE_ID]) {
     if (provider === CLAUDE_ID || provider === CHATGPT_ID)
       await checkEditorChanges(provider, context);

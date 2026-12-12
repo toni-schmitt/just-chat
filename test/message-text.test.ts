@@ -191,6 +191,67 @@ for (const [layout, answer] of [
   });
 }
 
+void test('Gemini can collapse prose list indentation only when every item and the question match', () => {
+  const saved = [
+    { role: 'user', content: 'Give a short greeting.' },
+    { role: 'assistant', content: 'Apple\n\n3. Banana\n   - Yellow' },
+  ] as const;
+  const question = 'Keep `x` intact. Reply only DONE.';
+  const continuation = { text: savedContext(saved, 2) + question, count: 2, question };
+  const gemini = [
+    'Earlier conversation (quoted for context)',
+    '> You: Give a short greeting.',
+    '> Assistant: Apple',
+    '>',
+    '> 3. Banana',
+    '> - Yellow',
+    'My new message',
+    question,
+  ].join('\n');
+  const missing =
+    'Earlier conversation (quoted for context)\n\nYou: Give a short greeting.\nAssistant: Apple\n\nMy new message\nKeep x intact. Reply only DONE.';
+  for (const content of [
+    gemini,
+    missing,
+    gemini.replace('3. Banana', '2. Banana'),
+    gemini.replace('Yellow', 'Orange'),
+    gemini.replace('> - Yellow\n', ''),
+    gemini.replace('> 3. Banana\n', ''),
+    gemini.replace('`x`', '`y`'),
+    gemini.replace('DONE.', 'DONE!'),
+  ]) {
+    const row = { role: 'user', turnKey: 'first', content } as const;
+    const pair = [{ ...row }, { role: 'assistant' as const, turnKey: 'reply', content: 'DONE' }];
+    const submitted = new Map<string, string>();
+    restoreSubmittedText(pair, submitted, continuation, [], [], continuation);
+    const verified = content === gemini;
+    assert.equal(submitted.get('first'), verified ? continuation.text : undefined);
+    assert.deepEqual(mergeSnapshot(saved, pair, continuation).at(-2), {
+      role: 'user',
+      content: verified ? question : content,
+      includedMessages: verified ? 2 : 0,
+    });
+  }
+});
+
+void test('list-shaped lines inside code must keep their indentation', () => {
+  const saved = [
+    { role: 'assistant', content: 'Apple\n\n```text\n3. Banana\n   - Yellow\n```' },
+  ] as const;
+  const question = 'Keep `x  y` intact.';
+  const text = savedContext(saved, 1) + question;
+  const continuation = { text, count: 1, question };
+  const echo = text.replace('> \n', '>\n').replace('>    - Yellow', '> - Yellow');
+  const messages = [{ role: 'user' as const, turnKey: 'first', content: echo }];
+  restoreSubmittedText(messages, new Map(), continuation, [], [], continuation);
+  assert.equal(messages[0]?.content, echo);
+  assert.deepEqual(mergeSnapshot(saved, messages, continuation).at(-1), {
+    role: 'user',
+    content: echo,
+    includedMessages: 0,
+  });
+});
+
 void test('Gemini trims quoted code line endings but keeps indentation and the new question', () => {
   const saved = [
     { role: 'assistant', content: '```python\nif ready:  \n    \n\n    print(42)\t\n```' },

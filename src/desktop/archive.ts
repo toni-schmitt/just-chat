@@ -165,8 +165,16 @@ function matchesReflowedContext(echo: string, { text, question }: Continuation):
   // Gemini can collapse the quote into one paragraph.
   if (matches(prefix.replace(/\s+/g, ' '))) return true;
   const lines = prefix.split('\n');
-  // Reading Gemini's query one line at a time trims trailing whitespace.
-  if (matches(lines.map(line => line.trimEnd()).join('\n'))) return true;
+  // Gemini trims the end of each query line and can fold the indentation
+  // before a nested list marker. Keep quoted code and the question separate.
+  const trimmed = lines.map(line => line.trimEnd()).join('\n');
+  if (matches(trimmed)) return true;
+  if (
+    !prefix.includes('`') &&
+    !prefix.includes('~~~') &&
+    matches(trimmed.replace(/^> {2,}(?=(?:-|\d+\.) )/gm, '> '))
+  )
+    return true;
   // Claude can put each line in a separate paragraph or render the quote and its code.
   if (matches(lines.map(line => line.trim().replace(/\s+/g, ' ')).join('\n\n'))) return true;
 
