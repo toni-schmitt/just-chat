@@ -184,3 +184,14 @@ void test('reflowed quoted code confirms only the submitted continuation and pre
     }
   }
 });
+
+void test('a nested list beside its parent item keeps the parent numbering', () => {
+  const [answer] = answerPage(
+    CHATGPT_ID,
+    `<div data-response-body><div class="markdown">
+    <ol start="10"><li>Apples</li><ul><li>Crisp</li><li>Sweet</li></ul><li>Bananas</li></ol>
+  </div></div>`,
+  ).messages();
+  assert.ok(answer?.role === 'assistant');
+  assert.equal(messageText(answer), '10. Apples\n    - Crisp\n    - Sweet\n11. Bananas');
+});

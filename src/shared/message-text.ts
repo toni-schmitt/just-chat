@@ -23,11 +23,15 @@ function codeBlock(children: AnswerFormatNode[]): string {
 function list(node: AnswerFormatElement): string {
   let number = node.start ?? 1;
   const lines: string[] = [];
+  let indent = '';
   for (const item of node.children) {
-    if (typeof item === 'string' || item.tag !== 'li') continue;
-    const prefix = node.tag === 'ol' ? `${String(number++)}. ` : '- ';
-    const text = render(item.children, true).trim();
-    lines.push(prefix + text.replaceAll('\n', '\n' + ' '.repeat(prefix.length)));
+    const entry = typeof item !== 'string' && item.tag === 'li';
+    const text = render(entry ? item.children : [item], true).trim();
+    if (!entry && !text) continue;
+    // Some lists put the nested list beside the item it belongs to.
+    const prefix = entry ? (node.tag === 'ol' ? `${String(number++)}. ` : '- ') : indent;
+    indent = ' '.repeat(prefix.length);
+    lines.push(prefix + text.replaceAll('\n', '\n' + indent));
   }
   return lines.join('\n');
 }
