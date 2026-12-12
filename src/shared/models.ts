@@ -117,7 +117,7 @@ export interface AuthViewState {
 
 export const pageIssueSchema = z.enum(['', 'sign-in', 'consent', 'offline']);
 export type PageIssue = z.infer<typeof pageIssueSchema>;
-const providerIssueSchema = pageIssueSchema.or(z.enum(['load', 'connection', 'stopped']));
+const providerIssueSchema = pageIssueSchema.or(z.enum(['load', 'connection']));
 
 export interface CurrentSessionState {
   id: ConversationId;

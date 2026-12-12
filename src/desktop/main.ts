@@ -308,7 +308,6 @@ function requireShellContents(): WebContents {
 }
 
 function providerIssue(target: LiveSession): CurrentSessionState['providerIssue'] {
-  if (target.crashed) return 'stopped';
   return target.pageIssue || (target.requestIssue === 'connection' ? 'connection' : '');
 }
 
@@ -3001,7 +3000,11 @@ async function openProvider(
     target.loading = false;
     target.sending = false;
     target.generating = false;
-    publish();
+    fail(
+      new Error(
+        'The provider view stopped. Your saved transcript is safe. Reload or start a new private session to continue.',
+      ),
+    );
   });
   // Match a standard browser UA without weakening web security or certificates.
   const ua = providerUserAgent(contents);

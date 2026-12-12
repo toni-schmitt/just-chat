@@ -279,12 +279,6 @@ function chatProblem(chat: CurrentSessionState, name: string): ChatProblem | nul
         message: 'You’re offline. Reconnect to keep chatting.',
         action: null,
       };
-    case 'stopped':
-      return {
-        badge: 'Page stopped',
-        message: `The ${name} page stopped. Reload it to continue.`,
-        action: 'reload',
-      };
     case 'sign-in':
       return { badge: 'Sign in', message: `Sign in to ${name} to continue.`, action: 'recovery' };
     case 'consent':
