@@ -398,7 +398,8 @@ export function createChat(invoke: JustChatInvoke): ChatController {
         key !== undefined ? { id: currentId, mode, key } : { id: currentId, mode },
       );
       if (mode === 'original') {
-        document.querySelector<HTMLElement>('webview[data-mounted="original"]')?.focus();
+        const view = document.querySelector('webview[data-mounted="original"]');
+        if (view instanceof HTMLElement) view.focus();
       } else if (mode) {
         const closeBtn = mounted?.querySelector('#close-panel');
         if (closeBtn instanceof HTMLElement) closeBtn.focus();
