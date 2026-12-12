@@ -2636,39 +2636,39 @@ export function createAdapter(
     }
   }
 
-  function stopButtons(): Element[] {
-    return all('button,[role="button"]').filter(
-      node =>
-        chrome(node) &&
-        !isDisabledElement(node) &&
-        node.getAttribute('aria-disabled') !== 'true' &&
-        [
-          node.getAttribute('aria-label'),
-          getElementTitle(node),
-          node.getAttribute('data-testid'),
-          node.getAttribute('data-test-id'),
-          text(node),
-        ].some(
-          label =>
-            label &&
-            /^(stop generating|stop response|stop streaming|stop-button|stop generation|stop)$/i.test(
-              label.trim(),
-            ),
-        ),
-    );
+  function generationControls(): Element[] {
+    return all('button,[role="button"]').filter(node => {
+      if (
+        !chrome(node) ||
+        node.closest('a, nav, [role="navigation"], [role="menu"], [role="menubar"]') ||
+        isDisabledElement(node) ||
+        node.getAttribute('aria-disabled') === 'true'
+      )
+        return false;
+      const label = firstNonEmpty(
+        node.getAttribute('aria-label'),
+        getElementTitle(node),
+        text(node),
+      ).trim();
+      if (/^stop (generating|response|streaming|generation)$/i.test(label)) return true;
+      if (node.matches('[data-testid="stop-button"], [data-test-id="stop-button"]')) return true;
+      // ChatGPT also uses a bare “Stop” in the prompt form. Elsewhere it could stop playback.
+      if (provider !== CHATGPT_ID || !/^stop$/i.test(label) || node.closest('[role="toolbar"]'))
+        return false;
+      const input = composer();
+      return Boolean(input && node.closest('form')?.contains(input));
+    });
   }
 
-  function stopButton(matches = stopButtons()): Element | undefined {
-    const button = matches[0];
-    if (
-      !button ||
-      matches.length !== 1 ||
-      button.closest('a, nav, [role="menu"], [role="toolbar"]') ||
-      isSendEvent({ target: button }) ||
-      isSaveEvent({ target: button })
-    )
-      return undefined;
-    return button;
+  function stopButton(controls = generationControls()): Element | undefined {
+    // A toolbar can indicate generation without being a safe target for a click.
+    const candidates = controls.filter(
+      button =>
+        !button.closest('[role="toolbar"]') &&
+        !isSendEvent({ target: button }) &&
+        !isSaveEvent({ target: button }),
+    );
+    return candidates.length === 1 ? candidates[0] : undefined;
   }
 
   function stopKey(target?: EventTarget | null): string {
@@ -2755,7 +2755,7 @@ export function createAdapter(
   }
 
   function generation(status: Element | null): { generating: boolean; stopKey: string } {
-    const buttons = stopButtons();
+    const buttons = generationControls();
     const button = stopButton(buttons);
     const busy =
       Boolean(status) ||

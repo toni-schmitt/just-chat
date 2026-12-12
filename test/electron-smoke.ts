@@ -469,10 +469,16 @@ async function checkInterruptedReplies(
     contents,
     `
     window.fixtureDelay = 0;
+    window.unrelatedStops = 0;
+    for (const markup of ['<nav><button>Stop</button></nav>', '<div role="menu"><button>Stop generating</button></div>', '<div role="toolbar"><button>Stop</button></div>']) {
+      document.body.insertAdjacentHTML('beforeend', markup);
+      document.body.lastElementChild.querySelector('button').onclick = () => window.unrelatedStops++;
+    }
     window.fixtureStream = answer => {
       const stop = document.createElement('button');
       stop.id = 'native-stop';
       stop.setAttribute('aria-label', ${JSON.stringify(stopLabel)});
+      if (isChatGPT) stop.dataset.testid = 'stop-button';
       if (isGemini) stop.className = 'send-button stop';
       stop.onclick = () => stop.remove();
       document.body.append(stop);
@@ -524,7 +530,10 @@ async function checkInterruptedReplies(
             document.querySelector('#edit-missing').hidden`),
         `${provider} keeps Stop available while the interrupted reply is active`,
       );
-      await assert.rejects(dispatch('stop', { id: session.record.id, key: 'stale' }), /stopped/);
+      await assert.rejects(
+        dispatch('stop', { id: session.record.id, key: 'stale' }),
+        /can’t be stopped/,
+      );
       await evalVoid(contents, "document.querySelector('#native-stop').remove()");
     } else await evalVoid(contents, 'window.disconnect()');
     await problem(interrupted, prompt);
@@ -552,7 +561,7 @@ async function checkInterruptedReplies(
     await complete('Last line');
     assert.equal(session.sessionMessages.filter(m => m.content === prompt).length, 1);
   }
-  for (const mode of ['unified', 'original']) {
+  for (const mode of ['unified', 'original', 'interrupted']) {
     const prompt = 'Stop in ' + mode;
     await send(prompt);
     await writing();
@@ -561,6 +570,16 @@ async function checkInterruptedReplies(
       await until(() => session.panel === 'original', 'Original opens');
       await evalVoid(contents, "document.querySelector('#native-stop').click()");
       await click('[data-action="view-mode"][data-mode="unified"]');
+    } else if (mode === 'interrupted') {
+      await evalVoid(contents, 'window.disconnect(true)');
+      await until(
+        () =>
+          shell(`
+        document.querySelector('#chat-status').textContent === 'Reply interrupted. You can wait or stop the reply.' &&
+        document.querySelector('#stop-reply').checkVisibility() && document.querySelector('.typing-row').hidden`),
+        `${provider} allows stopping the interrupted reply`,
+      );
+      await click('#stop-reply');
     } else {
       for (const screen of ['home', 'privacy', 'archive'] as const) {
         await dispatch('screen', { screen });
@@ -580,6 +599,9 @@ async function checkInterruptedReplies(
     await problem('Reply stopped.', prompt);
     assert.equal(session.sessionMessages.at(-1)?.content, 'First line');
     assert.ok(!(await evalBool(contents, "Boolean(document.querySelector('#native-stop'))")));
+    assert.equal(await evalNumber(contents, 'window.unrelatedStops'), 0);
+    if (mode === 'interrupted')
+      await evalVoid(contents, "document.querySelector('#notice').remove()");
   }
   await evalVoid(contents, 'window.thinkingOnly = true');
   await send('Empty answer');
@@ -673,6 +695,45 @@ async function checkInterruptedReplies(
     await complete(reply);
     assert.equal(fresh.record.messages.filter(message => message.content === prompt).length, 1);
   }
+
+  const noStop = 'Recover without a Stop button';
+  await evalVoid(
+    page,
+    `
+    delete window.fixtureReply;
+    window.fixtureStream = answer => {
+      if (!isGemini) answer.dataset.messageAuthorRole = 'assistant';
+      answer.dataset.isStreaming = 'true';
+      answer.innerHTML = '<div class="markdown">Partial reply</div>';
+      document.querySelector('#messages').append(answer);
+    };
+    void 0;`,
+  );
+  await send(noStop);
+  await until(
+    () =>
+      state().current?.messages.at(-1)?.content === 'Partial reply' &&
+      shell(
+        "!document.querySelector('.typing-row').hidden && document.querySelector('#stop-reply').hidden",
+      ),
+    `${provider} is generating without a Stop button`,
+  );
+  await evalVoid(page, `document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(notice)})`);
+  await until(
+    () =>
+      shell(`${idle} && document.querySelector('#edit-missing').hidden &&
+    document.querySelector('#chat-status').textContent === 'Reply interrupted. You can wait or reload the provider.' &&
+    document.querySelector('#recover-chat').checkVisibility() &&
+    document.querySelector('#recover-chat').textContent === 'Reload provider'`),
+    `${provider} offers reload when it cannot stop an interrupted reply`,
+  );
+  await click('#recover-chat');
+  await until(
+    () => loaded() && !fresh.generating && fresh.sessionMessages.length === 0,
+    `${provider} reloads without starting another generation`,
+  );
+  await problem(interrupted, noStop);
+  assert.equal(await evalNumber(page, "document.querySelector('#messages').children.length"), 0);
 }
 
 async function checkRepeatedReplyControls({

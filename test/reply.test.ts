@@ -92,6 +92,17 @@ void test('an old empty reply cannot end a new send before its prompt appears', 
   assert.equal(reply.recovery, '');
 });
 
+void test('losing a clickable Stop does not end a reply that is still generating', () => {
+  const reply = new Reply(CLAUDE_ID, () => assert.fail('Unexpected completion'));
+  reply.begin(question.content);
+  reply.observe(writing);
+  reply.observe({ ...writing, stopped: true, stopKey: '' });
+  assert.equal(reply.writing, true);
+  assert.equal(reply.status, '');
+  reply.observe(idle);
+  assert.equal(reply.status, 'stopped');
+});
+
 void test('stopping before the first line cannot complete the previous answer or notify', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const reply = new Reply(CLAUDE_ID, () => assert.fail('Unexpected completion'));

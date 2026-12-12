@@ -74,7 +74,7 @@ export class Reply {
     const wasActive = this.active;
     this.active = state.generating;
     this.sawGeneration ||= this.active;
-    if (this.stopRequested && !this.stopKey) {
+    if (this.stopRequested && !this.active) {
       this.cancel();
       this.status = 'stopped';
       this.stopRequested = false;

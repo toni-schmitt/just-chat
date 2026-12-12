@@ -1007,6 +1007,66 @@ void test('a Stop button in a toolbar can signal generation without exposing a c
   assert.equal(adapter.stopKey(), '');
 });
 
+void test('unrelated Stop buttons neither block Send nor receive a reply click', () => {
+  for (const provider of [CLAUDE_ID, CHATGPT_ID, MISTRAL_ID, GEMINI_ID]) {
+    const { document, adapter } = create(
+      provider,
+      `
+      <a href="/elsewhere"><button>Stop response</button></a>
+      <nav><button>Stop</button></nav>
+      <div role="menu"><button>Stop generating</button></div>
+      <div role="toolbar"><button>Stop</button></div>
+      <button>Stop</button>
+      <button aria-label="Stop playback">Stop response</button>`,
+    );
+    for (const button of document.querySelectorAll('button')) {
+      button.addEventListener('click', () => assert.fail('Unexpected click'));
+      assert.equal(adapter.stopKey(button), '', provider);
+    }
+    assert.deepEqual(adapter.generation(null), { generating: false, stopKey: '' }, provider);
+  }
+});
+
+void test('a toolbar signal does not hide the single safe reply control', () => {
+  const { document, adapter } = create(
+    CLAUDE_ID,
+    `
+    <header><span>Incognito chat</span></header>
+    <div role="toolbar"><button>Stop response</button></div>
+    <button id="native">Stop response</button>`,
+  );
+  const toolbar = mustSelect(document, 'div button');
+  const native = mustSelect(document, '#native');
+  toolbar.addEventListener('click', () => assert.fail('Clicked a toolbar button'));
+  let clicked = false;
+  native.addEventListener('click', () => {
+    clicked = true;
+  });
+  const { generating, stopKey } = adapter.generation(null);
+  assert.ok(generating && stopKey);
+  assert.equal(adapter.stopKey(toolbar), '');
+  adapter.stop(stopKey, Date.now() + 1000, 'new');
+  assert.ok(clicked);
+  native.remove();
+  assert.deepEqual(adapter.generation(null), { generating: true, stopKey: '' });
+  assert.throws(() => {
+    adapter.stop(stopKey, Date.now() + 1000, 'new');
+  }, /can’t be stopped/);
+});
+
+void test('a bare ChatGPT Stop must belong to the prompt form', () => {
+  const { document, adapter } = create(
+    CHATGPT_ID,
+    `
+    <form><textarea id="prompt-textarea"></textarea><button id="reply">Stop</button></form>
+    <form><button id="audio">Stop</button></form>`,
+  );
+  assert.ok(adapter.stopKey(mustSelect(document, '#reply')));
+  assert.equal(adapter.stopKey(mustSelect(document, '#audio')), '');
+  mustSelect(document, '#reply').remove();
+  assert.equal(adapter.generating(), false);
+});
+
 void test('Stop only clicks the same enabled provider control on the verified route', () => {
   const { document, adapter } = create(
     CLAUDE_ID,
