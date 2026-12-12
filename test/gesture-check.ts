@@ -1,5 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
-import path from 'node:path';
+import { writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import type { WebContents } from 'electron';
@@ -151,10 +150,7 @@ export async function checkGestureContrast(shell: WebContents, output?: string):
     if (output) evidence = shot.toPNG();
     return { button, darkest, brightest };
   }, 'The painted gesture label did not settle.');
-  if (output && evidence) {
-    await mkdir(output, { recursive: true });
-    await writeFile(path.join(output, 'live-chatgpt-gesture.png'), evidence);
-  }
+  if (output && evidence) await writeFile(output, evidence);
   if (sample.button.contrast < 4.5)
     throw new Error(`Selected gesture label has low contrast: ${String(sample.button.contrast)}`);
   if (sample.brightest - sample.darkest < 65) {
@@ -218,12 +214,9 @@ export async function checkGestureScroll(shell: WebContents): Promise<void> {
 }
 
 export async function checkGesture(
-  {
-    shellContents: shell,
-    dispatch,
-    developmentRoot,
-  }: Pick<PrivateCheckContext, 'shellContents' | 'dispatch' | 'developmentRoot'>,
+  { shellContents: shell, dispatch }: Pick<PrivateCheckContext, 'shellContents' | 'dispatch'>,
   timeout = 210000,
+  output?: string,
 ): Promise<void> {
   const button = await locateButton(shell, timeout);
   if (!button.initial || button.selected)
@@ -257,6 +250,6 @@ export async function checkGesture(
     'The widget stayed visible on Home.',
   );
   await dispatch('screen', { screen: 'provider' });
-  await checkGestureContrast(shell, path.join(developmentRoot, 'tooling', 'verification'));
+  await checkGestureContrast(shell, output);
   await checkGestureScroll(shell);
 }

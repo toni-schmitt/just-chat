@@ -1,4 +1,6 @@
 // Opt-in test using fresh private conversations and fixed, nonpersonal prompts.
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { WebContents } from 'electron';
 import { z } from 'zod';
@@ -54,7 +56,9 @@ async function verifyGesture(context: PrivateCheckContext): Promise<void> {
     await waitFor(() => !issue(), 360000, issue);
   }
   await waitFor(() => current()?.panel === 'inline', 15000, 'The inline result did not appear.');
-  await checkGesture(context);
+  const output = path.join(context.developmentRoot, 'tooling', 'verification');
+  await mkdir(output, { recursive: true });
+  await checkGesture(context, undefined, path.join(output, 'live-chatgpt-gesture.png'));
 }
 
 async function submit(shell: WebContents, text: string): Promise<void> {
