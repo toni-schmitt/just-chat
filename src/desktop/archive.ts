@@ -162,12 +162,12 @@ function matchesReflowedContext(echo: string, { text, question }: Continuation):
   }
   // Inline code in the question also disables whitespace folding for the full prompt.
   if (!text.includes('`')) return false;
-  // Gemini trims the space after the marker on an otherwise empty quoted line.
-  if (echo.includes('\n>\n') && matches(prefix.replace(/^> $/gm, '>'))) return true;
-  // Gemini can collapse the quote into one paragraph. Claude can put each
-  // line in a separate paragraph or render the entire quote and its code.
+  // Gemini can collapse the quote into one paragraph.
   if (matches(prefix.replace(/\s+/g, ' '))) return true;
   const lines = prefix.split('\n');
+  // Reading Gemini's query one line at a time trims trailing whitespace.
+  if (matches(lines.map(line => line.trimEnd()).join('\n'))) return true;
+  // Claude can put each line in a separate paragraph or render the quote and its code.
   if (matches(lines.map(line => line.trim().replace(/\s+/g, ' ')).join('\n\n'))) return true;
 
   const body: string[] = [];

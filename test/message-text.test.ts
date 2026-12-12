@@ -191,6 +191,39 @@ for (const [layout, answer] of [
   });
 }
 
+void test('Gemini trims quoted code line endings but keeps indentation and the new question', () => {
+  const saved = [
+    { role: 'assistant', content: '```python\nif ready:  \n    \n\n    print(42)\t\n```' },
+  ] as const;
+  const question = 'Use `a  b` next.';
+  const text = savedContext(saved, 1) + question;
+  const continuation = { text, count: 1, question };
+  const content = text.replace(
+    '> if ready:  \n>     \n> \n>     print(42)\t\n',
+    '> if ready:\n>\n>\n>     print(42)\n',
+  );
+  assert.notEqual(content, text);
+  const row = { role: 'user', content } as const;
+  const messages = [{ ...row, turnKey: 'first' }];
+  restoreSubmittedText(messages, new Map(), continuation, [], [], continuation);
+  assert.equal(messages[0]?.content, text);
+  assert.deepEqual(mergeSnapshot(saved, [row], continuation).at(-1), {
+    role: 'user',
+    content: question,
+    includedMessages: 1,
+  });
+  for (const changed of [
+    row.content.replace('    print', '  print'),
+    row.content.replace('42', '43'),
+    row.content.replace('a  b', 'a b'),
+  ]) {
+    const altered = [{ ...row, content: changed, turnKey: 'first' }];
+    restoreSubmittedText(altered, new Map(), continuation, [], [], continuation);
+    assert.equal(altered[0]?.content, changed);
+    assert.equal(mergeSnapshot(saved, altered, continuation).at(-1)?.content, changed);
+  }
+});
+
 void test('a nested list beside its parent item keeps the parent numbering', () => {
   const [answer] = answerPage(
     CHATGPT_ID,
