@@ -1068,7 +1068,7 @@ async function checkFormattedDelivery(
     const question = 'Keep **`my_var_name`**next.';
     await evalVoid(
       resumed.contents,
-      `document.querySelector('[aria-label="Send message"]').onclick = () => {
+      `void (document.querySelector('[aria-label="Send message"]').onclick = () => {
         const box = document.querySelector('textarea,[contenteditable]');
         const draft = box.value ?? box.innerText;
         const user = document.createElement('div');
@@ -1096,7 +1096,7 @@ async function checkFormattedDelivery(
         answer.dataset.messageAuthorRole = 'assistant';
         answer.textContent = 'Done';
         document.querySelector('#messages').append(user, answer);
-      }`,
+      })`,
     );
     await dispatch('send', { id: record.id, text: resumed.prefix + question });
     await until(
