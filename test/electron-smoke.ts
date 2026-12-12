@@ -1113,7 +1113,7 @@ async function checkLateClaudeReload({
 }: SmokeContext): Promise<void> {
   const question = 'Name the first month.';
   const second = 'Name the second month.';
-  const reload = async (count: 1 | 2 = 1) => {
+  const reload = async (count: 1 | 2) => {
     const before = (await archive.list()).length;
     await dispatch('new', { provider: CLAUDE_ID });
     const session = current();
@@ -1183,6 +1183,7 @@ async function checkLateClaudeReload({
     ['switch', 1],
     ['follow-up', 1],
     ['resume', 2],
+    ['switch', 2],
     ['follow-up', 2],
   ] as const) {
     const { before, session, contents, id, saved, keys, expected, show } = await reload(count);
@@ -1245,15 +1246,17 @@ async function checkLateClaudeReload({
     assert.equal((await archive.list()).length, before + 1);
   }
 
-  // The final save can be the first time the app sees the restored exchange.
-  {
-    const { contents, id, markup, saved } = await reload();
+  // The final save can be the first time the app sees the restored chat.
+  for (const count of [1, 2] as const) {
+    const { before, contents, id, markup, saved } = await reload(count);
     await evalVoid(
       contents,
       `document.querySelector('#messages').innerHTML = ${JSON.stringify(markup)}`,
     );
     await dispatch('resume', { id });
+    assert.equal(current()?.record.id, id);
     assert.deepEqual(current()?.baseline, saved.messages);
+    assert.equal((await archive.list()).length, before + 1);
   }
 
   for (const change of ['turn ID', 'reply', 'partial chat']) {
@@ -1269,30 +1272,32 @@ async function checkLateClaudeReload({
     await evalVoid(contents, "document.querySelector('#messages').replaceChildren()");
   }
 
-  // The exact old pair cannot acknowledge a repeat sent in the empty chat.
-  const { before, session, contents, id, saved, show } = await reload();
-  const freshId = session.record.id;
-  await evalVoid(
-    contents,
-    "window.claudeTurn = 'repeat'; window.fixtureReply = 'January'; window.holdSend = true",
-  );
-  await dispatch('send', { id: freshId, text: question });
-  await show();
-  assert.ok(session.delivery);
-  assert.equal(session.record.id, freshId);
-  assert.deepEqual(session.record.messages, []);
-  await evalVoid(
-    contents,
-    "document.querySelector('#messages').replaceChildren(); window.resumeSend()",
-  );
-  await until(
-    () => !session.delivery && session.record.messages.length === 2,
-    'Claude acknowledges the repeat with new turn IDs',
-  );
-  await session.pending;
-  assert.deepEqual((await archive.get(id)).messages, saved.messages);
-  assert.deepEqual((await archive.get(freshId)).messages, saved.messages);
-  assert.equal((await archive.list()).length, before + 2);
+  // The old rows cannot acknowledge a repeat sent in the empty chat.
+  for (const count of [1, 2] as const) {
+    const { before, session, contents, id, saved, show } = await reload(count);
+    const freshId = session.record.id;
+    await evalVoid(
+      contents,
+      "window.claudeTurn = 'repeat'; window.fixtureReply = 'January'; window.holdSend = true",
+    );
+    await dispatch('send', { id: freshId, text: question });
+    await show();
+    assert.ok(session.delivery);
+    assert.equal(session.record.id, freshId);
+    assert.deepEqual(session.record.messages, []);
+    await evalVoid(
+      contents,
+      "document.querySelector('#messages').replaceChildren(); window.resumeSend()",
+    );
+    await until(
+      () => !session.delivery && session.record.messages.length === 2,
+      'Claude acknowledges the repeat with new turn IDs',
+    );
+    await session.pending;
+    assert.deepEqual((await archive.get(id)).messages, saved.messages);
+    assert.deepEqual((await archive.get(freshId)).messages, saved.messages.slice(0, 2));
+    assert.equal((await archive.list()).length, before + 2);
+  }
 }
 
 async function appendTurns(
