@@ -15,6 +15,7 @@ import {
   CLAUDE_ID,
   GEMINI_ID,
   MISTRAL_ID,
+  PROVIDER_IDS,
   type ProviderId,
 } from '../src/shared/ids.ts';
 import { isAuthURL, isProviderURL, providerFor } from '../src/shared/providers.ts';
@@ -39,6 +40,25 @@ function adapter(provider: ProviderId, html: string, pathname = '/'): ProviderDo
   const { document, window } = parseHTML(`<html><body>${html}</body></html>`);
   return createAdapter(provider, document, adapterWindow(window, pathname));
 }
+
+void test('Settings links to each service’s private chat guidance', () => {
+  assert.equal(
+    providerFor(CLAUDE_ID).policy,
+    'https://support.claude.com/en/articles/12260368-use-incognito-chats',
+  );
+  assert.equal(
+    providerFor(CHATGPT_ID).policy,
+    'https://help.openai.com/en/articles/8914046-temporary-chat-in-chatgpt',
+  );
+  assert.equal(
+    providerFor(GEMINI_ID).policy,
+    'https://support.google.com/gemini/answer/13594961#retention',
+  );
+  assert.equal(
+    providerFor(MISTRAL_ID).policy,
+    'https://docs.mistral.ai/vibe#how-vibe-works:~:text=Temporary%20Chat%20starts%20a%20conversation',
+  );
+});
 
 void test('a private launch URL or an inactive toggle does not unlock sending', () => {
   assert.equal(
@@ -622,6 +642,22 @@ void test('ChatGPT keeps progress out of the reply and opens each finished body 
   }
 });
 
+void test('every service distinguishes Save chat from Send and unrelated controls', () => {
+  for (const id of PROVIDER_IDS) {
+    const { document, window } = parseHTML(`<html><body>
+      <button><span id="save">Save chat</span></button>
+      <button id="send" aria-label="Send message">Send</button>
+      <button id="other">New chat</button>
+    </body></html>`);
+    const page = createAdapter(id, document, adapterWindow(window));
+    for (const action of ['save', 'send', 'other']) {
+      const event = { type: 'click', target: document.getElementById(action) };
+      assert.equal(page.isSaveEvent(event), action === 'save', id);
+      assert.equal(page.isSendEvent(event), action === 'send', id);
+    }
+  }
+});
+
 void test('network guard rejects unverified chat requests and explicitly saved history', () => {
   const cases: readonly (readonly [ProviderId, string])[] = [
     [CLAUDE_ID, 'https://claude.ai/api/organizations/org/chat_conversations/chat/completion'],
@@ -663,10 +699,23 @@ void test('network guard rejects unverified chat requests and explicitly saved h
               ),
             },
           ]
-        : [{ bytes: Buffer.from('{"is_temporary":false}') }];
-    assert.equal(
-      requestDecision(providerFor(id), { url, method: 'POST', uploadData: saved }, true).cancel,
-      true,
+        : [{ bytes: Buffer.from('{"is_temporary":false,"messages":[{"content":"Hello"}]}') }];
+    assert.deepEqual(
+      requestDecision(providerFor(id), { url, method: 'POST', uploadData: saved }, true),
+      { cancel: true, reason: 'Sending was blocked. Check private mode before sending again.' },
+    );
+    if (id === GEMINI_ID) continue;
+    const history = [{ bytes: Buffer.from('{"save_to_history":true}') }];
+    assert.deepEqual(
+      requestDecision(
+        providerFor(id),
+        { url: new URL('/api/chat/123', url).href, method: 'PATCH', uploadData: history },
+        true,
+      ),
+      {
+        cancel: true,
+        reason: `Just Chat can’t save this chat to your ${providerFor(id).name} history.`,
+      },
     );
   }
 });

@@ -14,7 +14,7 @@ import {
 import { type ProviderConfig } from '../shared/providers.ts';
 
 function replyIssue(chat: CurrentSessionState): string {
-  if (chat.crashed) return 'The provider page stopped. Reload it to continue.';
+  if (chat.crashed) return 'The website stopped responding. Choose Reload website to continue.';
   switch (chat.replyStatus) {
     case 'stopped':
       return 'Reply stopped.';
@@ -28,7 +28,7 @@ function replyIssue(chat: CurrentSessionState): string {
       if (chat.generating)
         return chat.stopKey
           ? 'Reply interrupted. You can wait or stop the reply.'
-          : 'Reply interrupted. You can wait or reload the provider.';
+          : 'Reply interrupted. You can wait or choose Reload website.';
       return chat.count === chat.baselineCount
         ? 'Reply interrupted. You can edit your message and send it again.'
         : 'Reply interrupted. Check the chat before sending again.';
@@ -244,7 +244,7 @@ export function continuationDivider(
 export function chatPage(): string {
   return `<section class="unified-chat">
     <div class="chat-scroll"><div class="chat-thread"></div>
-    <section class="live-panel" hidden><header><strong id="panel-title"></strong><button type="button" id="close-panel" class="shell-tool"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m5-5-5 5 5 5"/></svg>Back to conversation</button></header><div id="live-region"></div></section></div>
+    <section class="live-panel" hidden><header><strong id="panel-title"></strong><button type="button" id="close-panel" class="shell-tool"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m5-5-5 5 5 5"/></svg>Return to chat</button></header><div id="live-region"></div></section></div>
     <div class="reply-progress">
     <div class="typing-row" hidden><span class="typing-mark" aria-hidden="true">
       <svg class="typing-orb" viewBox="0 0 80 64"><circle cx="40" cy="27" r="18"/></svg>
@@ -255,7 +255,7 @@ export function chatPage(): string {
     <button type="button" class="chat-link" id="stop-reply" hidden>Stop</button>
     </div>
     <span class="chat-sr" id="reply-state" role="status"></span>
-    <div class="chat-bottom"><p id="chat-status" role="status"></p><button type="button" class="chat-link" id="edit-missing" hidden>Edit message</button><button type="button" class="chat-link" id="recover-chat" hidden>Open provider setup</button>
+    <div class="chat-bottom"><p id="chat-status" role="status"></p><button type="button" class="chat-link" id="edit-missing" hidden>Edit message</button><button type="button" class="chat-link" id="recover-chat" hidden>Open website</button>
     <div class="saved-context" hidden>
       <label>Include saved messages <select id="context-count" aria-describedby="context-note"></select></label>
       <span id="context-note"></span>
@@ -1267,11 +1267,9 @@ export function createChat(
     const panelTitle = root.querySelector('#panel-title');
     if (panelTitle) {
       panelTitle.textContent =
-        chat.panel === 'recovery'
-          ? `${provider.name} setup`
-          : chat.panel === 'original'
-            ? `${provider.name} webpage`
-            : chat.fileTitle || 'Original answer';
+        chat.panel === 'recovery' || chat.panel === 'original'
+          ? `${provider.name} website`
+          : chat.fileTitle || 'Original answer';
     }
     const problem = chatProblem(chat, provider.name);
     const emptyEl = thread.querySelector('.chat-empty');
@@ -1330,13 +1328,13 @@ export function createChat(
           ? 'reload'
           : problem?.action;
       if (action === 'reload') {
-        recoverEl.textContent = 'Reload provider';
+        recoverEl.textContent = 'Reload website';
         recoverEl.dataset['action'] = 'reload';
         recoverEl.onclick = null;
       } else {
         const mode = action ?? 'recovery';
         recoverEl.textContent =
-          mode === 'original' ? 'Open Original view' : (problem?.badge ?? 'Open provider setup');
+          mode === 'original' ? 'Open Original view' : (problem?.badge ?? 'Open website');
         delete recoverEl.dataset['action'];
         recoverEl.onclick = () => {
           void panel(mode);
@@ -1410,13 +1408,13 @@ export function createChat(
             : chat.loading
               ? 'Opening private chat…'
               : !chat.verified && !checkingSend
-                ? 'Open provider setup to check private mode.'
+                ? 'Choose “Open website” to check private mode.'
                 : composerLost
-                  ? 'Just Chat couldn’t find the message box. Open provider setup to check.'
+                  ? 'Just Chat couldn’t find the message box. Choose “Open website” to check.'
                   : !busy && !chat.composerReady && chat.count === chat.baselineCount
                     ? 'Opening the message box…'
                     : stalled
-                      ? 'No reply yet.'
+                      ? 'No reply yet. Check Original view.'
                       : ''));
     const statusEl = root.querySelector('#chat-status');
     if (statusEl instanceof HTMLElement) {

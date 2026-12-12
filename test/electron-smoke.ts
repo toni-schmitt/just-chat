@@ -38,6 +38,7 @@ import {
   type ConversationRecord,
   type PublicState,
 } from '../src/shared/models.ts';
+import { checkAccountControls } from './account-controls.ts';
 import { formattedReply, poem, program } from './answer-fixture.ts';
 import { checkAttachments, checkBlockedDownload } from './attachment-check.ts';
 import { COMPOSER_PROGRESS_SCRIPT, composerProgressSchema } from './claude-sailfish.ts';
@@ -58,6 +59,7 @@ import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fi
 import { checkTranscriptNotices, observeNotices } from './notice-check.ts';
 import { checkProviderOverlay } from './provider-overlays.ts';
 import { checkFileAndDiagram } from './provider-ui.ts';
+import { checkGestureFixture } from './gesture-fixture.ts';
 import { checkWidgetHandoff } from './widget-check.ts';
 
 export function fixture(provider: ProviderId, signingIn = false): string {
@@ -523,7 +525,7 @@ async function checkInterruptedReplies(
       document.querySelector('#stop-reply').hidden`;
   const interrupted = 'Reply interrupted. Check the chat before sending again.';
   const restarted = 'Reply interrupted. You can edit your message and send it again.';
-  const crashed = 'The provider page stopped. Reload it to continue.';
+  const crashed = 'The website stopped responding. Choose Reload website to continue.';
   const problem = async (message: string, prompt: string): Promise<void> => {
     await until(
       () =>
@@ -714,12 +716,12 @@ async function checkInterruptedReplies(
       }
       assert.equal(
         (await dispatch('export', { id: session.record.id })).notice,
-        'Transcript exported with an incomplete reply.',
+        'Chat exported as Markdown with an incomplete reply.',
       );
       assert.ok(
         (await readFile(filePath, 'utf8'))
           .trimEnd()
-          .endsWith(pending + '\n\n## Assistant\n\n[Incomplete reply]'),
+          .endsWith(pending + '\n\n## Reply\n\n[Incomplete reply]'),
       );
       assert.equal(session.record.messages.at(-1)?.role, 'user');
     }
@@ -1045,7 +1047,7 @@ async function checkInterruptedReplies(
     await problem(crashed, prompt);
     assert.ok(
       await shell(`!document.querySelector('#recover-chat').hidden &&
-        document.querySelector('#recover-chat').textContent === 'Reload provider'`),
+        document.querySelector('#recover-chat').textContent === 'Reload website'`),
     );
     await click('#recover-chat');
     await until(loaded, `${provider} reloads without sending`);
@@ -1092,9 +1094,9 @@ async function checkInterruptedReplies(
   await until(
     () =>
       shell(`${idle} && document.querySelector('#edit-missing').hidden &&
-    document.querySelector('#chat-status').textContent === 'Reply interrupted. You can wait or reload the provider.' &&
+    document.querySelector('#chat-status').textContent === 'Reply interrupted. You can wait or choose Reload website.' &&
     document.querySelector('#recover-chat').checkVisibility() &&
-    document.querySelector('#recover-chat').textContent === 'Reload provider'`),
+    document.querySelector('#recover-chat').textContent === 'Reload website'`),
     `${provider} offers reload when it cannot stop an interrupted reply`,
   );
   await click('#recover-chat');
@@ -1295,7 +1297,9 @@ async function checkAnswerFormat(
       const result = await dispatch('export', { id });
       assert.equal(
         result.notice,
-        finish ? 'Transcript exported.' : 'Transcript exported with an incomplete reply.',
+        finish
+          ? 'Chat exported as Markdown.'
+          : 'Chat exported as Markdown with an incomplete reply.',
       );
       const exported = await readFile(filePath, 'utf8');
       assert.ok(exported.includes(poem));
@@ -1351,7 +1355,7 @@ async function checkAnswerFormat(
   assert.match(answer, /\| Fruit \| Colour \|\n\| --- \| --- \|/);
   assert.ok(answer.toLowerCase().includes('```python\n' + program + '\n```'));
   assert.doesNotMatch(answer, /Run|Copy|Incomplete reply/);
-  assert.ok((await readFile(filePath, 'utf8')).includes(answer));
+  assert.ok((await readFile(filePath, 'utf8')).includes('## Reply\n\n' + answer));
   // A real control in the same response switches the whole reply to the
   // inline view. Its projected code must still use the same lines.
   await evalVoid(
@@ -1796,6 +1800,13 @@ async function openSavedChat(
         `document.querySelector('.transcript-heading h2')?.textContent === ${JSON.stringify(record.title)}`,
       ),
     'opens saved conversation',
+  );
+  assert.equal(
+    await evalString(
+      shellContents,
+      "document.querySelector('#chat-options').getAttribute('aria-label')",
+    ),
+    'Saved chat actions',
   );
 }
 
@@ -2316,12 +2327,12 @@ async function checkReadiness(
   url.searchParams.set('fail-first-load', '1');
   await contents.loadURL(url.href).catch(() => undefined);
   await until(
-    () => status('Check your connection', 'Reload provider'),
+    () => status('Check your connection', 'Reload website'),
     `${provider} offers reload after load failure`,
   );
   await dispatch('check');
   assert.equal(state().error, '');
-  assert.ok(await status('Check your connection', 'Reload provider'));
+  assert.ok(await status('Check your connection', 'Reload website'));
   await assert.rejects(dispatch('send', { id: session.record.id, text: 'Not ready' }));
   await reload();
   assert.equal(state().notice, '');
@@ -2467,7 +2478,7 @@ async function checkReadiness(
   );
   await evalVoid(contents, "fetch('/messages/offline', { method: 'POST' }).catch(() => {})");
   await until(
-    () => status('Reloading may open a new chat', 'Reload provider'),
+    () => status('Reloading may open a new chat', 'Reload website'),
     `${provider} reports a failed request after displaying the first message`,
   );
   await evalVoid(
@@ -2483,7 +2494,7 @@ async function checkReadiness(
     () =>
       session.reply.status === 'interrupted' &&
       state().current?.missingMessage === 'Retry this message' &&
-      status('Reloading may open a new chat', 'Reload provider'),
+      status('Reloading may open a new chat', 'Reload website'),
     `${provider} keeps the failed request actionable after reconnecting`,
   );
   await reloadEmpty('Retry this message');
@@ -2521,7 +2532,7 @@ async function checkReadiness(
   await failMessage();
   await evalVoid(shell, "document.querySelector('.send-chat').click()");
   await until(
-    () => status('Check your connection', 'Reload provider'),
+    () => status('Check your connection', 'Reload website'),
     `${provider} reports a failed message request`,
   );
   await evalVoid(shell, "document.querySelector('#edit-missing').click()");
@@ -2557,7 +2568,7 @@ async function checkReadiness(
     `${provider} loses verification during submission`,
   );
   await until(
-    () => status('check private mode', 'Open provider setup'),
+    () => status('check private mode', 'Open website'),
     `${provider} ends pending progress when verification stays unavailable`,
   );
   assert.equal(session.verified, false);
@@ -2635,7 +2646,7 @@ async function checkReadiness(
   );
   await evalVoid(contents, "fetch('/messages/offline', { method: 'POST' }).catch(() => {})");
   await until(
-    () => status('try again', 'Reload provider'),
+    () => status('try again', 'Reload website'),
     `${provider} offers another attempt in the same chat`,
   );
   await evalVoid(shell, "document.querySelector('#edit-missing').click()");
@@ -2689,7 +2700,7 @@ async function checkReadiness(
   await failMessage();
   await sendFollowUp('Follow-up');
   await until(
-    () => status('Reloading may open a new chat', 'Reload provider'),
+    () => status('Reloading may open a new chat', 'Reload website'),
     `${provider} loses connection after an exchange`,
   );
   await reloadEmpty('Follow-up');
@@ -2727,7 +2738,7 @@ async function checkReadiness(
       "fetch('/messages/offline', { method: 'POST' }).catch(() => {})",
     );
     await until(
-      () => status('Reloading may open a new chat', 'Reload provider'),
+      () => status('Reloading may open a new chat', 'Reload website'),
       `${provider} reports a failed request in a resumed chat`,
     );
     assert.equal(state().current?.missingMessage, prompt);
@@ -3498,7 +3509,7 @@ async function checkSaveRecovery({
       () =>
         evalBool(
           shellContents,
-          "document.querySelector('#chat-status')?.textContent === 'No reply yet.'",
+          "document.querySelector('#chat-status')?.textContent === 'No reply yet. Check Original view.'",
         ),
       'the delayed number leaves the color question unanswered',
     );
@@ -3568,7 +3579,7 @@ async function checkSaveRecovery({
           evalBool(
             shellContents,
             `window.noticeCount >= ${String(expected)} &&
-            document.querySelector('#shell-notice:not(.error):not([hidden]) #notice-text')?.textContent.includes('External links')`,
+            document.querySelector('#shell-notice:not(.error):not([hidden]) #notice-text')?.textContent === 'To open an external link, copy it into your browser.'`,
           ),
         `blocked link ${String(attempt)} shows a new notice`,
       );
@@ -3628,7 +3639,7 @@ async function checkSaveRecovery({
     answer = 0;
     await assert.rejects(
       dispatch('new', { provider: CHATGPT_ID }),
-      /Private mode could not be verified/,
+      /Just Chat couldn’t confirm private mode to save the latest messages\./,
     );
     assert.equal(questions, 8);
     assert.equal(current(), other);
@@ -4351,8 +4362,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   for (const provider of PROVIDER_IDS) {
     if (!connected(provider)) await confirmProvider(provider);
   }
-  await click('[data-action="provider-sign-out"][data-provider="chatgpt"]');
-  await until(() => !connected(CHATGPT_ID), 'signed out in provider settings');
+  await checkAccountControls(context, until);
   assert.equal(state().records.length, before);
   await until(
     () =>
@@ -4363,6 +4373,12 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     'sign-out returns focus to the provider row',
   );
   await click('#settings-providers [data-action="setup-connect"][data-provider="chatgpt"]');
+  await until(() => Boolean(authView() && !state().auth?.loading), 'sign-in page after sign-out');
+  const signedOut = authView();
+  assert.ok(signedOut);
+  assert.ok(
+    await evalBool(signedOut.webContents, "localStorage.getItem('fixture.session') === null"),
+  );
   await setupClick('setup-close');
   await until(
     () =>
@@ -4479,6 +4495,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   await checkSavedRepeat({ dispatch, current });
   results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');
   await checkChatGPTProgress(context);
+  await checkGestureFixture(context, until);
   for (const provider of PROVIDER_IDS) await checkAnswerFormat(provider, context);
   for (const provider of PROVIDER_IDS) await checkListContinuation(provider, context, until);
   for (const provider of [CHATGPT_ID, MISTRAL_ID, GEMINI_ID, CLAUDE_ID]) {
@@ -5993,7 +6010,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         );
         await assert.rejects(
           () => dispatch('read', { id: promoId }),
-          /Private mode could not be verified/,
+          /Just Chat couldn’t confirm private mode to save the latest messages\./,
           'refuses to flush truncated reply when promoted route drops private verification',
         );
         // Round 34 MAJOR 2 & Round 35 MINOR 5: an unrelated saved conversation in History must

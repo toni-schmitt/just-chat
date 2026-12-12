@@ -33,7 +33,7 @@ export function renderOnboarding(
       <header class="setup-auth-header">
         ${back('setup-close', 'Back to accounts')}
         <div class="setup-auth-controls">
-          ${p.id === CLAUDE_ID ? button('setup-paste-link', 'Paste email link', 'class="setup-secondary" aria-haspopup="dialog"') : ''}
+          ${p.id === CLAUDE_ID ? button('setup-paste-link', 'Paste sign-in link', 'class="setup-secondary" aria-haspopup="dialog"') : ''}
           ${button('setup-confirm', `I’ve signed in${icon('check')}`, 'class="setup-primary"')}
         </div>
       </header>
@@ -54,7 +54,7 @@ export function renderOnboarding(
     content = `${mark}${heading('Welcome to Just Chat')}
       <div class="setup-explainer">
         <section>${icon('shield')}<h2>Chat in private mode</h2>
-          <p>Chat on the provider’s official site. Just Chat checks for its Incognito or Temporary indicator before enabling Send. Each provider sets its own retention policy.</p>
+          <p>Just Chat checks for Incognito or Temporary mode on the website before you can send a message. Each service decides how long it keeps your chats.</p>
         </section>
         <section>${icon('folder')}<h2>Save chats on this computer</h2>
           <p>Find saved chats in History. The files are unencrypted, so anyone with access to them can read them.</p>

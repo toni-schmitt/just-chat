@@ -84,9 +84,7 @@ void test('copy, export and selected context keep the same lists, table and prog
     );
     assert.ok(text.toLowerCase().includes('```python\n' + program + '\n```'));
     assert.doesNotMatch(text, /Copy|Run|Edit code|Incomplete reply/);
-    assert.ok(
-      markdown(record).endsWith(`## You\n\n${question.content}\n\n## Assistant\n\n${text}\n`),
-    );
+    assert.ok(markdown(record).endsWith(`## You\n\n${question.content}\n\n## Reply\n\n${text}\n`));
     assert.equal(
       savedContext(record.messages, 1),
       `Earlier conversation (quoted for context)\n> Assistant: ${text.replaceAll('\n', '\n> ')}\nMy new message\n`,
