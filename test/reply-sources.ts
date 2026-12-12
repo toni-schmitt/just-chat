@@ -129,6 +129,12 @@ async function checkMistralSources(
     const details = document.createElement('p');
     details.textContent = 'Orders are grouped by delivery address. '.repeat(400);
     answer.querySelector('p').before(details);
+    const inline = document.createElement('button');
+    inline.type = 'button';
+    inline.id = 'inline-sources';
+    inline.textContent = 'Sources';
+    inline.onclick = () => { inline.textContent = 'Expanded'; };
+    answer.querySelector('.markdown-container-style').append(inline);
     answer.insertAdjacentHTML('afterend', '<div data-message-author-role="user">More details</div><div data-message-author-role="assistant">' + 'A later reply. '.repeat(600) + '</div>');
     answer.querySelector('[aria-controls]').onclick = () => {
       answer.querySelector('#list').hidden = false;
@@ -153,6 +159,16 @@ async function checkMistralSources(
   await until(
     () => evalBool(shellContents, `${widget}?.querySelector('#list')?.checkVisibility()`),
     'inline accordion opens',
+  );
+  assert.equal(session.panel, 'inline');
+  await evalVoid(shellContents, `${widget}.querySelector('#inline-sources').click()`);
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        `${widget}?.querySelector('#inline-sources')?.textContent === 'Expanded'`,
+      ),
+    'a Sources button inside the answer acts inline',
   );
   assert.equal(session.panel, 'inline');
   const position = await evalNumber(
