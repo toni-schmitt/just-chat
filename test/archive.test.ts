@@ -800,13 +800,13 @@ void test('a continued chat keeps the question when the provider shows only the 
   ];
   const submitted = new Map<string, string>();
   const redraw = structuredClone(pair);
-  restoreSubmittedText(pair, submitted, { text: prefix + question, start: 0 }, []);
+  restoreSubmittedText(pair, submitted, { text: prefix + question, start: 0 }, [], [], prefix);
   const saved = mergeSnapshot([], pair, prefix);
   assert.equal(saved[0]?.content, question);
   const prompt = redraw[0];
   assert.ok(prompt);
   prompt.turnKey = 'replacement';
-  restoreSubmittedText(redraw, submitted, null, ['prompt', 'answer'], saved);
+  restoreSubmittedText(redraw, submitted, null, ['prompt', 'answer'], saved, prefix);
   assert.equal(mergeSnapshot([], redraw, prefix)[0]?.content, question);
 });
 
