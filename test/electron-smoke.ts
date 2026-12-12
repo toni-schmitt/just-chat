@@ -2292,6 +2292,11 @@ async function checkReadiness(
     !session.loading &&
     !state().current?.providerIssue;
   await until(ready, `${provider} opens before checking recovery`);
+  assert.deepEqual(
+    await evalUnknown(contents, 'navigator.languages'),
+    await evalUnknown(shell, 'navigator.languages'),
+    `${provider} keeps the browser’s language list`,
+  );
   const status = (text: string, action: string | null) =>
     evalBool(
       shell,
