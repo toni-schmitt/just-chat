@@ -433,15 +433,14 @@ export function restoreSubmittedText(
   for (const [index, item] of messages.entries()) {
     if (item.role !== 'user' || !item.turnKey) continue;
     const matchesEcho = (draft: string | undefined): draft is string => {
-      // Only a known continuation can start with the saved context alone.
-      if (
-        index === 0 &&
-        continuation?.count &&
-        draft === continuation.text &&
-        (item.content === draft.slice(0, draft.indexOf('\n')) ||
-          matchesReflowedContext(item.content, continuation))
-      )
-        return true;
+      if (index === 0 && continuation?.count && draft === continuation.text) {
+        // A collapsed opening paragraph cannot confirm any of the list items.
+        if (item.content === draft.slice(0, draft.indexOf('\n'))) {
+          const prefix = draft.slice(0, -continuation.question.length);
+          return !/^> (?:(?:You|Assistant): )? *(?:-|\d+\.) /m.test(prefix);
+        }
+        if (matchesReflowedContext(item.content, continuation)) return true;
+      }
       return matchesUserEcho(item.content, draft);
     };
     let draft = submitted.get(item.turnKey);

@@ -213,6 +213,8 @@ void test('Gemini can collapse prose list indentation only when every item and t
   for (const content of [
     gemini,
     missing,
+    'Earlier conversation (quoted for context)',
+    question,
     gemini.replace('3. Banana', '2. Banana'),
     gemini.replace('Yellow', 'Orange'),
     gemini.replace('> - Yellow\n', ''),
