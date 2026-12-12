@@ -51,9 +51,12 @@ import {
   evalVoid,
 } from './eval-helpers.ts';
 import { editInlineResult, readInlineResult } from './inline-result.ts';
+import { checkComposerCycle, checkOptionsKeyboard } from './keyboard-check.ts';
 import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
+import { checkTranscriptNotices, observeNotices } from './notice-check.ts';
 import { checkProviderOverlay } from './provider-overlays.ts';
 import { checkFileAndDiagram } from './provider-ui.ts';
+import { checkGestureFixture } from './gesture-fixture.ts';
 import { checkWidgetHandoff } from './widget-check.ts';
 import { checkWidgetSelection } from './widget-selection.ts';
 
@@ -3279,6 +3282,7 @@ async function checkSaveRecovery({
   win,
   shellContents,
   archive,
+  refresh,
 }: SmokeContext): Promise<void> {
   await dispatch('new', { provider: CHATGPT_ID });
   await until(() => Boolean(state().current?.verified), 'private chat before reload');
@@ -3359,6 +3363,7 @@ async function checkSaveRecovery({
     if (!event.defaultPrevented) allowedQuit = true;
     event.preventDefault();
   };
+  const stopObserving = await observeNotices(shellContents);
   app.on('before-quit', observeQuit);
   dialog.showMessageBox = (_parent: unknown, options?: MessageBoxOptions) => {
     assert.equal(options?.message, 'Discard all unsaved text?');
@@ -3369,23 +3374,58 @@ async function checkSaveRecovery({
     return Promise.resolve({ response: answer, checkboxChecked: false });
   };
   try {
-    for (const stop of ['quit', 'close', 'quit']) {
+    await dispatch('panel', { id, mode: 'original' });
+    for (const [index, stop] of ['quit', 'close', 'quit'].entries()) {
       const asked = questions;
+      const previousNotice = state().noticeId;
       if (stop === 'quit') app.quit();
       else win.close();
       await until(
-        () => !session.flushPromise && state().error.includes('still updating'),
+        () =>
+          !session.flushPromise &&
+          state().noticeId > previousNotice &&
+          state().error.includes('still updating'),
         'canceled shutdown',
       );
+      assert.equal(state().noticeId, previousNotice + 1);
       assert.equal(questions, asked + 1, 'every quit and window close offers a choice');
       assert.equal(allowedQuit, false);
       assert.equal(current(), session);
       assert.equal(win.isDestroyed(), false);
       await until(
-        () => evalBool(shellContents, "!document.querySelector('#shell-notice').hidden"),
-        'canceled quit shows the save notice again',
+        () =>
+          evalBool(
+            shellContents,
+            `window.noticeCount >= ${String(index + 1)} &&
+            document.querySelector('#shell-notice.error:not([hidden]) #notice-text')?.textContent.includes('still updating')`,
+          ),
+        `canceled ${stop} shows the save error`,
       );
+      assert.equal(await evalNumber(shellContents, 'window.noticeCount'), index + 1);
+      if (index === 0) continue;
       await evalVoid(shellContents, "document.querySelector('#dismiss-notice').click()");
+      await refresh();
+      assert.ok(await evalBool(shellContents, "document.querySelector('#shell-notice').hidden"));
+    }
+    const shutdownCount = await evalNumber(shellContents, 'window.noticeCount');
+    for (const attempt of [1, 2, 3]) {
+      const expected = shutdownCount + attempt;
+      await evalVoid(page, `window.open('https://example.invalid/', '_blank'); void 0`);
+      await until(
+        () =>
+          evalBool(
+            shellContents,
+            `window.noticeCount >= ${String(expected)} &&
+            document.querySelector('#shell-notice:not(.error):not([hidden]) #notice-text')?.textContent.includes('External links')`,
+          ),
+        `blocked link ${String(attempt)} shows a new notice`,
+      );
+      assert.equal(await evalNumber(shellContents, 'window.noticeCount'), expected);
+      if (attempt === 1) continue;
+      await evalVoid(shellContents, "document.querySelector('#dismiss-notice').click()");
+      await refresh();
+      assert.ok(await evalBool(shellContents, "document.querySelector('#shell-notice').hidden"));
+      assert.equal(await evalNumber(shellContents, 'window.noticeCount'), expected);
     }
     await dispatch('screen', { screen: 'home' });
     await assert.rejects(dispatch('new', { provider: CLAUDE_ID }), /still updating/);
@@ -3451,6 +3491,7 @@ async function checkSaveRecovery({
   } finally {
     app.off('before-quit', observeQuit);
     Object.defineProperty(dialog, 'showMessageBox', original);
+    await stopObserving();
   }
 }
 
@@ -4232,6 +4273,23 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   );
 
   for (const provider of PROVIDER_IDS) {
+    const record = newConversation(provider);
+    record.title = `Export example for ${provider}`;
+    record.messages = [
+      { role: 'user', content: 'Name a color' },
+      { role: 'assistant', content: 'Blue' },
+    ];
+    await archive.save(record);
+    await refresh();
+    await openSavedChat(context, record);
+    await checkTranscriptNotices(provider, context, until);
+    await dispatch('screen', { screen: 'home' });
+    await archive.remove(record.id);
+    await refresh();
+  }
+  results.push('Each export shows one confirmation and a blank title shows one error in Rename.');
+
+  for (const provider of PROVIDER_IDS) {
     await checkInterruptedReplies(provider, context);
     results.push(
       `${provider} resumes interrupted replies, stops in both views and recovers after a page crash.`,
@@ -4270,6 +4328,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');
   await checkChatGPTProgress(context);
   for (const provider of PROVIDER_IDS) await checkWidgetSelection(provider, context, until);
+  await checkGestureFixture(context, until);
   for (const provider of PROVIDER_IDS) await checkAnswerFormat(provider, context);
   for (const provider of [CHATGPT_ID, MISTRAL_ID, GEMINI_ID, CLAUDE_ID]) {
     if (provider === CLAUDE_ID || provider === CHATGPT_ID)
@@ -4307,6 +4366,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     assert.equal(await evalString(contents, 'typeof window.justChat'), 'undefined');
     const marker = `Local-only smoke test ${provider}`;
     assert.equal(await providerOnscreen(), false);
+    await checkComposerCycle(shellContents, until, `${provider} plain chat`);
     const [initialModel, changedModel] =
       provider === CLAUDE_ID
         ? ['Opus 5.5 Extra', 'Sonnet 5.5 Medium']
@@ -4783,21 +4843,15 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     await current()?.pending;
     assert.equal((await archive.get(id)).messages[0]?.content, marker);
 
+    await click('#session-status');
+    await until(async () => !(await providerOnscreen()), 'widget under session options');
+    await checkOptionsKeyboard(shellContents, until, provider);
+    await checkComposerCycle(shellContents, until, `${provider} interactive result`);
+
     if (provider === CLAUDE_ID) {
       const size = win.getSize();
       const originalWidth = size[0] ?? 1320;
       const originalHeight = size[1] ?? 900;
-      await click('#session-status');
-      await until(async () => !(await providerOnscreen()), 'widget under session options');
-      await click('#session-status');
-      await evalVoid(
-        shellContents,
-        'document.querySelector("#chat-draft").focus(); document.dispatchEvent(new KeyboardEvent("keydown", { key: "F6", bubbles: true }))',
-      );
-      await until(
-        () => evalBool(shellContents, 'document.activeElement.id === "history-toggle"'),
-        'F6 from composer to toolbar',
-      );
       if (!hiddenCheck) {
         win.focus();
         contents.focus();
@@ -7391,6 +7445,29 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           () => current()?.archiveLimitReached === true,
           'oversized reply triggers archiveLimitReached without overwriting committed archive',
         );
+        await until(
+          () =>
+            evalBool(
+              shellContents,
+              `document.querySelector('#shell-notice.error:not([hidden]) #notice-text')?.textContent.includes('2,000 messages')`,
+            ),
+          'the first oversized update shows an error',
+        );
+        await click('#dismiss-notice');
+        const overflowNotice = state().noticeId;
+        const overflowId = readSwitchSession.archiveLimitOverflow?.id;
+        await evalVoid(
+          readSwitchSession.contents,
+          `document.querySelector('[data-message-id="rb-a1"]').textContent = 'y'.repeat(2_100_000); void 0`,
+        );
+        await until(
+          () =>
+            readSwitchSession.archiveLimitReached &&
+            readSwitchSession.archiveLimitOverflow?.id !== overflowId,
+          'another oversized update reaches the archive',
+        );
+        assert.equal(state().noticeId, overflowNotice, 'the same background error stays dismissed');
+        assert.ok(await evalBool(shellContents, "document.querySelector('#shell-notice').hidden"));
         const committedBeforeOverflow = await dispatch('read', { id: overflowChatId });
         assert.equal(
           committedBeforeOverflow.messages[1]?.content,
