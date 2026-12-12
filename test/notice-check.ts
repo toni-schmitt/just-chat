@@ -7,6 +7,25 @@ import { CLAUDE_ID, type ProviderId } from '../src/shared/ids.ts';
 import { evalBool, evalNumber, evalVoid } from './eval-helpers.ts';
 import { type UntilFn } from './inline-result.ts';
 
+export async function observeNotices(
+  shell: SmokeContext['shellContents'],
+): Promise<() => Promise<void>> {
+  // Count each announcement, including replacements while the bar is still visible.
+  await evalVoid(
+    shell,
+    `
+    window.noticeCount = 0;
+    window.noticeObserver = new MutationObserver(changes => window.noticeCount += changes.length);
+    window.noticeObserver.observe(document.querySelector('#notice-text'), { childList: true });
+  `,
+  );
+  return () =>
+    evalVoid(
+      shell,
+      'window.noticeObserver.disconnect(); delete window.noticeObserver; delete window.noticeCount',
+    );
+}
+
 export async function checkTranscriptNotices(
   provider: ProviderId,
   { shellContents: shell, developmentRoot, refresh }: SmokeContext,
@@ -21,15 +40,7 @@ export async function checkTranscriptNotices(
   let exportCount = 0;
   const file = (index: number) => path.join(developmentRoot, `${provider}-${String(index)}.md`);
   await click('#archive-options');
-  // Count each announcement, including replacements while the bar is still visible.
-  await evalVoid(
-    shell,
-    `
-    window.noticeCount = 0;
-    window.noticeObserver = new MutationObserver(changes => window.noticeCount += changes.length);
-    window.noticeObserver.observe(document.querySelector('#notice-text'), { childList: true });
-  `,
-  );
+  const stopObserving = await observeNotices(shell);
   try {
     dialog.showSaveDialog = () =>
       Promise.resolve({ canceled: false, filePath: file(++exportCount) });
@@ -81,9 +92,6 @@ export async function checkTranscriptNotices(
     }
   } finally {
     Object.defineProperty(dialog, 'showSaveDialog', save);
-    await evalVoid(
-      shell,
-      'window.noticeObserver.disconnect(); delete window.noticeObserver; delete window.noticeCount',
-    );
+    await stopObserving();
   }
 }

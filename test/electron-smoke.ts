@@ -52,7 +52,7 @@ import {
 } from './eval-helpers.ts';
 import { editInlineResult, readInlineResult } from './inline-result.ts';
 import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
-import { checkTranscriptNotices } from './notice-check.ts';
+import { checkTranscriptNotices, observeNotices } from './notice-check.ts';
 import { checkProviderOverlay } from './provider-overlays.ts';
 import { checkFileAndDiagram } from './provider-ui.ts';
 import { checkWidgetHandoff } from './widget-check.ts';
@@ -3360,6 +3360,7 @@ async function checkSaveRecovery({
     if (!event.defaultPrevented) allowedQuit = true;
     event.preventDefault();
   };
+  const stopObserving = await observeNotices(shellContents);
   app.on('before-quit', observeQuit);
   dialog.showMessageBox = (_parent: unknown, options?: MessageBoxOptions) => {
     assert.equal(options?.message, 'Discard all unsaved text?');
@@ -3371,7 +3372,7 @@ async function checkSaveRecovery({
   };
   try {
     await dispatch('panel', { id, mode: 'original' });
-    for (const stop of ['quit', 'close', 'quit']) {
+    for (const [index, stop] of ['quit', 'close', 'quit'].entries()) {
       const asked = questions;
       const previousNotice = state().noticeId;
       if (stop === 'quit') app.quit();
@@ -3383,6 +3384,7 @@ async function checkSaveRecovery({
           state().error.includes('still updating'),
         'canceled shutdown',
       );
+      assert.equal(state().noticeId, previousNotice + 1);
       assert.equal(questions, asked + 1, 'every quit and window close offers a choice');
       assert.equal(allowedQuit, false);
       assert.equal(current(), session);
@@ -3391,25 +3393,36 @@ async function checkSaveRecovery({
         () =>
           evalBool(
             shellContents,
-            `document.querySelector('#shell-notice.error:not([hidden]) #notice-text')?.textContent.includes('still updating')`,
+            `window.noticeCount >= ${String(index + 1)} &&
+            document.querySelector('#shell-notice.error:not([hidden]) #notice-text')?.textContent.includes('still updating')`,
           ),
         `canceled ${stop} shows the save error`,
       );
+      assert.equal(await evalNumber(shellContents, 'window.noticeCount'), index + 1);
+      if (index === 0) continue;
       await evalVoid(shellContents, "document.querySelector('#dismiss-notice').click()");
       await refresh();
       assert.ok(await evalBool(shellContents, "document.querySelector('#shell-notice').hidden"));
     }
-    for (const attempt of [1, 2]) {
+    const shutdownCount = await evalNumber(shellContents, 'window.noticeCount');
+    for (const attempt of [1, 2, 3]) {
+      const expected = shutdownCount + attempt;
       await evalVoid(page, `window.open('https://example.invalid/', '_blank'); void 0`);
       await until(
         () =>
           evalBool(
             shellContents,
-            `document.querySelector('#shell-notice:not(.error):not([hidden]) #notice-text')?.textContent.includes('External links')`,
+            `window.noticeCount >= ${String(expected)} &&
+            document.querySelector('#shell-notice:not(.error):not([hidden]) #notice-text')?.textContent.includes('External links')`,
           ),
-        `blocked link ${String(attempt)} replaces the dismissed save error`,
+        `blocked link ${String(attempt)} shows a new notice`,
       );
+      assert.equal(await evalNumber(shellContents, 'window.noticeCount'), expected);
+      if (attempt === 1) continue;
       await evalVoid(shellContents, "document.querySelector('#dismiss-notice').click()");
+      await refresh();
+      assert.ok(await evalBool(shellContents, "document.querySelector('#shell-notice').hidden"));
+      assert.equal(await evalNumber(shellContents, 'window.noticeCount'), expected);
     }
     await dispatch('screen', { screen: 'home' });
     await assert.rejects(dispatch('new', { provider: CLAUDE_ID }), /still updating/);
@@ -3475,6 +3488,7 @@ async function checkSaveRecovery({
   } finally {
     app.off('before-quit', observeQuit);
     Object.defineProperty(dialog, 'showMessageBox', original);
+    await stopObserving();
   }
 }
 
