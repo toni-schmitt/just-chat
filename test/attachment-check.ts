@@ -223,8 +223,28 @@ export async function checkAttachments(
   })()`,
   );
   await evalVoid(shell, `document.querySelector('[data-mode="original"]').click()`);
-  await until(() => session.panel === 'original', 'Original view shows the open viewer');
-  await clickElement(guest, `document.querySelector('[aria-label="Close viewer"]')`);
+  const closeViewer = `document.querySelector('[aria-label="Close viewer"]')`;
+  await until(
+    () =>
+      evalBool(
+        shell,
+        `Boolean(document.querySelector('webview[data-mounted="original"]:not([inert])')?.checkVisibility({ opacityProperty: true }))`,
+      ),
+    'Original view shows the provider page',
+  );
+  await until(
+    () =>
+      evalBool(
+        guest,
+        `!document.querySelector('[data-just-chat-result]') && ${closeViewer}?.checkVisibility()`,
+      ),
+    'the inline reply has closed and the viewer is visible',
+  );
+  await clickElement(guest, closeViewer);
+  await until(
+    () => evalBool(guest, `!${closeViewer} && Boolean(document.querySelector('#ready-file'))`),
+    'closing the viewer reveals the CSV attachment',
+  );
   await evalVoid(shell, `document.querySelector('[data-mode="unified"]').click()`);
   const ready = () =>
     evalBool(
