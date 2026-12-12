@@ -574,7 +574,7 @@ export function createAdapter(
   const documentKey = win.crypto?.randomUUID?.() ?? String(Math.random());
   function observeSend(): void {
     const input = composer();
-    const text = input && readInputValue(input);
+    const text = input && readInputValue(input).text;
     if (!text || generating()) return;
     const nodes = messageNodes();
     // Only the next delivery window can belong to this gesture.
@@ -2752,8 +2752,54 @@ export function createAdapter(
     );
   }
 
-  function readInputValue(input: Element): string {
-    return isHTMLTextAreaElement(input) ? input.value : text(input);
+  function readInputValue(input: Element): { text: string; decorated?: boolean } {
+    if (isHTMLTextAreaElement(input)) return { text: input.value };
+    const rendered = getElementInnerText(input);
+    // ChatGPT's URL decoration can put a layout break after "](". Only
+    // discount that one break inside a single paragraph with no real breaks.
+    if (
+      provider !== CHATGPT_ID ||
+      !rendered.includes('](\nhttp') ||
+      !input.matches('div[contenteditable="true"][role]') ||
+      input.childNodes.length !== 1 ||
+      !input.firstElementChild?.matches('p') ||
+      input.querySelector('br, a') ||
+      /[\r\n]/.test(input.textContent) ||
+      rendered.replace('\n', '') !== input.textContent
+    ) {
+      return { text: rendered.trim() };
+    }
+    const spans = [...input.querySelectorAll('span')];
+    const [before, outer, middle, url] = spans;
+    const controls = spans.filter(span => span.contentEditable === 'false');
+    if (
+      before &&
+      /\[[^[\]]+\]\($/.test(before.textContent) &&
+      outer &&
+      middle &&
+      url &&
+      middle.parentElement === outer &&
+      url.parentElement === middle &&
+      /^https?:\/\/[^\s)]+$/.test(url.textContent) &&
+      outer.textContent === url.textContent &&
+      middle.textContent === url.textContent &&
+      rendered.startsWith(before.textContent + '\n' + url.textContent + ')') &&
+      controls.length === 2 &&
+      controls.every(control => !control.textContent) &&
+      controls.some(control => control.querySelector('svg')) &&
+      spans.every(
+        span =>
+          !span.textContent || (visible(span) && span.checkVisibility({ opacityProperty: true })),
+      )
+    ) {
+      return { text: input.textContent, decorated: true };
+    }
+    return { text: rendered.trim() };
+  }
+
+  function editorMatches(input: Element, draft: string): boolean {
+    const value = readInputValue(input);
+    return value.decorated ? value.text === draft : isExactSubmittedMatch(value.text, draft);
   }
 
   async function send(value: string, expiresAt: number, expectedRouteKey?: string): Promise<void> {
@@ -2809,7 +2855,7 @@ export function createAdapter(
         input &&
         !isHTMLTextAreaElement(input) &&
         (provider === CLAUDE_ID || provider === CHATGPT_ID) &&
-        !isExactSubmittedMatch(readInputValue(input), value) &&
+        !editorMatches(input, value) &&
         !generating() &&
         Date.now() < expiresAt
       ) {
@@ -2826,7 +2872,7 @@ export function createAdapter(
               ?.contains(candidate),
           ),
         ) ?? (candidates.length === 1 ? candidates[0] : undefined);
-      if (button && input && isExactSubmittedMatch(readInputValue(input), value)) break;
+      if (button && input && editorMatches(input, value)) break;
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     if (!routeStillMatches()) {
@@ -2840,7 +2886,7 @@ export function createAdapter(
     if (!privateState().verified || generating() || !input || input !== composer()) {
       throw new Error('The private chat isn’t ready. Try sending again.');
     }
-    if (!isExactSubmittedMatch(readInputValue(input), value)) {
+    if (!editorMatches(input, value)) {
       throw new Error('The chat changed your draft, so it wasn’t sent. Try again.');
     }
     if (!button) throw new Error('The private chat isn’t ready. Try sending again.');

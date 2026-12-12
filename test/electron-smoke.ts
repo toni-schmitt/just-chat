@@ -901,6 +901,64 @@ async function checkEditorChanges(
     `${provider} accepts the literal draft on retry`,
   );
   assert.deepEqual(await evalUnknown(contents, 'window.sent'), [draft]);
+
+  if (provider !== CHATGPT_ID) return;
+  const markdown = 'Rename `my_var_name`. A [link](https://example.org) follows.';
+  await evalVoid(
+    contents,
+    `(() => {
+      const box = document.querySelector('#prompt-textarea');
+      box.onpaste = event => event.preventDefault();
+      box.oninput = () => {
+        const [prefix, suffix] = box.textContent.split('https://example.org');
+        const p = document.createElement('p');
+        const before = document.createElement('span');
+        before.textContent = prefix;
+        const after = document.createElement('span');
+        after.textContent = suffix;
+        const url = document.createElement('span');
+        url.innerHTML = '<span><span>https://example.org</span></span><span contenteditable="false"><svg></svg></span><span contenteditable="false"></span><span></span>';
+        if (window.variant === 'edited') url.firstChild.firstChild.textContent = 'https://example.net';
+        if (window.variant === 'spacing') {
+          before.style.whiteSpace = 'pre-wrap';
+          before.textContent = prefix.replace('Rename ', 'Rename  ');
+        }
+        if (window.variant === 'hidden') url.firstChild.style.opacity = '0';
+        p.append(before);
+        if (window.variant === 'break') p.append(document.createElement('br'));
+        else if (window.variant === 'newline') before.textContent += '\\n';
+        else before.style.display = 'block';
+        p.append(url, after);
+        box.replaceChildren(p);
+        window.editorText = [box.innerText, box.textContent];
+      };
+      document.querySelector('[aria-label="Send message"]').onclick = () => {
+        window.sent.push(box.textContent);
+        const user = document.createElement('div');
+        user.dataset.messageAuthorRole = 'user';
+        user.textContent = 'Rename my_var_name. A link follows.';
+        document.querySelector('#messages').append(user);
+      };
+    })()`,
+  );
+  const submit = (): Promise<PublicState> =>
+    dispatch('send', { id: session.record.id, text: markdown });
+  for (const variant of ['edited', 'spacing', 'hidden', 'break', 'newline']) {
+    await evalVoid(contents, `window.variant = '${variant}'`);
+    await assert.rejects(submit(), /changed your draft/);
+    assert.deepEqual(await evalUnknown(contents, 'window.sent'), [draft]);
+  }
+  await evalVoid(contents, "window.variant = 'decoration'");
+  await submit();
+  assert.deepEqual(await evalUnknown(contents, 'window.editorText'), [
+    markdown.replace('](https:', '](\nhttps:'),
+    markdown,
+  ]);
+  assert.deepEqual(await evalUnknown(contents, 'window.sent'), [draft, markdown]);
+  await until(
+    () => !session.delivery && session.record.messages.at(-1)?.content === markdown,
+    'ChatGPT keeps the submitted link and inline code',
+  );
 }
 
 async function checkFormattedDelivery(
