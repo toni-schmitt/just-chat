@@ -286,7 +286,7 @@ void test('Claude must show every item in the numbered list inside the quoted hi
   }
 });
 
-void test('Mistral can escape both backticks in a separately matched question', () => {
+void test('Mistral can escape backticks and separate paragraphs in a separately matched question', () => {
   const saved = [
     { role: 'user', content: 'Give a short greeting.' },
     { role: 'assistant', content: 'Apple\n\n3. Banana\n   - Yellow' },
@@ -301,11 +301,15 @@ void test('Mistral can escape both backticks in a separately matched question', 
     'My new message',
     '',
   ].join('\n\n');
-  for (const code of ['x', 'x  y']) {
-    const question = 'Keep `' + code + '` intact. Reply only DONE.';
+  for (const [question, rendered] of [
+    ['Keep `x` intact. Reply only DONE.', 'Keep \\`x\\` intact. Reply only DONE.'],
+    ['Keep `x  y` intact. Reply only DONE.', 'Keep \\`x  y\\` intact. Reply only DONE.'],
+    ['Keep it intact.\nReply only DONE.', 'Keep it intact.\n\nReply only DONE.'],
+    ['Keep `x  y` intact.\nReply only DONE.', 'Keep \\`x  y\\` intact.\n\nReply only DONE.'],
+  ] as const) {
     const text = savedContext(saved, 2) + question;
     const continuation = { text, count: 2, question };
-    const escaped = quote + 'Keep \\`' + code + '\\` intact. Reply only DONE.';
+    const escaped = quote + rendered;
     for (const content of [
       escaped,
       quote + question,
@@ -315,7 +319,8 @@ void test('Mistral can escape both backticks in a separately matched question', 
       escaped.replace('\\`x', '`x'),
       escaped.replace('DONE.', 'DONE!'),
       escaped.replace('`x', '` x'),
-      ...(code === 'x  y' ? [escaped.replace('x  y', 'x y')] : []),
+      escaped.replace('x  y', 'x y'),
+      escaped.replace('intact.\n\nReply', 'intact.\n\n\nReply'),
     ]) {
       const verified = content === escaped || content === quote + question;
       const row = { role: 'user', turnKey: 'first', content } as const;
