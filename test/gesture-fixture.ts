@@ -22,6 +22,7 @@ export async function checkGestureFixture(context: SmokeContext, until: UntilFn)
   await until(() => session.generating && session.panel === 'inline', 'streaming gesture guide');
   assert.match(gestureReplyIssue(state().current), /still working/);
   const guide = `
+    <style>button[aria-pressed=true] { background: #1f1f1f; color: white }</style>
     <button aria-pressed="true">Left edge</button>
     <button aria-pressed="false" style="width:260px;text-align:left"><span>Right edge</span></button>
     <p>Left edge selected</p>
@@ -59,6 +60,28 @@ export async function checkGestureFixture(context: SmokeContext, until: UntilFn)
       `document.querySelector('[data-just-chat-result] iframe')?.contentWindow.clicked`,
     ),
   );
+  await editInlineResult(
+    guest,
+    until,
+    'reset the choice for the working guide',
+    `(() => {
+    const [left, right] = document.querySelector('[data-just-chat-result] iframe').contentDocument.querySelectorAll('button');
+    left.setAttribute('aria-pressed', 'true');
+    right.setAttribute('aria-pressed', 'false');
+  })()`,
+  );
+  const highlighted = (side: 'Left' | 'Right') =>
+    evalBool(
+      shell,
+      `(() => {
+    const root = document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot;
+    const active = root?.querySelector('button[aria-pressed=true]');
+    const other = root?.querySelector('button[aria-pressed=false]');
+    return active?.innerText === '${side} edge' && other &&
+      getComputedStyle(active).backgroundColor !== getComputedStyle(other).backgroundColor;
+  })()`,
+    );
+  await until(() => highlighted('Left'), 'Left edge starts highlighted');
   await evalVoid(
     shell,
     `window.addEventListener('click', event => {
@@ -66,6 +89,7 @@ export async function checkGestureFixture(context: SmokeContext, until: UntilFn)
   }, { capture: true, once: true })`,
   );
   await checkGesture(context, 10000);
+  assert.ok(await highlighted('Right'), 'Right edge stays highlighted after scrolling');
   assert.ok(await evalBool(shell, 'window.gestureClicked'), 'trusted click on the projection');
   assert.ok(
     await evalBool(
