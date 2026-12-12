@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { ipcMain, type WebContents } from 'electron';
+import { z } from 'zod';
 import { type SmokeContext } from '../src/desktop/test-hooks.ts';
 import { CHATGPT_ID, CLAUDE_ID, type ProviderId } from '../src/shared/ids.ts';
 import { IPC_CHANNELS } from '../src/shared/ipc.ts';
 import { attachmentMarkup } from './attachment-fixtures.ts';
-import { clickElement } from './claude-sailfish.ts';
-import { evalBool, evalNumber, evalVoid } from './eval-helpers.ts';
+import { clickAt, clickElement } from './claude-sailfish.ts';
+import { evalBool, evalNumber, evalSchema, evalVoid } from './eval-helpers.ts';
 import { type UntilFn } from './inline-result.ts';
 
 export async function checkBlockedDownload(
@@ -150,6 +151,11 @@ export async function checkAttachments(
       () => evalBool(preview, 'innerWidth > 100 && innerHeight > 100'),
       'preview has a viewport',
     );
+    // A hidden child view can report its new size before it paints its first frame.
+    await evalVoid(
+      preview,
+      'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))',
+    );
     if (id.endsWith('csv')) {
       assert.equal(session.fileTitle, 'guide.csv');
       assert.ok(
@@ -158,7 +164,27 @@ export async function checkAttachments(
           "document.querySelectorAll('tr').length === 3 && document.querySelector('th').textContent === 'Side'",
         ),
       );
-      await clickElement(preview, "document.querySelector('td')");
+      // Click the word itself. Most of the full-width cell is empty space.
+      const point = await evalSchema(
+        preview,
+        `(() => {
+          const cell = document.querySelector('td');
+          const range = document.createRange();
+          range.selectNodeContents(cell);
+          const box = range.getBoundingClientRect();
+          const x = box.left + box.width / 2;
+          const y = box.top + box.height / 2;
+          if (!box.width || !box.height || document.elementFromPoint(x, y) !== cell) return null;
+          cell.addEventListener('click', () => { cell.dataset.clicked = 'true'; }, { once: true });
+          return { x, y };
+        })()`,
+        z.object({ x: z.number(), y: z.number() }),
+      );
+      await clickAt(preview, point);
+      await until(
+        () => evalBool(preview, "document.querySelector('td').dataset.clicked === 'true'"),
+        `${id} receives the cell click`,
+      );
       await until(
         () => evalBool(preview, "String(getSelection()).includes('Left')"),
         'click selects a CSV cell',
