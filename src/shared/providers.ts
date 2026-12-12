@@ -42,7 +42,7 @@ export const PROVIDERS: Readonly<Record<RawProviderId, ProviderConfig>> = Object
     hosts: ['chatgpt.com'],
     privateName: 'Temporary',
     instruction:
-      'Sign in, select Temporary, and choose Unpersonalized when offered. Wait for a Temporary Chat indicator.',
+      'Sign in, select Temporary, and choose Unpersonalized when offered. Wait for a Temporary chat indicator.',
     retention:
       'While a chat is temporary, it stays out of your ChatGPT history and OpenAI doesn’t train on it. OpenAI may keep a copy for up to 30 days for safety.',
     policy: 'https://help.openai.com/en/articles/8914046-temporary-chat-in-chatgpt',
@@ -55,10 +55,11 @@ export const PROVIDERS: Readonly<Record<RawProviderId, ProviderConfig>> = Object
     hosts: ['chat.mistral.ai'],
     privateName: 'Temporary',
     instruction:
-      'Sign in and start a Temporary Chat in Vibe. Wait for the Temporary Chat indicator.',
+      'Sign in and start a Temporary chat in Vibe. Wait for the Temporary chat indicator.',
     retention:
       'Temporary chats stay out of your Mistral history. Mistral doesn’t train on them, but may keep data when the law requires it.',
-    policy: 'https://docs.mistral.ai/vibe',
+    policy:
+      'https://docs.mistral.ai/vibe#how-vibe-works:~:text=Temporary%20Chat%20starts%20a%20conversation',
   },
   gemini: {
     id: GEMINI_ID,
@@ -71,7 +72,7 @@ export const PROVIDERS: Readonly<Record<RawProviderId, ProviderConfig>> = Object
       'Sign in with a personal Google Account, open the menu, and select Temporary chat next to New chat. Wait for the Temporary chat label.',
     retention:
       'Temporary chats stay out of your Gemini history and Google doesn’t train on them. Google keeps a copy for about two months for safety. Personal Google Accounts only.',
-    policy: 'https://support.google.com/gemini/answer/13594961',
+    policy: 'https://support.google.com/gemini/answer/13594961#retention',
   },
 });
 

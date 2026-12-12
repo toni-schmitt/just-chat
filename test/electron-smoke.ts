@@ -37,6 +37,7 @@ import {
   type ConversationRecord,
   type PublicState,
 } from '../src/shared/models.ts';
+import { checkAccountControls } from './account-controls.ts';
 import { formattedReply, poem, program } from './answer-fixture.ts';
 import { checkAttachments, checkBlockedDownload } from './attachment-check.ts';
 import { COMPOSER_PROGRESS_SCRIPT, composerProgressSchema } from './claude-sailfish.ts';
@@ -507,7 +508,7 @@ async function checkInterruptedReplies(
       document.querySelector('#stop-reply').hidden`;
   const interrupted = 'Reply interrupted. Check the chat before sending again.';
   const restarted = 'Reply interrupted. You can edit your message and send it again.';
-  const crashed = 'The provider page stopped. Reload it to continue.';
+  const crashed = 'The website stopped responding. Choose Reload website to continue.';
   const problem = async (message: string, prompt: string): Promise<void> => {
     await until(
       () =>
@@ -976,7 +977,7 @@ async function checkInterruptedReplies(
     await problem(crashed, prompt);
     assert.ok(
       await shell(`!document.querySelector('#recover-chat').hidden &&
-        document.querySelector('#recover-chat').textContent === 'Reload provider'`),
+        document.querySelector('#recover-chat').textContent === 'Reload website'`),
     );
     await click('#recover-chat');
     await until(loaded, `${provider} reloads without sending`);
@@ -1023,9 +1024,9 @@ async function checkInterruptedReplies(
   await until(
     () =>
       shell(`${idle} && document.querySelector('#edit-missing').hidden &&
-    document.querySelector('#chat-status').textContent === 'Reply interrupted. You can wait or reload the provider.' &&
+    document.querySelector('#chat-status').textContent === 'Reply interrupted. You can wait or choose Reload website.' &&
     document.querySelector('#recover-chat').checkVisibility() &&
-    document.querySelector('#recover-chat').textContent === 'Reload provider'`),
+    document.querySelector('#recover-chat').textContent === 'Reload website'`),
     `${provider} offers reload when it cannot stop an interrupted reply`,
   );
   await click('#recover-chat');
@@ -1651,6 +1652,13 @@ async function openSavedChat(
       ),
     'opens saved conversation',
   );
+  assert.equal(
+    await evalString(
+      shellContents,
+      "document.querySelector('#chat-options').getAttribute('aria-label')",
+    ),
+    'Saved chat actions',
+  );
 }
 
 async function checkFormattedDelivery(
@@ -2166,12 +2174,12 @@ async function checkReadiness(
   url.searchParams.set('fail-first-load', '1');
   await contents.loadURL(url.href).catch(() => undefined);
   await until(
-    () => status('Check your connection', 'Reload provider'),
+    () => status('Check your connection', 'Reload website'),
     `${provider} offers reload after load failure`,
   );
   await dispatch('check');
   assert.equal(state().error, '');
-  assert.ok(await status('Check your connection', 'Reload provider'));
+  assert.ok(await status('Check your connection', 'Reload website'));
   await assert.rejects(dispatch('send', { id: session.record.id, text: 'Not ready' }));
   await reload();
   assert.equal(state().notice, '');
@@ -2317,7 +2325,7 @@ async function checkReadiness(
   );
   await evalVoid(contents, "fetch('/messages/offline', { method: 'POST' }).catch(() => {})");
   await until(
-    () => status('Reloading may open a new chat', 'Reload provider'),
+    () => status('Reloading may open a new chat', 'Reload website'),
     `${provider} reports a failed request after displaying the first message`,
   );
   await evalVoid(
@@ -2333,7 +2341,7 @@ async function checkReadiness(
     () =>
       session.reply.status === 'interrupted' &&
       state().current?.missingMessage === 'Retry this message' &&
-      status('Reloading may open a new chat', 'Reload provider'),
+      status('Reloading may open a new chat', 'Reload website'),
     `${provider} keeps the failed request actionable after reconnecting`,
   );
   await reloadEmpty('Retry this message');
@@ -2371,7 +2379,7 @@ async function checkReadiness(
   await failMessage();
   await evalVoid(shell, "document.querySelector('.send-chat').click()");
   await until(
-    () => status('Check your connection', 'Reload provider'),
+    () => status('Check your connection', 'Reload website'),
     `${provider} reports a failed message request`,
   );
   await evalVoid(shell, "document.querySelector('#edit-missing').click()");
@@ -2407,7 +2415,7 @@ async function checkReadiness(
     `${provider} loses verification during submission`,
   );
   await until(
-    () => status('check private mode', 'Open provider setup'),
+    () => status('check private mode', 'Open website'),
     `${provider} ends pending progress when verification stays unavailable`,
   );
   assert.equal(session.verified, false);
@@ -2485,7 +2493,7 @@ async function checkReadiness(
   );
   await evalVoid(contents, "fetch('/messages/offline', { method: 'POST' }).catch(() => {})");
   await until(
-    () => status('try again', 'Reload provider'),
+    () => status('try again', 'Reload website'),
     `${provider} offers another attempt in the same chat`,
   );
   await evalVoid(shell, "document.querySelector('#edit-missing').click()");
@@ -2539,7 +2547,7 @@ async function checkReadiness(
   await failMessage();
   await sendFollowUp('Follow-up');
   await until(
-    () => status('Reloading may open a new chat', 'Reload provider'),
+    () => status('Reloading may open a new chat', 'Reload website'),
     `${provider} loses connection after an exchange`,
   );
   await reloadEmpty('Follow-up');
@@ -2577,7 +2585,7 @@ async function checkReadiness(
       "fetch('/messages/offline', { method: 'POST' }).catch(() => {})",
     );
     await until(
-      () => status('Reloading may open a new chat', 'Reload provider'),
+      () => status('Reloading may open a new chat', 'Reload website'),
       `${provider} reports a failed request in a resumed chat`,
     );
     assert.equal(state().current?.missingMessage, prompt);
@@ -3346,7 +3354,7 @@ async function checkSaveRecovery({
       () =>
         evalBool(
           shellContents,
-          "document.querySelector('#chat-status')?.textContent === 'No reply yet.'",
+          "document.querySelector('#chat-status')?.textContent === 'No reply yet. Check Original view.'",
         ),
       'the delayed number leaves the color question unanswered',
     );
@@ -3476,7 +3484,7 @@ async function checkSaveRecovery({
     answer = 0;
     await assert.rejects(
       dispatch('new', { provider: CHATGPT_ID }),
-      /Private mode could not be verified/,
+      /Just Chat couldn’t confirm private mode to save the latest messages\./,
     );
     assert.equal(questions, 8);
     assert.equal(current(), other);
@@ -4199,8 +4207,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   for (const provider of PROVIDER_IDS) {
     if (!connected(provider)) await confirmProvider(provider);
   }
-  await click('[data-action="provider-sign-out"][data-provider="chatgpt"]');
-  await until(() => !connected(CHATGPT_ID), 'signed out in provider settings');
+  await checkAccountControls(context, until);
   assert.equal(state().records.length, before);
   await until(
     () =>
@@ -4211,6 +4218,12 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     'sign-out returns focus to the provider row',
   );
   await click('#settings-providers [data-action="setup-connect"][data-provider="chatgpt"]');
+  await until(() => Boolean(authView() && !state().auth?.loading), 'sign-in page after sign-out');
+  const signedOut = authView();
+  assert.ok(signedOut);
+  assert.ok(
+    await evalBool(signedOut.webContents, "localStorage.getItem('fixture.session') === null"),
+  );
   await setupClick('setup-close');
   await until(
     () =>
@@ -5842,7 +5855,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         );
         await assert.rejects(
           () => dispatch('read', { id: promoId }),
-          /Private mode could not be verified/,
+          /Just Chat couldn’t confirm private mode to save the latest messages\./,
           'refuses to flush truncated reply when promoted route drops private verification',
         );
         // Round 34 MAJOR 2 & Round 35 MINOR 5: an unrelated saved conversation in History must

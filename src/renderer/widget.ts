@@ -626,8 +626,7 @@ export function paintWidget(
     const back = document.createElement('button');
     back.type = 'button';
     back.className = 'diagram-btn diagram-close';
-    back.textContent =
-      document.querySelector('#close-panel')?.textContent ?? 'Back to conversation';
+    back.textContent = document.querySelector('#close-panel')?.textContent ?? 'Return to chat';
     back.onclick = () => {
       dialog.close();
     };
