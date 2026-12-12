@@ -422,6 +422,8 @@ html[data-platform='darwin'] .shell-bar {
   color: var(--accent, #555c85);
 }
 .prompt-preview {
+  /* A wider Show more button must not resize the text its observer measures. */
+  width: fit-content;
   overflow: clip;
 }
 .transcript-text {

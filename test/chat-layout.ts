@@ -215,6 +215,13 @@ export async function checkChatLayout(
         () => check(`${toggle}?.getAttribute('aria-expanded') === 'false'`),
         'ninth line folds',
       );
+      // Short lines make the disclosure wider than the text. Let both size changes settle.
+      show([eight], noSteps);
+      await until(() => check(`!${toggle}`), 'eight lines fit again');
+      await evalVoid(
+        shell,
+        'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))',
+      );
       show([eight, { role: 'assistant', content: long }, { role: 'user', content: long }], {
         ...noSteps,
         generating: true,
