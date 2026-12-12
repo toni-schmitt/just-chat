@@ -32,7 +32,8 @@ export function codeLanguage(code: Element): string {
   ).trim();
 }
 
-// Mistral wraps the pre in two scroll containers below the toolbar.
+// The toolbar can sit beside the pre or one of its single-child wrappers.
+// Mistral uses two wrappers.
 // Leave headings, diagram controls and ordinary prose in place.
 export function codeHeader(
   pre: Element,
