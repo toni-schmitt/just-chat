@@ -97,9 +97,14 @@ export async function checkAttachments(
     `(() => {
     const input = document.querySelector('#chat-draft');
     input.value = 'Attach the guide'; input.dispatchEvent(new Event('input'));
-    input.form.requestSubmit();
   })()`,
   );
+  // The main process can see a ready composer before the renderer enables Send.
+  await until(
+    () => evalBool(shell, "Boolean(document.querySelector('.send-chat:enabled'))"),
+    'the attachment prompt is ready to send',
+  );
+  await clickElement(shell, "document.querySelector('.send-chat')");
   await until(
     () => evalBool(guest, 'Boolean(window.streamReply)'),
     'ChatGPT starts the attachment reply',
