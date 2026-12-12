@@ -343,6 +343,77 @@ const rectSchema = z.object({
 });
 const stringArraySchema = z.array(z.string());
 
+async function checkRepeatedReplyControls({
+  dispatch,
+  current,
+  archive,
+}: Pick<SmokeContext, 'dispatch' | 'current' | 'archive'>): Promise<void> {
+  await dispatch('new', { provider: GEMINI_ID });
+  const session = current();
+  assert.ok(session);
+  const { contents } = session;
+  const id = session.record.id;
+  await until(
+    () => session.verified && session.composerReady,
+    'Gemini opens before checking repeated controls',
+  );
+  await evalVoid(
+    contents,
+    `(() => {
+    const root = document.querySelector('#messages');
+    const exchange = '<user-query>Same</user-query><model-response><message-content>OK</message-content></model-response>';
+    root.innerHTML = exchange.repeat(2);
+  })()`,
+  );
+  await until(
+    () => Boolean(session.liveKeys[1] && session.liveKeys[3]),
+    'both replies have controls',
+  );
+  await session.pending;
+  const saved = (await archive.get(id)).messages;
+  assert.deepEqual(
+    saved.map(m => m.content),
+    ['Same', 'OK', 'Same', 'OK'],
+  );
+  const lastKey = session.liveKeys[3];
+  assert.ok(lastKey);
+  assert.notEqual(lastKey, session.liveKeys[1]);
+  // Keep the first prompt and the second reply, with the original nodes.
+  await evalVoid(
+    contents,
+    `(() => {
+    const root = document.querySelector('#messages');
+    root.children[2].remove();
+    root.children[1].remove();
+  })()`,
+  );
+  await until(
+    () => session.lastRawSnapshotTranscript?.length === 2,
+    'Gemini hides two middle rows',
+  );
+  assert.deepEqual(Object.entries(session.liveKeys), [['3', lastKey]]);
+  await evalVoid(
+    contents,
+    `(() => {
+    const root = document.querySelector('#messages');
+    root.innerHTML = root.innerHTML;
+  })()`,
+  );
+  assert.deepEqual((await dispatch('read', { id })).messages, saved);
+  assert.deepEqual(
+    Object.keys(session.liveKeys),
+    [],
+    'a remounted identical reply cannot borrow either control',
+  );
+  await evalVoid(contents, "document.querySelector('message-content').textContent = 'Ready'");
+  await until(
+    () => session.lastRawSnapshotTranscript?.[1]?.[1] === 'Ready',
+    'the remounted reply changes',
+  );
+  assert.deepEqual((await dispatch('read', { id })).messages, saved);
+  assert.deepEqual(Object.keys(session.liveKeys), []);
+}
+
 async function checkReload(
   provider: ProviderId,
   {
@@ -962,6 +1033,8 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     'Appearance controls persist all three modes, update native chrome, and follow emulated system scheme changes.',
   );
 
+  await checkRepeatedReplyControls({ dispatch, current, archive });
+  results.push('Gemini keeps known reply controls and drops ambiguous ones.');
   for (const provider of [CHATGPT_ID, MISTRAL_ID, GEMINI_ID, CLAUDE_ID]) {
     await checkReload(provider, { dispatch, current, state, archive, shellContents });
     results.push(`${provider} shows and saves repeated questions and replies once after reload.`);
