@@ -2,6 +2,7 @@ import { CLAUDE_ID, parseProviderId, type ConversationId, type ProviderId } from
 import { type JustChatInvoke, type ShortcutCommand } from '../shared/ipc.ts';
 import {
   appearanceModeSchema,
+  isSeparatePanel,
   type ConversationRecord,
   type CurrentSessionState,
   type PublicState,
@@ -539,7 +540,7 @@ function measureProvider(): void {
       observed.delete(slot);
     }
   }
-  const separate = ['recovery', 'result', 'file', 'original'].includes(view.panel);
+  const separate = isSeparatePanel(view.panel);
   let target: HTMLElement | null = separate ? liveRegion : null;
   const clip = chatScroll.getBoundingClientRect();
   let best = '';
@@ -827,7 +828,7 @@ function render(next: PublicState): void {
   viewToggle.hidden = !active;
   if (active) {
     const isOriginal = active.panel === 'original';
-    const isUnified = active.panel === '' || active.panel === 'inline';
+    const isUnified = !isSeparatePanel(active.panel);
     unifiedViewBtn.setAttribute('aria-pressed', String(isUnified));
     originalViewBtn.setAttribute('aria-pressed', String(isOriginal));
   }
@@ -858,6 +859,7 @@ function render(next: PublicState): void {
 }
 
 window.justChat.onHistoryVisibility(open => {
+  if (open) chatUI.dismissMenu();
   historyOpen = open;
   measureProvider();
   historyToggle.setAttribute('aria-expanded', String(open));
@@ -1001,7 +1003,7 @@ document.addEventListener('click', event => {
           if (!activeSession) break;
           const mode = target.dataset['mode'];
           if (mode !== 'unified' && mode !== 'original') break;
-          const alreadyUnified = activeSession.panel === '' || activeSession.panel === 'inline';
+          const alreadyUnified = !isSeparatePanel(activeSession.panel);
           const alreadyOriginal = activeSession.panel === 'original';
           if ((mode === 'unified' && alreadyUnified) || (mode === 'original' && alreadyOriginal)) {
             break;

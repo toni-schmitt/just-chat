@@ -1523,6 +1523,18 @@ async function checkReadiness(
   );
   await contents.loadURL(url.href);
   await until(ready, `${provider} verifies the chat after returning from the account page`);
+  const model = "document.querySelector('.composer-controls button[data-control-kind=model]')";
+  const modelState = (locked: boolean) =>
+    evalBool(
+      shell,
+      `${model}?.checkVisibility() && ${model}.textContent === 'Default' &&
+       ${model}.disabled === ${String(locked)} && !${model}.hasAttribute('aria-disabled')`,
+    );
+  await evalVoid(
+    contents,
+    `document.querySelector('main').insertAdjacentHTML('beforeend', '<button data-testid="model-selector">Default</button>')`,
+  );
+  await until(() => modelState(false), `${provider} restores model choices after account recovery`);
   await evalVoid(
     shell,
     `(() => {
@@ -1536,14 +1548,20 @@ async function checkReadiness(
     `document.body.insertAdjacentHTML('beforeend', '<div id="offline" role="alert">You’re offline.</div>')`,
   );
   await until(
-    () => status('offline', null),
+    async () => (await status('offline', null)) && modelState(true),
     `${provider} blocks sending without suggesting a reload while offline`,
   );
   await assert.rejects(dispatch('send', { id: session.record.id, text: 'Offline' }));
+  await assert.rejects(
+    dispatch('control-options', { id: session.record.id, kind: 'model' }),
+    /available/,
+  );
   await evalVoid(contents, "document.querySelector('#offline').remove()");
   await until(
-    () => evalBool(shell, "!document.querySelector('.send-chat').disabled"),
-    `${provider} reconnects with draft`,
+    async () =>
+      (await modelState(false)) &&
+      evalBool(shell, "!document.querySelector('.send-chat').disabled"),
+    `${provider} reconnects with draft and model choices`,
   );
   const version = session.documentVersion;
   contents.debugger.attach();
@@ -1556,14 +1574,15 @@ async function checkReadiness(
         uploadThroughput: -1,
       });
       await until(
-        () =>
-          offline
+        async () =>
+          (await modelState(offline)) &&
+          (offline
             ? status('offline', null)
             : evalBool(
                 shell,
                 `!document.querySelector('.send-chat').disabled &&
           document.querySelector('#chat-draft').value === 'Retry this message'`,
-              ),
+              )),
         `${provider} responds to the browser going ${offline ? 'offline' : 'online'}`,
       );
     }
@@ -3625,17 +3644,37 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     assert.equal(await evalString(contents, 'typeof window.justChat'), 'undefined');
     const marker = `Local-only smoke test ${provider}`;
     assert.equal(await providerOnscreen(), false);
+    const [initialModel, changedModel] =
+      provider === CLAUDE_ID
+        ? ['Opus 5.5 Extra', 'Sonnet 5.5 Medium']
+        : provider === GEMINI_ID
+          ? ['Auto', 'Neon Medium']
+          : provider === CHATGPT_ID
+            ? ['6 Medium', '6 High']
+            : ['Fast', 'Think'];
+    const model = `document.querySelector('.composer-pill[data-control-kind="model"]')`;
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `${model}?.disabled && ${model}.title === 'Model choices aren’t available here.'`,
+        ),
+      `${provider} explains the placeholder while the provider has no model picker`,
+    );
     await evalVoid(
       contents,
       `(() => {
-      window.holdReply = true;
-      const model = document.createElement('button');
-      model.dataset.testid = 'model-selector';
-      model.textContent = 'Default model';
-      document.body.append(model);
+      window.fixtureDelay = 300; window.holdReply = true;
+      const button = document.createElement('button');
+      button.id = 'fixture-picker';
+      button.setAttribute('aria-label', 'Select model');
+      button.setAttribute('aria-haspopup', 'menu');
+      button.textContent = ${JSON.stringify(initialModel)};
+      button.dataset.testid = 'model-selector';
+      document.body.append(button);
       const indicator = document.querySelector('#private-label');
       window.updateHeader = (hidden, keepIndicator = false) => {
-        model.hidden = hidden;
+        button.hidden = hidden;
         indicator.hidden = hidden && !keepIndicator;
         const stop = document.querySelector('button[aria-label^="Stop "]');
         if (stop) stop.hidden = hidden;
@@ -3646,11 +3685,13 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       }, { once: true });
     })()`,
     );
-    const model = "document.querySelector('.composer-pill[data-control-kind=model]')";
     await until(
       () =>
-        evalBool(shellContents, `${model}?.textContent === 'Default model' && !${model}.disabled`),
-      `${provider} shows the current model`,
+        evalBool(
+          shellContents,
+          `${model}?.textContent === ${JSON.stringify(initialModel)} && !${model}.disabled`,
+        ),
+      `${provider} picks up the native model before sending`,
     );
     const sendText = (text: string): Promise<void> =>
       evalVoid(
@@ -3680,7 +3721,58 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       window.readStatusChanges = () => { observer.disconnect(); return changes; };
     })()`,
     );
+    if (provider === CHATGPT_ID) {
+      // The provider hides the privacy marker while its modal picker loads.
+      await evalVoid(
+        contents,
+        `document.querySelector('#fixture-picker').addEventListener('click', event => {
+          const button = event.currentTarget;
+          button.setAttribute('aria-expanded', 'true');
+          document.querySelector('header').setAttribute('aria-hidden', 'true');
+          const menu = document.createElement('div');
+          menu.id = 'pending-model-menu';
+          menu.setAttribute('role', 'menu');
+          menu.hidden = true;
+          menu.innerHTML = '<div role="menuitemradio">Latest</div>';
+          menu.onkeydown = key => {
+            if (key.key !== 'Escape') return;
+            menu.remove();
+            button.setAttribute('aria-expanded', 'false');
+            document.querySelector('header').removeAttribute('aria-hidden');
+          };
+          document.body.append(menu);
+        }, { once: true })`,
+      );
+      await evalVoid(shellContents, `${model}.click()`);
+      await until(
+        () => evalBool(contents, "Boolean(document.querySelector('#pending-model-menu'))"),
+        'the provider menu is still loading before send',
+      );
+    }
     await sendText(marker);
+    assert.ok(
+      await evalBool(
+        shellContents,
+        `(() => {
+          const button = ${model};
+          window.focusedModel = button;
+          button.focus();
+          button.click();
+          return document.activeElement === button && button.tabIndex === 0 && button.getAttribute('aria-disabled') === 'true' &&
+            button.getAttribute('aria-label').includes('reply to finish') &&
+            button.title.includes('reply to finish') && document.querySelector('.composer-menu').hidden;
+        })()`,
+      ),
+      `${provider} explains the lock immediately on send`,
+    );
+    if (provider === CHATGPT_ID) {
+      assert.equal(state().current?.sending, false, 'send waits for the provider menu read');
+      await evalVoid(contents, "document.querySelector('#pending-model-menu').hidden = false");
+      await until(
+        () => evalBool(contents, "!document.querySelector('#pending-model-menu')"),
+        'the provider menu closes before the prompt is delivered',
+      );
+    }
     assert.equal(
       await evalString(shellContents, 'document.querySelector("#chat-draft").value'),
       '',
@@ -3696,7 +3788,13 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       shellContents,
       "(() => { const i = document.querySelector('#chat-draft'); i.value = 'Next draft'; i.dispatchEvent(new Event('input')); })()",
     );
-    const lockedReply = `${model}?.disabled && ${model}.textContent === 'Default model' &&
+    const sameModel = `${model} === window.focusedModel`;
+    const focusedLock = (
+      label: string,
+    ) => `${sameModel} && document.activeElement === window.focusedModel &&
+      !${model}.disabled && ${model}.getAttribute('aria-disabled') === 'true' && ${model}.textContent === ${JSON.stringify(label)} &&
+      ${model}.title.includes('reply to finish') && document.querySelector('.composer-menu').hidden`;
+    const lockedReply = (label: string) => `${focusedLock(label)} &&
       document.querySelector('.send-chat').disabled && !document.querySelector('#recover-chat').checkVisibility() &&
       document.querySelector('#chat-status').textContent === '' &&
       document.querySelector('#status-label').textContent === 'Reply pending' &&
@@ -3705,10 +3803,13 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       () =>
         activeSession.controls.length === 0 &&
         activeSession.verified === (provider === MISTRAL_ID) &&
-        evalBool(shellContents, lockedReply),
+        evalBool(shellContents, lockedReply(initialModel)),
       `${provider} holds the disabled model through the first header update`,
     );
-    await evalVoid(contents, 'window.updateHeader(false)');
+    await evalVoid(
+      contents,
+      "window.updateHeader(false); document.querySelector('#fixture-picker').hidden = true",
+    );
     const elapsedSeconds = (value: string): number => {
       const match = /^(\d+):(\d{2})$/.exec(value);
       if (!match?.[1] || !match[2]) return -1;
@@ -3725,6 +3826,36 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       }
       return false;
     }, `${provider} shows one animated logo and timer above the composer during generation`);
+    assert.ok(
+      await evalBool(
+        shellContents,
+        `${model}?.getAttribute('aria-disabled') === 'true' && ${model}.textContent === ${JSON.stringify(initialModel)}`,
+      ),
+      `${provider} keeps the disabled model in place while the native control is missing`,
+    );
+    await evalVoid(
+      contents,
+      `(() => {
+      const button = document.querySelector('#fixture-picker');
+      button.hidden = false;
+      button.textContent = ${JSON.stringify(changedModel)};
+    })()`,
+    );
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `${model}?.getAttribute('aria-disabled') === 'true' && ${model}.textContent === ${JSON.stringify(changedModel)} && ${model}.title.includes('reply to finish')`,
+        ),
+      `${provider} reflects a native change during generation`,
+    );
+    assert.ok(
+      await evalBool(
+        shellContents,
+        `${sameModel} && document.activeElement === window.focusedModel`,
+      ),
+      `${provider} keeps keyboard focus on the same button when the model changes`,
+    );
     await until(async () => {
       if (!state().current?.generating) return false;
       const { visible, elapsed } = await readProgress();
@@ -3740,10 +3871,15 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         !activeSession.sending &&
         evalBool(
           shellContents,
-          `${lockedReply} && document.querySelector('#reply-state').textContent === 'Writing a reply' &&
+          `${lockedReply(changedModel)} && document.querySelector('#reply-state').textContent === 'Writing a reply' &&
            document.querySelector('.reply-label').textContent === 'Writing a reply'`,
         ),
       `${provider} keeps progress when both indicators disappear mid-reply`,
+    );
+    await evalVoid(shellContents, `${model}.click()`);
+    assert.ok(
+      await evalBool(shellContents, lockedReply(changedModel)),
+      `${provider} ignores a model click while both indicators are missing`,
     );
     await assert.rejects(dispatch('send', { id: activeSession.record.id, text: 'Still locked' }));
     assert.ok(elapsedSeconds((await readProgress()).elapsed) >= beforeGap);
@@ -3764,7 +3900,9 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     await evalVoid(contents, 'window.updateHeader(false)');
     await until(
       () =>
-        activeSession.verified && activeSession.generating && evalBool(shellContents, lockedReply),
+        activeSession.verified &&
+        activeSession.generating &&
+        evalBool(shellContents, lockedReply(changedModel)),
       `${provider} keeps the reply status stable after fresh verification`,
     );
     assert.ok(elapsedSeconds((await readProgress()).elapsed) > beforeGap);
@@ -3777,7 +3915,54 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       ],
       `${provider} keeps the badge and reply announcement steady through both updates`,
     );
-    await evalVoid(contents, 'window.finishReply(); delete window.holdReply');
+    await evalVoid(
+      contents,
+      `document.body.insertAdjacentHTML('beforeend', '<div id="offline" role="alert">You’re offline.</div>')`,
+    );
+    await until(
+      () =>
+        activeSession.generating &&
+        evalBool(
+          shellContents,
+          `document.querySelector('#status-label').textContent === 'Offline' &&
+           document.querySelector('.send-chat').disabled && document.querySelector('.typing-row').hidden`,
+        ),
+      `${provider} shows the offline status during the held reply`,
+    );
+    await evalVoid(shellContents, `${model}.click()`);
+    assert.ok(
+      await evalBool(shellContents, focusedLock(changedModel)),
+      `${provider} keeps focus on the locked model while offline during a reply`,
+    );
+    await assert.rejects(
+      dispatch('control-select', {
+        id: activeSession.record.id,
+        kind: 'model',
+        label: initialModel,
+      }),
+      /Controls aren’t available/,
+    );
+    await evalVoid(contents, "document.querySelector('#offline').remove()");
+    await until(
+      () => activeSession.generating && evalBool(shellContents, lockedReply(changedModel)),
+      `${provider} resumes the reply with the same model button focused and locked`,
+    );
+    await evalVoid(
+      contents,
+      'window.finishReply(); delete window.finishReply; delete window.holdReply',
+    );
+    await until(
+      () =>
+        activeSession.verified &&
+        !activeSession.generating &&
+        activeSession.reply.writing &&
+        evalBool(shellContents, focusedLock(changedModel)),
+      `${provider} keeps model choices locked while the last lines arrive`,
+    );
+    await assert.rejects(
+      dispatch('control-options', { id: activeSession.record.id, kind: 'model' }),
+      /Controls aren’t available/,
+    );
     await until(
       () => state().current?.count === 2 && Boolean(state().current?.savedAt),
       `${provider} archive capture`,
@@ -3798,10 +3983,56 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     assert.ok(
       await evalBool(
         shellContents,
-        `!${model}.disabled && document.querySelector('#session-status').classList.contains('verified')`,
+        `${model}?.textContent === ${JSON.stringify(changedModel)} && !${model}.disabled && !${model}.hasAttribute('aria-disabled') && !${model}.title.includes('reply to finish') && document.querySelector('#session-status').classList.contains('verified')`,
       ),
+      `${provider} unlocks the current model after the reply`,
     );
-    await evalVoid(contents, 'document.querySelector("[data-testid=model-selector]").remove()');
+    assert.ok(
+      await evalBool(
+        shellContents,
+        `${sameModel} && document.activeElement === window.focusedModel`,
+      ),
+      `${provider} keeps keyboard focus on the same button when the reply ends`,
+    );
+
+    // Repeat the provider transitions after the user moves focus back into the draft.
+    await evalVoid(
+      contents,
+      `document.body.insertAdjacentHTML('beforeend', '<button id="focus-stop" aria-label="Stop generating"></button>')`,
+    );
+    await until(
+      () => evalBool(shellContents, `${model}.getAttribute('aria-disabled') === 'true'`),
+      `${provider} locks the model again`,
+    );
+    await evalVoid(shellContents, "document.querySelector('#chat-draft').focus()");
+    await evalVoid(
+      contents,
+      `document.querySelector('#fixture-picker').textContent = ${JSON.stringify(initialModel)}`,
+    );
+    await until(
+      () => evalBool(shellContents, `${model}.textContent === ${JSON.stringify(initialModel)}`),
+      `${provider} changes the model while the draft has focus`,
+    );
+    const draftFocused = `${sameModel} && document.activeElement === document.querySelector('#chat-draft')`;
+    assert.ok(
+      await evalBool(shellContents, draftFocused),
+      `${provider} leaves focus in the draft after a model change`,
+    );
+    await evalVoid(contents, "document.querySelector('#focus-stop').remove()");
+    await until(
+      () =>
+        evalBool(shellContents, `!${model}.hasAttribute('aria-disabled') && !${model}.disabled`),
+      `${provider} unlocks the model again`,
+    );
+    assert.ok(
+      await evalBool(shellContents, draftFocused),
+      `${provider} leaves focus in the draft when the reply ends`,
+    );
+    await evalVoid(shellContents, 'delete window.focusedModel');
+    await evalVoid(
+      contents,
+      "document.querySelector('#fixture-picker').remove(); delete window.fixtureDelay; delete window.updateHeader",
+    );
     assert.equal(
       await evalString(shellContents, 'document.querySelector("#chat-draft").value'),
       'Next draft',
@@ -4203,34 +4434,152 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     );
     await evalVoid(
       resumedSession.contents,
-      "window.legacyTurns = true; window.fixtureReply = 'Continuing with the saved context.'",
+      `(() => {
+        window.legacyTurns = true;
+        window.holdSend = true;
+        window.fixtureReply = 'Continuing with the saved context.';
+        const picker = document.createElement('select');
+        picker.dataset.testid = 'model-selector';
+        picker.add(new Option(${JSON.stringify(initialModel)}));
+        picker.add(new Option(${JSON.stringify(changedModel)}));
+        document.body.append(picker);
+      })()`,
     );
     await until(
       () =>
         evalBool(
           shellContents,
-          `document.querySelector('#context-count')?.options.length === 3 &&
+          `${model}?.textContent === ${JSON.stringify(initialModel)} && !${model}.disabled &&
+           document.querySelector('#context-count')?.options.length === 3 &&
            document.querySelector('#shell-notice').hidden &&
            document.querySelector('#chat-status').textContent === ''`,
         ),
       `${provider} shows the saved messages without a warning after verification`,
     );
+    await evalVoid(shellContents, `window.focusedModel = ${model}; window.focusedModel.click()`);
+    const otherModel = "document.querySelector('.composer-option[aria-checked=false]')";
+    await until(
+      () => evalBool(shellContents, `${otherModel}?.checkVisibility()`),
+      `${provider} offers model choices alongside the saved messages`,
+    );
     await evalVoid(
       shellContents,
       `(() => {
+      ${otherModel}.click();
       const choice = document.querySelector('#context-count');
+      choice.focus();
       choice.value = '2';
       choice.dispatchEvent(new Event('change'));
     })()`,
     );
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `${model}.textContent === ${JSON.stringify(changedModel)} && !${model}.disabled`,
+        ),
+      `${provider} applies the model while choosing saved messages`,
+    );
     assert.ok(
       await evalBool(
         shellContents,
-        `document.querySelector('.saved-context pre').textContent.includes(${JSON.stringify(marker)})`,
+        `${sameModel} && document.activeElement === document.querySelector('#context-count') &&
+         document.querySelector('.composer-menu').hidden &&
+         document.querySelector('.saved-context pre').textContent.includes(${JSON.stringify(marker)})`,
       ),
+      `${provider} leaves focus and the preview in the context picker`,
     );
+    // The provider can signal activity before the first live question appears.
+    await evalVoid(
+      resumedSession.contents,
+      `document.body.insertAdjacentHTML('beforeend', '<button id="early-stop" aria-label="Stop generating"></button>')`,
+    );
+    await until(
+      () =>
+        resumedSession.generating &&
+        evalBool(shellContents, `${model}.getAttribute('aria-disabled') === 'true'`),
+      `${provider} locks the model before a new question appears`,
+    );
+    assert.ok(
+      await evalBool(
+        shellContents,
+        `${sameModel} && document.activeElement === document.querySelector('#context-count') &&
+         document.querySelectorAll('.saved-copy .chat-turn').length === 2 &&
+         !document.querySelector('.reply-activity')`,
+      ),
+      `${provider} keeps activity out of the saved turns without moving focus`,
+    );
+    await evalVoid(resumedSession.contents, "document.querySelector('#early-stop').remove()");
+    await until(
+      () =>
+        !resumedSession.generating &&
+        evalBool(shellContents, `!${model}.hasAttribute('aria-disabled') && !${model}.disabled`),
+      `${provider} unlocks the existing model button before sending`,
+    );
+    assert.deepEqual(shellErrors, []);
     await sendText('Continue, please.');
+    await until(
+      () =>
+        resumedSession.sending &&
+        evalBool(resumedSession.contents, "typeof window.resumeSend === 'function'"),
+      `${provider} submits the question with the selected context`,
+    );
+    assert.equal(
+      resumedSession.controls.find(control => control.kind === 'model')?.label,
+      changedModel,
+      `${provider} keeps the selected model when Send reports only private mode`,
+    );
+    await evalVoid(shellContents, `${model}.click()`);
+    assert.ok(
+      await evalBool(
+        shellContents,
+        `${draftFocused} && ${model}.getAttribute('aria-disabled') === 'true' &&
+         document.querySelector('#context-count').disabled && document.querySelector('.composer-menu').hidden`,
+      ),
+      `${provider} locks both controls during submission and leaves focus in the draft`,
+    );
+    await assert.rejects(
+      dispatch('control-options', { id, kind: 'model' }),
+      /Controls aren’t available/,
+    );
+    await assert.rejects(
+      dispatch('control-select', { id, kind: 'model', label: initialModel }),
+      /Controls aren’t available/,
+    );
+    await evalVoid(resumedSession.contents, 'window.resumeSend()');
     await until(() => state().current?.count === 4, `${provider} resumed archive merge`);
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          "document.querySelector('#reply-state').textContent === 'Reply complete'",
+        ),
+      `${provider} finishes the resumed reply`,
+    );
+    assert.deepEqual(shellErrors, []);
+    assert.deepEqual(
+      await evalUnknown(
+        shellContents,
+        `({
+        sameButton: ${sameModel},
+        focused: document.activeElement.id,
+        contextHidden: document.querySelector('.saved-context').hidden,
+        disabled: ${model}?.disabled,
+        ariaDisabled: ${model}?.getAttribute('aria-disabled'),
+        label: ${model}?.textContent
+      })`,
+      ),
+      {
+        sameButton: true,
+        focused: 'chat-draft',
+        contextHidden: true,
+        disabled: false,
+        ariaDisabled: null,
+        label: changedModel,
+      },
+      `${provider} restores the same model button without moving focus after the resumed reply`,
+    );
+    await evalVoid(shellContents, 'delete window.focusedModel');
     await current()?.pending;
     assert.equal((await archive.get(id)).messages[2]?.content, 'Continue, please.');
     // Starting another native conversation must create a different local record,

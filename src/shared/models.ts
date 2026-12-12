@@ -25,6 +25,10 @@ export type AppScreen = 'setup' | 'home' | 'provider' | 'archive' | 'privacy';
 
 export type PanelMode = '' | 'inline' | 'result' | 'recovery' | 'file' | 'original';
 
+export function isSeparatePanel(mode: PanelMode): boolean {
+  return mode !== '' && mode !== 'inline';
+}
+
 const replyStatusSchema = z.enum([
   '',
   'complete',
@@ -57,6 +61,8 @@ export type ComposerControl =
     };
 
 export interface ComposerControlOption {
+  /** Effort choices can share the provider's model menu. */
+  kind?: 'effort' | undefined;
   label: string;
   description: string;
   selected: boolean;
@@ -209,6 +215,7 @@ const composerControlSchema: z.ZodType<ComposerControl> = z.discriminatedUnion('
 ]);
 
 export const composerControlOptionSchema: z.ZodType<ComposerControlOption> = z.object({
+  kind: z.literal('effort').optional(),
   label: z.string(),
   description: z.string(),
   selected: z.boolean(),

@@ -64,6 +64,7 @@ import {
 import {
   composerControlKindSchema,
   DELIVERY_TIMEOUT_MS,
+  isSeparatePanel,
   MAX_CONVERSATION_MESSAGES,
   MAX_CONVERSATION_TEXT,
   type AppScreen,
@@ -342,6 +343,23 @@ function retryKind(
 
 function providerReady(target: LiveSession | null): target is LiveSession {
   return Boolean(target?.verified && !target.crashed && !target.pageIssue);
+}
+
+function controlTarget(id: ConversationId): LiveSession {
+  const target = current;
+  if (
+    screen !== 'provider' ||
+    !providerReady(target) ||
+    target.record.id !== id ||
+    target.loading ||
+    isSeparatePanel(target.panel) ||
+    target.generating ||
+    target.reply.writing ||
+    target.sending
+  ) {
+    throw new Error('Controls aren’t available right now.');
+  }
+  return target;
 }
 
 function publicState(): PublicState {
@@ -3239,23 +3257,28 @@ function sanitizeControls(list: unknown): ComposerControl[] {
 function sanitizeControlOptions(list: unknown): ComposerControlOption[] {
   const parsedList = rawRecordListSchema.safeParse(list);
   if (!parsedList.success) return [];
-  const out: ComposerControlOption[] = [];
-  for (const item of parsedList.data) {
+  const choices: ComposerControlOption[] = [];
+  const effort: ComposerControlOption[] = [];
+  const limit = 24;
+  // The provider can return rows from the main menu, More models and thinking effort.
+  for (const item of parsedList.data.slice(0, 3 * limit)) {
     const parsedRec = rawRecordSchema.safeParse(item);
     if (!parsedRec.success) continue;
     const rec = parsedRec.data;
+    const group = rec['kind'] === 'effort' ? effort : choices;
+    if (group.length >= limit) continue;
     const label = typeof rec['label'] === 'string' ? rec['label'].trim().slice(0, 64) : '';
     if (!label) continue;
-    out.push({
+    group.push({
+      ...(rec['kind'] === 'effort' ? { kind: 'effort' as const } : {}),
       label,
       description:
         typeof rec['description'] === 'string' ? rec['description'].trim().slice(0, 90) : '',
       selected: Boolean(rec['selected']),
       disabled: Boolean(rec['disabled']),
     });
-    if (out.length >= 24) break;
   }
-  return out;
+  return [...choices, ...effort];
 }
 
 type ProviderCommandPayload<A extends ProviderCommandRequest['action']> =
@@ -3705,7 +3728,12 @@ ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
   if (prevLimit && !current.usageLimit && current.deliveryIssue === prevLimit) {
     current.deliveryIssue = '';
   }
-  if (!current.overlay) current.controls = current.verified ? sanitizeControls(value.controls) : [];
+  // The send gesture reports private mode alone. An unchanged full report can
+  // be skipped, so only replace verified controls when the provider lists them.
+  if (!current.overlay) {
+    if (!current.verified) current.controls = [];
+    else if (value.controls !== undefined) current.controls = sanitizeControls(value.controls);
+  }
   if (current.usageLimit && !current.generating && current.delivery?.commandDone) {
     clearTimeout(current.delivery.timer);
     current.delivery.missing = true;
@@ -4702,30 +4730,12 @@ const actionHandlers: ActionHandlers = {
     return undefined;
   },
   'control-options': async payload => {
-    const target = current;
-    if (
-      screen !== 'provider' ||
-      !providerReady(target) ||
-      target.record.id !== payload.id ||
-      target.generating ||
-      target.sending
-    ) {
-      throw new Error('Controls aren’t available right now.');
-    }
+    const target = controlTarget(payload.id);
     const reply = await providerCommand(target, 'control-options', { kind: payload.kind });
     return { options: sanitizeControlOptions(reply?.options) };
   },
   'control-select': async payload => {
-    const target = current;
-    if (
-      screen !== 'provider' ||
-      !providerReady(target) ||
-      target.record.id !== payload.id ||
-      target.generating ||
-      target.sending
-    ) {
-      throw new Error('Controls aren’t available right now.');
-    }
+    const target = controlTarget(payload.id);
     const label = payload.label.trim().slice(0, 120);
     await providerCommand(target, 'control-select', { kind: payload.kind, label });
     return publicState();
