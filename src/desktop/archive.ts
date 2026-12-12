@@ -442,7 +442,7 @@ export function restoreSubmittedText(
         // A collapsed opening paragraph cannot confirm any of the list items.
         if (item.content === draft.slice(0, draft.indexOf('\n'))) {
           const prefix = draft.slice(0, -continuation.question.length);
-          return !/^> (?:(?:You|Assistant): )? *(?:-|\d+\.) /m.test(prefix);
+          return !/^> (?:(?:You|Assistant): )?[ \t]*(?:[-*+]|\d+[.)])[ \t]/m.test(prefix);
         }
         if (matchesReflowedContext(item.content, continuation)) return true;
       }

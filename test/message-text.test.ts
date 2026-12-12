@@ -240,6 +240,24 @@ void test('Gemini can collapse prose list indentation only when every item and t
   }
 });
 
+void test('a header alone cannot confirm list items in a saved user message', () => {
+  for (const marker of ['*', '+', '-', '1)', '3.']) {
+    const saved = [{ role: 'user', content: marker + ' Banana' }] as const;
+    const question = 'Which fruit?';
+    const continuation = { text: savedContext(saved, 1) + question, count: 1, question };
+    const content = 'Earlier conversation (quoted for context)';
+    const rows = [{ role: 'user' as const, turnKey: 'first', content }];
+    const submitted = new Map<string, string>();
+    restoreSubmittedText(rows, submitted, continuation, [], [], continuation);
+    assert.equal(submitted.size, 0, marker);
+    assert.deepEqual(mergeSnapshot(saved, rows, continuation).at(-1), {
+      role: 'user',
+      content,
+      includedMessages: 0,
+    });
+  }
+});
+
 void test('Claude must show every item in the numbered list inside the quoted history', () => {
   const saved = [
     { role: 'user', content: 'Give a short greeting.' },
