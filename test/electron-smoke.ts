@@ -19,6 +19,7 @@ import { savedContext } from '../src/shared/continuation.ts';
 import { readAppearance } from '../src/desktop/appearance.ts';
 import {
   type LiveCheckContext,
+  type LiveSession,
   type SmokeContext,
   type TypedDispatch,
 } from '../src/desktop/test-hooks.ts';
@@ -199,7 +200,10 @@ export function fixture(provider: ProviderId, signingIn = false): string {
           user.append(content, expand);
         }
       }
-      if (window.redrawOnSend) {
+      if (window.holdFirstRequest) {
+        delete window.holdFirstRequest;
+        window.resumeSend = deliver;
+      } else if (window.redrawOnSend) {
         // Keep the new elements in place when the pending question arrives.
         delete window.redrawOnSend;
         root.replaceChildren(root.lastElementChild.cloneNode(true));
@@ -1059,6 +1063,40 @@ async function checkSaveRecovery({
   }
 }
 
+async function checkPasteRequests(session: LiveSession): Promise<void> {
+  const { contents } = session;
+  await until(() => Boolean(session.delivery?.commandDone), 'first paste is waiting for its echo');
+  // The provider replaces the header as the first request leaves the editor.
+  // Only advance the age of this send. The desktop request handler and the
+  // preload still have to verify the new header before releasing the POST.
+  const request = async (age: number): Promise<boolean> => {
+    await evalVoid(contents, 'document.querySelector("#private-label").hidden = true');
+    await until(() => !session.verified, 'private indicator disappears');
+    assert.ok(session.sending);
+    session.sentAt = Date.now() - age;
+    const allowed = await evalBool(
+      contents,
+      `
+      (async () => {
+        const response = fetch('/backend-api/conversation', {
+          method: 'POST',
+          body: JSON.stringify({is_temporary: true, messages: [box.value]}),
+        });
+        setTimeout(() => { document.querySelector('#private-label').hidden = false; }, 250);
+        return response.then(result => result.ok, () => false);
+      })()
+    `,
+    );
+    await until(() => session.verified, 'new header confirms private mode');
+    return allowed;
+  };
+  assert.ok(await request(15000), 'a slow paste can still verify the first request');
+  assert.equal(session.deliveryIssue, '');
+  assert.equal(await request(41000), false, 'a late request cannot reuse the verification window');
+  assert.match(session.deliveryIssue, /blocked until native private mode is verified/);
+  await evalVoid(contents, 'window.resumeSend()');
+}
+
 async function checkDrafts(
   provider: ProviderId,
   { shellContents, archive, dispatch, current, historyView, refresh }: SmokeContext,
@@ -1131,9 +1169,11 @@ async function checkDrafts(
     "window.received = []; window.fixtureDelay = 0; window.fixtureReply = 'Received'",
   );
   const lists = [paste(400), paste(800)];
+  if (provider === CHATGPT_ID) await evalVoid(fresh.contents, 'window.holdFirstRequest = true');
   for (const [i, list] of lists.entries()) {
     await type(list);
     await send();
+    if (provider === CHATGPT_ID && i === 0) await checkPasteRequests(fresh);
     await until(
       () => fresh.record.messages.length === 2 * (i + 1) && !fresh.sending,
       `${provider} accepts a long paste`,
