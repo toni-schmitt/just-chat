@@ -531,7 +531,7 @@ function finishFileAttempt(target: LiveSession): void {
   if (!target.contents.isDestroyed()) target.contents.send(IPC_CHANNELS.providerFileCancel);
 }
 
-const previewSizeError = 'This file is too large to preview. The limit is 8 MB.';
+const previewSizeError = 'This file is too large to preview. Ask for a copy under 8 MB.';
 
 function previewDownload(event: ElectronEvent, item: DownloadItem, contents: WebContents): void {
   const target = current;
@@ -553,7 +553,7 @@ function previewDownload(event: ElectronEvent, item: DownloadItem, contents: Web
     notify(
       oversized
         ? previewSizeError
-        : 'Just Chat can’t preview this file or save it to your computer.',
+        : 'Just Chat can’t preview this file or save it. Ask for a new copy.',
     );
     return;
   }

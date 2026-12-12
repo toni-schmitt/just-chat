@@ -1,6 +1,6 @@
 export const downloadNotice =
   'Just Chat can’t save downloads. Ask for the file contents in the chat to copy them.';
-export const previewError = 'Couldn’t open that file. Click the file card to try again.';
+export const previewError = 'Couldn’t open that file. Try again.';
 
 export function firstNonEmpty(...values: (string | null | undefined)[]): string {
   for (const value of values) {

@@ -581,7 +581,7 @@ export async function checkFileAndDiagram(
         () =>
           evalBool(
             shell,
-            "!document.querySelector('.inline-result[data-live] .widget-content')?.hasAttribute('data-opening-file') && document.querySelector('#notice-text')?.textContent.includes('Click the file card to try again.')",
+            "!document.querySelector('.inline-result[data-live] .widget-content')?.hasAttribute('data-opening-file') && document.querySelector('#notice-text')?.textContent.includes('Couldn’t open that file. Try again.')",
           ),
         'failed download clears opening state and offers retry',
       );
