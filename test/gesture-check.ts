@@ -55,8 +55,9 @@ const buttonScript = `(() => {
   const box = right.getBoundingClientRect();
   const x = Math.round(box.left + box.width / 2), y = Math.round(box.top + box.height / 2);
   const text = [...right.querySelectorAll('*')].find(el => !el.childElementCount && /right edge/i.test(el.textContent)) || right;
+  const labelNode = [...text.childNodes].find(node => node.nodeType === Node.TEXT_NODE && /right edge/i.test(node.textContent)) ?? text;
   const range = document.createRange();
-  range.selectNodeContents(text);
+  range.selectNodeContents(labelNode);
   const label = range.getBoundingClientRect();
   const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
   const color = () => [...context.getImageData(0, 0, 1, 1).data].slice(0, 3);
@@ -74,16 +75,15 @@ const buttonScript = `(() => {
     context.globalAlpha = 1;
   }
   for (const el of layers) {
-    // A projected ::before is an empty sibling between the button and its label.
-    if (el.parentElement === right) {
-      for (const fill of right.children) {
-        if (fill === el) break;
-        if (fill.childElementCount || fill.textContent.trim() || !visible(fill)) continue;
-        const r = fill.getBoundingClientRect();
-        if (r.left <= label.left && r.right >= label.right && r.top <= label.top && r.bottom >= label.bottom) paint(fill);
-      }
-    }
     paint(el);
+    if (el !== right) continue;
+    // The projected ::before precedes either a label element or a bare text node.
+    for (const fill of right.childNodes) {
+      if (fill.contains(labelNode)) break;
+      if (!(fill instanceof HTMLElement) || fill.childElementCount || fill.textContent.trim() || !visible(fill)) continue;
+      const r = fill.getBoundingClientRect();
+      if (r.left <= label.left && r.right >= label.right && r.top <= label.top && r.bottom >= label.bottom) paint(fill);
+    }
   }
   const bg = color();
   context.fillStyle = getComputedStyle(text).color; context.fillRect(0, 0, 1, 1);

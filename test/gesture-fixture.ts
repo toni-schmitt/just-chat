@@ -179,6 +179,17 @@ export async function checkGestureFixture(context: SmokeContext, until: UntilFn)
   );
   await evalVoid(
     shell,
+    `(() => {
+    const button = gestureLabel.parentElement;
+    button.style.isolation = 'isolate';
+    button.style.setProperty('color', '#0d0d0d', 'important');
+    button.firstElementChild.style.zIndex = '-1';
+    gestureLabel.replaceWith('Right edge');
+  })()`,
+  );
+  await checkGestureContrast(shell);
+  await evalVoid(
+    shell,
     'delete window.gestureLabel; delete window.gestureHost; delete window.gestureClicked',
   );
 }
