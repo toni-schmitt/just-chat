@@ -582,13 +582,13 @@ async function checkReadiness(
     !session.loading &&
     !state().current?.providerIssue;
   await until(ready, `${provider} opens before checking recovery`);
-  const status = (text: string, action: string) =>
+  const status = (text: string, action: string | null) =>
     evalBool(
       shell,
       `(() => {
     const recover = document.querySelector('#recover-chat');
     return document.querySelector('#chat-status').textContent.includes(${JSON.stringify(text)}) &&
-      recover.checkVisibility() && recover.textContent === ${JSON.stringify(action)} &&
+      ${action ? `recover.checkVisibility() && recover.textContent === ${JSON.stringify(action)}` : 'recover.hidden'} &&
       !document.querySelector('#session-status').classList.contains('verified') &&
       document.querySelector('.send-chat').disabled && document.querySelector('.typing-row').hidden;
   })()`,
@@ -649,8 +649,8 @@ async function checkReadiness(
     `document.body.insertAdjacentHTML('beforeend', '<div id="offline" role="alert">You’re offline.</div>')`,
   );
   await until(
-    () => status('offline', 'Reload provider'),
-    `${provider} blocks sending while offline`,
+    () => status('offline', null),
+    `${provider} blocks sending without suggesting a reload while offline`,
   );
   await assert.rejects(dispatch('send', { id: session.record.id, text: 'Offline' }));
   await evalVoid(contents, "document.querySelector('#offline').remove()");
@@ -658,6 +658,32 @@ async function checkReadiness(
     () => evalBool(shell, "!document.querySelector('.send-chat').disabled"),
     `${provider} reconnects with draft`,
   );
+  const version = session.documentVersion;
+  contents.debugger.attach();
+  try {
+    for (const offline of [true, false]) {
+      await contents.debugger.sendCommand('Network.overrideNetworkState', {
+        offline,
+        latency: 0,
+        downloadThroughput: -1,
+        uploadThroughput: -1,
+      });
+      await until(
+        () =>
+          offline
+            ? status('offline', null)
+            : evalBool(
+                shell,
+                `!document.querySelector('.send-chat').disabled &&
+          document.querySelector('#chat-draft').value === 'Retry this message'`,
+              ),
+        `${provider} responds to the browser going ${offline ? 'offline' : 'online'}`,
+      );
+    }
+  } finally {
+    contents.debugger.detach();
+  }
+  assert.equal(session.documentVersion, version);
   const failMessage = () =>
     evalVoid(
       contents,

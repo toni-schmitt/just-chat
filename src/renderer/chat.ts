@@ -267,7 +267,7 @@ function chatProblem(
       return {
         badge: 'Offline',
         message: 'You’re offline. Reconnect to keep chatting.',
-        reload: true,
+        reload: false,
       };
     case 'stopped':
       return {
@@ -1118,6 +1118,7 @@ export function createChat(
       }
       recoverEl.hidden =
         separate ||
+        chat.providerIssue === 'offline' ||
         (!problem && (chat.loading || checkingSend || (chat.verified && !composerLost)));
     }
     const typing = !separate && busy;
