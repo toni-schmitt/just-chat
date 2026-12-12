@@ -1169,6 +1169,7 @@ async function checkComposerControlsAndLimits(
           item.onclick = () => { if (name !== promo && !box.dataset.refuse) { selectedModel = name; paintModel(); } closePop(); };
           pop.append(item);
         }
+        if (box.dataset.hold) pop.hidden = true;
         openPop = pop; document.body.append(pop);
       };
       const eBtn = document.createElement('button');
@@ -1236,8 +1237,25 @@ async function checkComposerControlsAndLimits(
       `${provider} opens the model menu`,
     );
   };
+  await evalVoid(guest, "document.querySelector('#jc-controls-fixture').dataset.hold = 'true'");
+  await evalVoid(shell, `${modelButton}.click()`);
+  await until(
+    () => evalBool(guest, `Boolean(document.querySelector('[data-owner="model"][hidden]'))`),
+    `${provider} opens the provider popup before its rows appear`,
+  );
   await evalVoid(shell, `${modelButton}.click(); ${modelButton}.click()`);
-  await openMenu();
+  await evalVoid(
+    guest,
+    `delete document.querySelector('#jc-controls-fixture').dataset.hold; document.querySelector('[data-owner="model"]').hidden = false;`,
+  );
+  await until(
+    () =>
+      evalBool(
+        shell,
+        `document.querySelectorAll('.composer-option').length === ${String(spec.models.length)}`,
+      ),
+    `${provider} keeps options when reopened during a provider read`,
+  );
   assert.ok(
     await evalBool(
       shell,

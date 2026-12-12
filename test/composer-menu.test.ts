@@ -52,6 +52,7 @@ function picker(
     location: { pathname: provider === MISTRAL_ID ? '/work/temporary-chat' : '/' },
     Event: window.Event,
     KeyboardEvent: Key,
+    PointerEvent: window.CustomEvent,
   });
   return { adapter, trigger, document, menu };
 }
@@ -127,6 +128,31 @@ void test('Claude keeps current and older models after a reply and changes effor
   assert.equal(trigger.textContent, 'Sonnet 5.5 High');
   trigger.textContent = 'Opus 5.5 Extra';
   assert.equal(adapter.composerControls()[0]?.label, 'Opus 5.5 Extra');
+});
+
+void test('Claude can open More models on hover in a separate popup', async () => {
+  const { adapter, trigger } = picker(CLAUDE_ID, 'Opus 5.5 Extra', (menu, button) => {
+    menu.innerHTML =
+      '<div role="menuitemradio">Opus 5.5</div><div role="menuitem">More models</div>';
+    menu.lastElementChild?.addEventListener('pointermove', () => {
+      const popup = menu.ownerDocument.createElement('div');
+      popup.setAttribute('role', 'menu');
+      popup.innerHTML = '<div role="menuitemradio">Sonnet 5.5</div>';
+      popup.firstElementChild?.addEventListener('click', () => {
+        button.textContent = 'Sonnet 5.5 Medium';
+      });
+      popup.addEventListener('keydown', event => {
+        if (event.key === 'Escape') popup.remove();
+      });
+      menu.ownerDocument.body.append(popup);
+    });
+  });
+  assert.deepEqual(
+    (await adapter.readControlOptions('model')).map(o => o.label),
+    ['Opus 5.5', 'Sonnet 5.5'],
+  );
+  await adapter.selectControl('model', 'Sonnet 5.5');
+  assert.equal(trigger.textContent, 'Sonnet 5.5 Medium');
 });
 
 void test('ChatGPT reveals actual models and adjusts Power without pressing reset or probing the slider', async () => {
