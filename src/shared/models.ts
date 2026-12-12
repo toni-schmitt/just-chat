@@ -55,6 +55,8 @@ export interface ComposerControlOption {
 
 interface UserMessage {
   role: 'user';
+  // Present only on the first question in a new chat opened from History.
+  includedMessages?: number;
   content: string;
 }
 
@@ -128,7 +130,6 @@ export interface CurrentSessionState {
   overlay: ProviderOverlay | null;
   evidence: string;
   loading: boolean;
-  preparedPrefix: string;
   messages: ChatMessage[];
   liveKeys: Record<number, string>;
   panel: PanelMode;
@@ -149,10 +150,8 @@ export interface CurrentSessionState {
   deliveryIssue: string;
   savedAt: string | null;
   count: number;
-  resumed: boolean;
   baselineCount: number;
-  contextReady: boolean;
-  needsContext: boolean;
+  retryKind: 'continuation' | 'message' | null;
 }
 
 export interface PublicState {
@@ -207,8 +206,14 @@ export const DELIVERY_TIMEOUT_MS = 12_000;
 export const MAX_CONVERSATION_MESSAGES = 2000;
 export const MAX_CONVERSATION_TEXT = 2_000_000;
 
+export const includedMessagesSchema = z.number().int().min(0).max(MAX_CONVERSATION_MESSAGES);
+
 const rawChatMessageSchema = z.discriminatedUnion('role', [
-  z.object({ role: z.literal('user'), content: z.string() }),
+  z.object({
+    role: z.literal('user'),
+    content: z.string(),
+    includedMessages: includedMessagesSchema.optional(),
+  }),
   z.object({
     role: z.literal('assistant'),
     content: z.string(),
@@ -219,7 +224,12 @@ const rawChatMessageSchema = z.discriminatedUnion('role', [
 
 const chatMessageSchema: z.ZodType<ChatMessage> = rawChatMessageSchema.transform(
   (item, ctx): ChatMessage => {
-    if (item.role === 'user') return { role: 'user', content: item.content };
+    if (item.role === 'user')
+      return {
+        role: 'user',
+        content: item.content,
+        ...(item.includedMessages !== undefined ? { includedMessages: item.includedMessages } : {}),
+      };
     const message: AssistantMessage = { role: 'assistant', content: item.content };
     if (item.format !== undefined) {
       try {
@@ -243,7 +253,10 @@ const chatMessagesSchema: z.ZodType<ChatMessage[]> = z
     for (const msg of messages) {
       totalText += msg.content.length;
       if (totalText > MAX_CONVERSATION_TEXT) {
-        ctx.addIssue({ code: 'custom', message: 'Conversation exceeds the 2 MB text limit.' });
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Conversation exceeds the limit of 2,000,000 characters.',
+        });
         return;
       }
     }
@@ -286,7 +299,6 @@ const rawCurrentSessionStateSchema = z.object({
   overlay: providerOverlaySchema.nullable(),
   evidence: z.string(),
   loading: z.boolean(),
-  preparedPrefix: z.string(),
   messages: chatMessagesSchema,
   liveKeys: z.record(z.string(), z.string()),
   panel: z.enum(['', 'inline', 'result', 'recovery', 'file', 'original']),
@@ -307,10 +319,8 @@ const rawCurrentSessionStateSchema = z.object({
   deliveryIssue: z.string(),
   savedAt: z.string().nullable(),
   count: z.number(),
-  resumed: z.boolean(),
   baselineCount: z.number(),
-  contextReady: z.boolean(),
-  needsContext: z.boolean(),
+  retryKind: z.enum(['continuation', 'message']).nullable(),
 });
 
 const currentSessionStateSchema: z.ZodType<CurrentSessionState> =
@@ -329,7 +339,6 @@ const currentSessionStateSchema: z.ZodType<CurrentSessionState> =
       overlay: raw.overlay,
       evidence: raw.evidence,
       loading: raw.loading,
-      preparedPrefix: raw.preparedPrefix,
       messages: raw.messages,
       liveKeys,
       panel: raw.panel,
@@ -348,10 +357,8 @@ const currentSessionStateSchema: z.ZodType<CurrentSessionState> =
       deliveryIssue: raw.deliveryIssue,
       savedAt: raw.savedAt,
       count: raw.count,
-      resumed: raw.resumed,
       baselineCount: raw.baselineCount,
-      contextReady: raw.contextReady,
-      needsContext: raw.needsContext,
+      retryKind: raw.retryKind,
     };
     if (raw.filePreviewId !== undefined) base.filePreviewId = raw.filePreviewId;
     if (raw.openingFile !== undefined) base.openingFile = raw.openingFile;
