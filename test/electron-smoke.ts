@@ -3482,7 +3482,7 @@ async function checkSaveRecovery({
     answer = 0;
     await assert.rejects(
       dispatch('new', { provider: CHATGPT_ID }),
-      /Private mode could not be verified/,
+      /Just Chat couldn’t confirm private mode to save the latest messages\./,
     );
     assert.equal(questions, 8);
     assert.equal(current(), other);
@@ -5851,7 +5851,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         );
         await assert.rejects(
           () => dispatch('read', { id: promoId }),
-          /Private mode could not be verified/,
+          /Just Chat couldn’t confirm private mode to save the latest messages\./,
           'refuses to flush truncated reply when promoted route drops private verification',
         );
         // Round 34 MAJOR 2 & Round 35 MINOR 5: an unrelated saved conversation in History must
