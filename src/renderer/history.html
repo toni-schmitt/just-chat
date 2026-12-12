@@ -19,10 +19,13 @@
         ><input
           id="search"
           type="search"
-          placeholder="Search history"
+          maxlength="1024"
+          placeholder="Search History"
           aria-label="Search local conversations"
       /></label>
-      <h2 class="history-heading">Local history <span id="chat-count"></span></h2>
+      <h2 class="history-heading">
+        Local history <span id="chat-count" aria-live="polite"></span>
+      </h2>
       <nav id="conversation-list" aria-label="Local conversations"></nav>
       <button class="shell-tool history-folder" type="button">Open saved chats folder</button>
     </aside>

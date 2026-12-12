@@ -555,8 +555,8 @@ ipcMain.on(IPC_CHANNELS.appHistoryToggle, (event, rawOpen: unknown, rawAnchor: u
   void history.setOpen(open, { anchor, restoreFocus: !open });
 });
 
-ipcMain.on(IPC_CHANNELS.appHistoryAction, (event, rawName: unknown, rawId: unknown) => {
-  history?.action(event, rawName, rawId);
+ipcMain.on(IPC_CHANNELS.appHistoryAction, (event, rawName: unknown, rawValue: unknown) => {
+  history?.action(event, rawName, rawValue);
 });
 
 function shellShortcut(command: ShortcutCommand): void {
@@ -4987,7 +4987,7 @@ const actionHandlers: ActionHandlers = {
     const deletingOpenChat = current?.record.id === record.id;
     const answer = await dialog.showMessageBox(requireWindow(), {
       type: 'question',
-      buttons: ['Keep conversation', 'Delete local copy'],
+      buttons: ['Keep chat', 'Delete saved chat'],
       defaultId: 0,
       cancelId: 0,
       message: 'Delete this saved chat?',
@@ -5303,14 +5303,9 @@ async function createWindow(): Promise<void> {
     createdWin,
     createdShellContents,
     distRoot,
+    archive,
     () => ({
-      records: records.map(({ id, provider, title, updatedAt, preview }) => ({
-        id,
-        title,
-        updatedAt,
-        preview,
-        providerName: providerFor(provider).name,
-      })),
+      records,
       selected:
         screen === 'archive'
           ? historySelection

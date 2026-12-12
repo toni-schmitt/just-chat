@@ -20,7 +20,6 @@ const icons: Readonly<Record<string, string>> = {
   settings:
     '<path d="M4 7h8m4 0h4M4 17h3m4 0h9"/><circle cx="14" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
   chevron: '<path d="m7 10 5 5 5-5"/>',
-  more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   close: '<path d="m6 6 12 12M6 18 18 6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
@@ -122,9 +121,7 @@ const originalViewBtn = requireHTMLElement(
 const sessionStatus = requireHTMLElement('#session-status');
 const statusLabel = requireHTMLElement('#status-label');
 const statusIcon = requireHTMLElement('#status-icon');
-const archiveOptionsBtn = requireHTMLElement('#archive-options');
 const sessionOptionsPanel = requireHTMLElement('#session-options');
-const transcriptOptionsPanel = requireHTMLElement('#transcript-options');
 const providerInstruction = requireHTMLElement('#provider-instruction');
 const providerRetention = requireHTMLElement('#provider-retention');
 const saveStatus = requireHTMLElement('#save-status');
@@ -229,7 +226,7 @@ function privacy(currentState: PublicState): string {
   </section>`;
 }
 
-function archivePage(): string {
+function archivePage(canContinue: boolean): string {
   if (!selectedRecord) return '<p class="history-empty">Open history to choose a conversation.</p>';
   const { title, messages, updatedAt } = selectedRecord;
   const p = providerOf(selectedRecord.provider);
@@ -241,8 +238,13 @@ function archivePage(): string {
     <div class="transcript-provider"><img class="provider-icon" src="../../assets/providers/${escapeHtml(p.id)}.png" alt="" width="18" height="18">${escapeHtml(p.name)}</div>
     <h2>${escapeHtml(title)}</h2>
     <p>Saved locally · ${saved} · ${String(messages.length)} ${messages.length === 1 ? 'message' : 'messages'}</p>
+    <div class="panel-controls" role="group" aria-label="Saved chat actions">
+      <button class="shell-tool" data-action="rename" aria-haspopup="dialog">${icon('edit')}Rename chat</button>
+      <button class="shell-tool" data-action="export">${icon('download')}Export Markdown</button>
+      <button class="shell-tool" data-action="delete" aria-haspopup="dialog">${icon('trash')}Delete saved chat</button>
+    </div>
     </header>
-    <p class="transcript-note">${icon('lock')}<span>This opens an empty ${escapeHtml(p.privateName)} chat. You choose which saved messages to share with ${escapeHtml(p.name)}.</span></p>
+    ${canContinue ? `<p class="transcript-note">${icon('lock')}<span><strong>Continue in new chat</strong> opens an empty ${escapeHtml(p.privateName)} chat. You choose which saved messages to share with ${escapeHtml(p.name)}.</span></p>` : ''}
     ${messages
       .map(
         message =>
@@ -719,6 +721,7 @@ function setHidden(selector: string, hidden: boolean, root: ParentNode = documen
 function render(next: PublicState): void {
   const active = next.screen === 'provider' ? next.current : null;
   const archived = next.screen === 'archive' ? selectedRecord : null;
+  const canContinue = Boolean(archived && next.setup.confirmed.includes(archived.provider));
   const isSetup = next.screen === 'setup';
   const currentAuth = next.auth;
   const previousAuth = state?.auth ?? null;
@@ -763,7 +766,7 @@ function render(next: PublicState): void {
       workspace.innerHTML = active
         ? ''
         : next.screen === 'archive'
-          ? archivePage()
+          ? archivePage(canContinue)
           : next.screen === 'privacy'
             ? privacy(next)
             : home(next);
@@ -806,24 +809,12 @@ function render(next: PublicState): void {
   }
   if (currentAuth) updateAuthStatus(workspace, currentAuth);
   const p = active ? providerOf(active.provider) : null;
-  toolbarTitle.textContent = p
-    ? p.name
-    : next.screen === 'archive'
-      ? 'Local transcript'
-      : 'Just Chat';
+  toolbarTitle.textContent = p ? p.name : next.screen === 'archive' ? 'Saved chat' : 'Just Chat';
   newChatBtn.hidden = next.screen === 'home';
   setHidden('[data-action="privacy"]', next.screen === 'privacy', toolbarActions);
   setHidden('[data-action="return"]', !next.current || Boolean(active), toolbarActions);
-  setHidden(
-    '[data-action="resume"]',
-    !archived || !next.setup.confirmed.includes(archived.provider),
-    toolbarActions,
-  );
-  setHidden(
-    '[data-action="providers"]',
-    !archived || next.setup.confirmed.includes(archived.provider),
-    toolbarActions,
-  );
+  setHidden('[data-action="resume"]', !canContinue, toolbarActions);
+  setHidden('[data-action="providers"]', !archived || canContinue, toolbarActions);
   if (!active) setHidden('[data-action="paste-link"]', true, toolbarActions);
   viewToggle.hidden = !active;
   if (active) {
@@ -833,9 +824,7 @@ function render(next: PublicState): void {
     originalViewBtn.setAttribute('aria-pressed', String(isOriginal));
   }
   sessionStatus.hidden = !active;
-  archiveOptionsBtn.hidden = !archived;
   sessionOptionsPanel.hidden = !active;
-  transcriptOptionsPanel.hidden = !archived;
   if (active && p) {
     chatUI.update(active, p);
     if (!active.panel) lastBounds = '';
@@ -939,11 +928,14 @@ document.addEventListener('click', event => {
           render(await invoke('screen', { screen: 'privacy' }));
           workspace.focus();
           break;
-        case 'providers':
+        case 'providers': {
+          const provider = state?.screen === 'archive' ? selectedRecord?.provider : undefined;
           selectedRecord = null;
           render(await invoke('screen', { screen: 'privacy' }));
-          focusProviders();
+          if (provider) render(await invoke('setup-connect', { provider }));
+          else focusProviders();
           break;
+        }
         case 'new': {
           selectedRecord = null;
           const providerId = parseProviderId(target.dataset['provider']);

@@ -19,6 +19,7 @@ import {
   turnOffset,
   validateMessages,
 } from '../src/desktop/archive.ts';
+import { historySearch } from '../src/desktop/history-search.ts';
 import { draftLimit, savedContext } from '../src/shared/continuation.ts';
 import { type AnswerFormatNode } from '../src/shared/answer-format.ts';
 import { CHATGPT_ID, CLAUDE_ID, MISTRAL_ID } from '../src/shared/ids.ts';
@@ -52,6 +53,47 @@ void test('a conversation survives restart in a private, readable JSON file', as
   assert.match(await readFile(archive.file(record.id), 'utf8'), /Grüße 🌱/);
   assert.equal((await stat(archive.file(record.id))).mode & 0o777, 0o600);
   assert.equal((await stat(archive.directory)).mode & 0o777, 0o700);
+});
+
+void test('History matches every saved message and keeps summaries short', async t => {
+  const archive = await setup(t);
+  const chat = newConversation(MISTRAL_ID);
+  chat.title = 'City breaks';
+  chat.messages = [
+    { role: 'user', content: 'A'.repeat(150) + ' railway' },
+    { role: 'assistant', content: 'How about Oslo?' },
+    { role: 'user', content: 'What\n  about Stockholm?' },
+    { role: 'assistant', content: 'B'.repeat(500) + ' archipelago' },
+  ];
+  await archive.save(chat);
+  const other = newConversation(CLAUDE_ID);
+  other.messages = [{ role: 'user', content: 'Unrelated' }];
+  await archive.save(other);
+  const records = await archive.list();
+  const summary = records.find(item => item.id === chat.id);
+  assert.equal(summary?.preview, 'What about Stockholm?');
+  assert.ok(!JSON.stringify(records).includes('archipelago'));
+  const signal = new AbortController().signal;
+  for (const term of [
+    'city breaks',
+    'Mistral Vibe',
+    'railway',
+    'oslo',
+    'stockholm',
+    ' ARCHIPELAGO ',
+  ]) {
+    const matches = await historySearch(archive, term)(records, signal);
+    assert.deepEqual(matches, [summary], term);
+  }
+  assert.deepEqual(await historySearch(archive, 'unlisted')(records, signal), []);
+  await archive.remove(other.id);
+  const search = historySearch(archive, 'archipelago');
+  assert.deepEqual(await search(records, signal), [summary]);
+  chat.messages = [{ role: 'user', content: 'revised'.repeat(100) }];
+  await archive.save(chat);
+  const updated = await archive.list();
+  assert.equal(updated[0]?.preview.length, 120);
+  assert.deepEqual(await search(updated, signal), []);
 });
 
 void test('DOM virtualization retains captured history and streaming replaces the visible suffix', () => {

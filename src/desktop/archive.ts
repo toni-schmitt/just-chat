@@ -72,6 +72,8 @@ export interface ReconcileResult<T extends SnapshotMessage> {
 
 export function recordSummary(record: ConversationRecord): RecordSummary {
   const { id, provider, title, createdAt, updatedAt, messages } = record;
+  const followUp = messages.findLast((message, index) => index > 0 && message.role === 'user');
+  const preview = followUp ?? messages.at(-1);
   return {
     id,
     provider,
@@ -79,7 +81,7 @@ export function recordSummary(record: ConversationRecord): RecordSummary {
     createdAt,
     updatedAt,
     count: messages.length,
-    preview: messages.find(m => m.role === 'user')?.content.slice(0, 120) ?? '',
+    preview: preview?.content.slice(0, 120).replace(/\s+/gu, ' ').trim() ?? '',
   };
 }
 

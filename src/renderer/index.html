@@ -75,21 +75,7 @@
         <button class="shell-tool shell-primary" data-action="resume" hidden>
           Continue in new chat<span data-icon="arrow"></span>
         </button>
-        <button class="shell-tool shell-primary" data-action="providers" hidden>
-          Set up accounts
-        </button>
-        <button
-          class="shell-tool"
-          id="archive-options"
-          data-action="options"
-          aria-controls="chat-options"
-          aria-expanded="false"
-          aria-label="Transcript actions"
-          title="Transcript actions"
-          hidden
-        >
-          <span data-icon="more"></span>
-        </button>
+        <button class="shell-tool shell-primary" data-action="providers" hidden>Sign in</button>
         <button
           class="shell-tool shell-settings"
           data-action="privacy"
@@ -124,17 +110,6 @@
                 <span data-icon="reload"></span>Reload provider
               </button>
             </div>
-          </div>
-          <div id="transcript-options" class="panel-controls">
-            <button class="shell-tool" data-action="rename">
-              <span data-icon="edit"></span>Rename
-            </button>
-            <button class="shell-tool" data-action="export">
-              <span data-icon="download"></span>Export Markdown
-            </button>
-            <button class="shell-tool" data-action="delete">
-              <span data-icon="trash"></span>Delete local copy
-            </button>
           </div>
         </section>
         <div id="shell-notice" hidden>
@@ -171,8 +146,8 @@
     </dialog>
     <dialog id="rename-dialog" aria-labelledby="rename-heading">
       <form id="rename-form">
-        <h2 id="rename-heading">Rename conversation</h2>
-        <label for="rename-input">Conversation title</label
+        <h2 id="rename-heading">Rename chat</h2>
+        <label for="rename-input">Chat title</label
         ><input id="rename-input" maxlength="160" aria-describedby="rename-error" required />
         <p id="rename-error" role="alert"></p>
         <div class="dialog-actions">

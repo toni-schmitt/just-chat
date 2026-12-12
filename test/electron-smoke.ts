@@ -50,6 +50,7 @@ import {
   evalUnknown,
   evalVoid,
 } from './eval-helpers.ts';
+import { checkSavedChats } from './history-check.ts';
 import { editInlineResult, readInlineResult } from './inline-result.ts';
 import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
 import { checkProviderOverlay } from './provider-overlays.ts';
@@ -4179,6 +4180,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     'back returns to the provider section',
   );
   assert.equal(state().screen, 'privacy');
+  await checkSavedChats(context, until);
   await confirmProvider(CHATGPT_ID);
   await until(
     () =>
@@ -4861,6 +4863,10 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         hvContents,
         "search.value = 'Local-only smoke'; search.dispatchEvent(new Event('input'))",
       );
+      await until(
+        () => evalBool(hvContents, 'Boolean(document.querySelector(".history-row"))'),
+        'search found the saved chat',
+      );
       await evalVoid(hvContents, 'document.querySelector(".history-row").click()');
       await until(
         () =>
@@ -4876,7 +4882,12 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         marker,
       );
       await capture('archive.png');
-      await click('#archive-options');
+      assert.ok(
+        await evalBool(
+          shellContents,
+          `document.querySelector('.transcript-note').innerText.includes('Continue in new chat')`,
+        ),
+      );
       await click('[data-action="rename"]');
       await evalVoid(
         shellContents,
