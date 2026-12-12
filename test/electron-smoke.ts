@@ -665,6 +665,47 @@ async function checkInterruptedReplies(
     }
     assert.equal(session.sessionMessages.filter(m => m.content === prompt).length, 1);
   }
+  await evalVoid(contents, 'window.thinkingOnly = true');
+  const pending = 'Stop before the first line';
+  await send(pending);
+  await until(
+    () => Boolean(state().current?.stopKey && session.record.messages.at(-1)?.content === pending),
+    'provider starts an answer without text',
+  );
+  const save = dialog.showSaveDialog.bind(dialog);
+  const filePath = path.join(developmentRoot, `${provider}-pending.md`);
+  try {
+    dialog.showSaveDialog = () => Promise.resolve({ canceled: false, filePath });
+    for (const phase of ['writing', 'interrupted', 'stopped']) {
+      if (phase === 'interrupted') {
+        await evalVoid(contents, 'window.disconnect(true)');
+        await until(
+          () => state().current?.replyStatus === 'interrupted',
+          `${provider} reports an interruption before the first line`,
+        );
+      } else if (phase === 'stopped') {
+        await click('#stop-reply');
+        await problem('Reply stopped.', pending);
+      }
+      assert.equal(
+        (await dispatch('export', { id: session.record.id })).notice,
+        'Transcript exported with an incomplete reply.',
+      );
+      assert.ok(
+        (await readFile(filePath, 'utf8'))
+          .trimEnd()
+          .endsWith(pending + '\n\n## Assistant\n\n[Incomplete reply]'),
+      );
+      assert.equal(session.record.messages.at(-1)?.role, 'user');
+    }
+  } finally {
+    dialog.showSaveDialog = save;
+  }
+  await evalVoid(
+    contents,
+    "document.querySelector('#notice').remove(); window.thinkingOnly = false",
+  );
+
   for (const mode of ['unified', 'original', 'toolbar', 'nested', 'duplicate', 'interrupted']) {
     const prompt = 'Stop in ' + mode;
     const holdFollowUp = mode === 'original';
@@ -838,32 +879,6 @@ async function checkInterruptedReplies(
       await evalVoid(contents, "document.querySelector('#notice').remove()");
   }
   await evalVoid(contents, 'window.thinkingOnly = true');
-  const pending = 'Stop before the first line';
-  await send(pending);
-  await until(
-    () => Boolean(state().current?.stopKey && session.record.messages.at(-1)?.content === pending),
-    'provider starts an answer without text',
-  );
-  const save = dialog.showSaveDialog.bind(dialog);
-  const filePath = path.join(developmentRoot, `${provider}-pending.md`);
-  try {
-    dialog.showSaveDialog = () => Promise.resolve({ canceled: false, filePath });
-    for (const stop of [false, true]) {
-      if (stop) {
-        await click('#stop-reply');
-        await problem('Reply stopped.', pending);
-      }
-      await dispatch('export', { id: session.record.id });
-      assert.ok(
-        (await readFile(filePath, 'utf8'))
-          .trimEnd()
-          .endsWith(pending + '\n\n## Assistant\n\n[Incomplete reply]'),
-      );
-      assert.equal(session.record.messages.at(-1)?.role, 'user');
-    }
-  } finally {
-    dialog.showSaveDialog = save;
-  }
   await send('Empty answer');
   await until(
     () =>
