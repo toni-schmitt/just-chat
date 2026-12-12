@@ -3299,63 +3299,93 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         );
         // A sign-in redirect must recover the question independently of saved text.
         const resumedArchiveId = tempId;
-        await dispatch('resume', { id: resumedArchiveId });
-        await until(
-          () => Boolean(state().current?.verified && state().current?.id === resumedArchiveId),
-          'opens resumed archive before sign-in redirect check',
-        );
-        const resumedBeforeAuth = current();
-        assert.ok(resumedBeforeAuth);
-        await evalVoid(resumedBeforeAuth.contents, 'window.fixtureDelay = 14000');
-        const resumedPayload = 'Resumed follow-up across sign-in';
-        await dispatch('send', {
-          id: resumedArchiveId,
-          text: resumedPayload,
-          context: {
-            sessionId: resumedBeforeAuth.sessionId,
-            count: resumedBeforeAuth.baseline.length,
-          },
-        });
-        assert.ok(resumedBeforeAuth.submittedText.includes('Private temporary reply'));
-        await evalVoid(
-          resumedBeforeAuth.contents,
-          "location.assign('https://auth.openai.com/u/login')",
-        );
-        await until(
-          () =>
-            current()?.contents.getURL().startsWith('https://auth.openai.com/') === true &&
-            state().current?.id === resumedArchiveId &&
-            state().current?.missingMessage === resumedPayload,
-          'sign-in redirect preserves resumed archive ID and question',
-        );
-        await evalVoid(
-          resumedBeforeAuth.contents,
-          "location.assign('https://chatgpt.com/?temporary-chat=true')",
-        );
-        await until(
-          () =>
-            Boolean(state().current?.verified) &&
-            state().current?.id === resumedArchiveId &&
-            current()?.continuation === null &&
-            state().current?.missingMessage === resumedPayload,
-          'returning from sign-in keeps the question without reattaching saved messages',
-        );
-        assert.match(state().current?.deliveryIssue ?? '', /select them again/);
-        await dispatch('send', { id: resumedArchiveId, text: resumedPayload });
-        await until(
-          () =>
-            Boolean(
+        for (const delivered of [false, true]) {
+          await dispatch('resume', { id: resumedArchiveId });
+          await until(
+            () => Boolean(state().current?.verified && state().current?.id === resumedArchiveId),
+            'opens resumed archive before sign-in redirect check',
+          );
+          const resumedBeforeAuth = current();
+          assert.ok(resumedBeforeAuth);
+          await evalVoid(resumedBeforeAuth.contents, 'window.fixtureDelay = 14000');
+          const resumedPayload = delivered
+            ? 'Question already delivered'
+            : 'Resumed follow-up across sign-in';
+          const savedCount = resumedBeforeAuth.baseline.length;
+          await dispatch('send', {
+            id: resumedArchiveId,
+            text: resumedPayload,
+            context: {
+              sessionId: resumedBeforeAuth.sessionId,
+              count: savedCount,
+            },
+          });
+          const submitted = resumedBeforeAuth.submittedText;
+          assert.ok(submitted.includes('Private temporary reply'));
+          await evalVoid(
+            resumedBeforeAuth.contents,
+            "location.assign('https://auth.openai.com/u/login')",
+          );
+          await until(
+            () =>
+              current()?.contents.getURL().startsWith('https://auth.openai.com/') === true &&
               state().current?.id === resumedArchiveId &&
-              state().current?.messages.some(m => m.content === 'Resumed follow-up across sign-in'),
-            ),
-          'resending recovered resumed follow-up appends to original archive ID',
-        );
-        await current()?.pending;
-        assert.ok(
-          (await archive.get(resumedArchiveId)).messages.some(
-            m => m.content === 'Resumed follow-up across sign-in',
-          ),
-        );
+              state().current?.missingMessage === resumedPayload,
+            'sign-in redirect preserves resumed archive ID and question',
+          );
+          await evalVoid(
+            resumedBeforeAuth.contents,
+            "location.assign('https://chatgpt.com/?temporary-chat=true')",
+          );
+          await until(
+            () =>
+              Boolean(state().current?.verified) &&
+              state().current?.id === resumedArchiveId &&
+              current()?.continuation === null &&
+              state().current?.missingMessage === resumedPayload,
+            'returning from sign-in keeps the question without reattaching saved messages',
+          );
+          assert.match(state().current?.deliveryIssue ?? '', /select them again/);
+
+          assert.equal(
+            await evalString(shellContents, 'document.querySelector("#context-count").value'),
+            '0',
+          );
+          if (delivered) {
+            await evalVoid(
+              resumedBeforeAuth.contents,
+              `
+          (() => {
+            const prompt = document.createElement('div');
+            prompt.dataset.messageAuthorRole = 'user';
+            prompt.textContent = ${JSON.stringify(submitted)};
+            document.querySelector('#messages').append(prompt);
+          })()
+          `,
+            );
+          } else {
+            await dispatch('send', { id: resumedArchiveId, text: resumedPayload });
+          }
+          await until(
+            () =>
+              state().current?.id === resumedArchiveId &&
+              state().current?.missingMessage === '' &&
+              state().current?.deliveryIssue === '' &&
+              state().current?.messages[savedCount]?.content === resumedPayload,
+            'the first question is confirmed once after sign-in',
+          );
+          await resumedBeforeAuth.pending;
+          const recovered = (await archive.get(resumedArchiveId)).messages;
+          assert.deepEqual(recovered[savedCount], {
+            role: 'user',
+            content: resumedPayload,
+            includedMessages: delivered ? savedCount : 0,
+          });
+          assert.equal(
+            recovered.slice(savedCount).filter(message => message.role === 'user').length,
+            1,
+          );
+        }
         // Round 22, 23 & 28 MINOR: navigating to an auth origin while the provider renderer is
         // blocked during an active flush must release the flush early via did-start-navigation (< 950ms).
         await dispatch('new', { provider: CHATGPT_ID });

@@ -1451,6 +1451,12 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
         inAuthRecoveryChain)
         ? editableQuestion(target, target.delivery.text)
         : '';
+    // Keep the submitted copy only for recognizing a late echo on this archive.
+    // The composer recovers just the question, with sharing off.
+    const authContinuation =
+      preserveResumedArchive && !target.sessionMessages.length && target.delivery
+        ? (target.delivery.authContinuation ?? target.continuation)
+        : null;
     target.lastRawSnapshotTranscript = null;
     target.reloadPending = false;
     target.lastSubmittedStart = -1;
@@ -1508,7 +1514,7 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
     target.deliveryIssue = preservedPrompt
       ? onSignInRoute
         ? 'Sign in first, then send your message again.'
-        : authPromptRecovery && target.baseline.length && !target.sessionMessages.length
+        : authContinuation
           ? 'Choose Edit message to try again. To include saved messages, select them again.'
           : authPromptRecovery
             ? 'Your message wasn’t sent before sign-in. Choose Edit message to send it again.'
@@ -1519,6 +1525,7 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
           text: preservedPrompt,
           start: target.sessionMessages.length,
           missing: true,
+          ...(authContinuation ? { authContinuation } : {}),
           ...(authPromptRecovery ? { authRecovery: true } : { routeRecovery: true }),
         }
       : null;
@@ -3848,10 +3855,14 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         ? chatGPTReplyRows(aligned, target.sessionMessages, oldKeys, source, anchor)
         : { rows: aligned, removed: [] };
     const nextSessionMessages = mergeSessionMessages(target.sessionMessages, visible, rows, false);
+    const recovered = target.delivery?.authContinuation;
+    const first = nextSessionMessages[0];
     const continuation =
       replacementOffset === 0 && delivery?.retry?.continuation
         ? delivery.retry.continuation
-        : target.continuation;
+        : recovered && first?.role === 'user' && matchesSubmittedText(first.content, recovered.text)
+          ? recovered
+          : target.continuation;
     const merged = mergeSnapshot(target.baseline, nextSessionMessages, continuation, false);
     const mergedTextLength = merged.reduce((sum, message) => sum + message.content.length, 0);
     if (
@@ -3934,8 +3945,8 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
     } else if (target.delivery?.authRecovery) {
       const authRecovery = target.delivery;
       const authExpected = authRecovery.text;
-      const deliveredInTranscript = target.sessionMessages
-        .slice(authRecovery.start)
+      const deliveredInTranscript = merged
+        .slice(target.baseline.length + authRecovery.start)
         .some(
           message =>
             message.role === 'user' &&
