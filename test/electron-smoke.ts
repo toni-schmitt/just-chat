@@ -1259,12 +1259,18 @@ async function checkLateClaudeReload({
     assert.equal((await archive.list()).length, before + 1);
   }
 
-  for (const change of ['turn ID', 'reply', 'partial chat']) {
-    const { session, contents, id, saved, firstPair, markup, show } = await reload(2);
+  for (const [count, from, to] of [
+    [1, 'data-turn-key="first-assistant"', 'data-turn-key="other-assistant"'],
+    [1, 'January', 'March'],
+    [2, 'data-turn-key="second-assistant"', 'data-turn-key="other-assistant"'],
+    [2, 'February', 'March'],
+    [2, null, null],
+  ] as const) {
+    const { session, contents, id, saved, firstPair, markup, show } = await reload(count);
     const freshId = session.record.id;
-    if (change === 'turn ID') await show(markup.replace('second-assistant', 'other-assistant'));
-    else if (change === 'reply') await show(markup.replace('February', 'March'));
-    else await show(firstPair);
+    const rows = from === null ? firstPair : markup.replace(from, to);
+    assert.notEqual(rows, markup);
+    await show(rows);
     assert.equal(session.record.id, freshId);
     assert.deepEqual(session.record.messages, []);
     await assert.rejects(dispatch('resume', { id }), /still updating/);
