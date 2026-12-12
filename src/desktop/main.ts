@@ -86,7 +86,7 @@ import {
   PROVIDERS,
   type ProviderConfig,
 } from '../shared/providers.ts';
-import { firstNonEmpty } from '../shared/strings.ts';
+import { downloadNotice, firstNonEmpty, previewError } from '../shared/strings.ts';
 import { readAppearance, saveAppearance } from './appearance.ts';
 import {
   alignSessionMessages,
@@ -109,6 +109,7 @@ import {
 import { createDownloadedPreview } from './downloaded-preview.ts';
 import { createHistory, type HistoryController } from './history.ts';
 import { requestDecision } from './network-policy.ts';
+import { acceptsPreview, csvPreview, MAX_PREVIEW_BYTES, PreviewError } from './preview-file.ts';
 import { readSetup, saveSetup } from './setup.ts';
 import { installedStoragePaths, projectStoragePaths } from './storage.ts';
 import {
@@ -425,6 +426,11 @@ function updateSavedRecord(record: ConversationRecord): void {
 }
 
 function notify(message: string): void {
+  // A second click on the provider page can repeat a dismissed notice without a shell action.
+  if (notice === message) {
+    notice = '';
+    publish();
+  }
   notice = message;
   publish();
 }
@@ -531,40 +537,48 @@ function isCurrentSender(event: IpcMainEvent): boolean {
   );
 }
 
+function finishFileAttempt(target: LiveSession): void {
+  target.fileOpening = null;
+  target.fileDownload = null;
+  if (!target.contents.isDestroyed()) target.contents.send(IPC_CHANNELS.providerFileCancel);
+}
+
+const previewSizeError = 'This file is too large to preview. Ask for a copy under 8 MB.';
+
 function previewDownload(event: ElectronEvent, item: DownloadItem, contents: WebContents): void {
   const target = current;
-  const title = item.getFilename();
-  const maxBytes = 8 * 1024 * 1024;
-  const mime = (item.getMimeType().split(';')[0] ?? '').toLowerCase();
-  if (
-    target?.contents !== contents ||
-    !target.fileOpening ||
-    target.fileDownload ||
-    screen !== 'provider' ||
-    !/\.(?:html?|svg)$/i.test(title) ||
-    ![
-      'text/html',
-      'application/xhtml+xml',
-      'image/svg+xml',
-      'application/octet-stream',
-      '',
-    ].includes(mime) ||
-    item.getTotalBytes() > maxBytes
-  ) {
+  if (target?.contents !== contents || screen !== 'provider') {
     event.preventDefault();
+    return;
+  }
+  const kind = target.fileOpening;
+  if (!kind || target.fileDownload) {
+    event.preventDefault();
+    notify(downloadNotice);
+    return;
+  }
+  const title = item.getFilename();
+  const oversized = item.getTotalBytes() > MAX_PREVIEW_BYTES;
+  if (oversized || !acceptsPreview(kind, title, item.getMimeType())) {
+    event.preventDefault();
+    finishFileAttempt(target);
+    notify(
+      oversized
+        ? previewSizeError
+        : 'Just Chat can’t preview this file or save it. Ask for a new copy.',
+    );
     return;
   }
   let directory: string;
   try {
-    directory = mkdtempSync(path.join(app.getPath('temp'), 'just-chat-html-'));
-  } catch (error: unknown) {
+    directory = mkdtempSync(path.join(app.getPath('temp'), 'just-chat-preview-'));
+  } catch {
     event.preventDefault();
-    target.fileOpening = false;
-    if (!target.contents.isDestroyed()) target.contents.send(IPC_CHANNELS.providerFileCancel);
-    fail(error);
+    finishFileAttempt(target);
+    notify(previewError);
     return;
   }
-  const filename = path.join(directory, 'preview.html');
+  const filename = path.join(directory, 'preview');
   const key = target.resultKey;
   const download = {
     cancel: () => {
@@ -574,7 +588,7 @@ function previewDownload(event: ElectronEvent, item: DownloadItem, contents: Web
   target.fileDownload = download;
   item.setSavePath(filename);
   item.on('updated', () => {
-    if (item.getReceivedBytes() > maxBytes) item.cancel();
+    if (item.getReceivedBytes() > MAX_PREVIEW_BYTES) item.cancel();
   });
   const deadline = setTimeout(() => {
     download.cancel();
@@ -587,18 +601,21 @@ function previewDownload(event: ElectronEvent, item: DownloadItem, contents: Web
     void (async () => {
       try {
         if (!stillOpen()) return;
-        if (status !== 'completed' || item.getReceivedBytes() > maxBytes) {
-          throw new Error('Couldn’t open that file. Click the file card to try again.');
-        }
+        if (item.getReceivedBytes() > MAX_PREVIEW_BYTES) throw new PreviewError(previewSizeError);
+        if (status !== 'completed') throw new PreviewError(previewError);
         const body = await readFile(filename);
         if (!stillOpen()) return;
-        const preview = createDownloadedPreview(requireWindow(), body);
+        const preview = createDownloadedPreview(
+          requireWindow(),
+          kind === 'csv' ? csvPreview(body) : body,
+        );
         target.filePreview = preview;
+        preview.view.webContents.on('before-input-event', (event, input) => {
+          handleShellShortcut(event, input, true);
+        });
         await preview.ready;
         if (!stillOpen()) return;
-        target.fileDownload = null;
-        target.fileOpening = false;
-        if (!target.contents.isDestroyed()) target.contents.send(IPC_CHANNELS.providerFileCancel);
+        finishFileAttempt(target);
         target.panel = 'file';
         target.fileTitle = title.slice(0, 120);
         publish();
@@ -606,23 +623,10 @@ function previewDownload(event: ElectronEvent, item: DownloadItem, contents: Web
         if (stillOpen()) {
           target.filePreview?.close();
           target.filePreview = null;
-          target.fileDownload = null;
-          target.fileOpening = false;
-          if (!target.contents.isDestroyed()) {
-            target.contents.send(IPC_CHANNELS.providerFileCancel);
-          }
-          fail(error);
+          finishFileAttempt(target);
+          notify(error instanceof PreviewError ? error.message : previewError);
         }
       } finally {
-        if (stillOpen()) {
-          const wasOpening = target.fileOpening;
-          target.fileDownload = null;
-          target.fileOpening = false;
-          if (!target.contents.isDestroyed()) {
-            target.contents.send(IPC_CHANNELS.providerFileCancel);
-          }
-          if (wasOpening) publish();
-        }
         await rm(directory, { recursive: true, force: true }).catch(() => undefined);
       }
     })();
@@ -2862,7 +2866,7 @@ async function openProvider(
     retiredEchoKeys: new Set(),
     submittedEchoes: new Map(),
     nativeKey: '',
-    fileOpening: false,
+    fileOpening: null,
     fileTitle: '',
     fileFrameTreeNodeId: null,
     fileDownload: null,
@@ -3131,7 +3135,7 @@ function closePanel(target: LiveSession): void {
   target.resultKey = '';
   target.resultHeight = 0;
   target.panel = '';
-  target.fileOpening = false;
+  target.fileOpening = null;
   target.fileTitle = '';
   target.fileFrameTreeNodeId = null;
   const download = target.fileDownload;
@@ -3373,17 +3377,18 @@ ipcMain.on(IPC_CHANNELS.providerResultClosed, (event, rawKey: unknown) => {
   }
 });
 
-ipcMain.on(IPC_CHANNELS.providerFileOpening, (event, rawKey: unknown) => {
-  const parsed = providerFileOpeningPayloadSchema.safeParse(rawKey);
+ipcMain.on(IPC_CHANNELS.providerFileOpening, (event, rawValue: unknown) => {
+  const parsed = providerFileOpeningPayloadSchema.safeParse(rawValue);
   if (
     parsed.success &&
     isCurrentSender(event) &&
     current?.verified &&
     current.panel === 'inline' &&
-    current.resultKey === parsed.data &&
-    current.activatingKey === parsed.data
+    !current.fileOpening &&
+    current.resultKey === parsed.data.key &&
+    current.activatingKey === parsed.data.key
   ) {
-    current.fileOpening = true;
+    current.fileOpening = parsed.data.kind;
     publish();
   }
 });
@@ -3418,7 +3423,8 @@ ipcMain.on(
   IPC_CHANNELS.providerFileReady,
   (event, rawKey: unknown, rawTitle: unknown, rawFrameToken: unknown, rawFrameUrl: unknown) => {
     void (async () => {
-      if (!isCurrentSender(event) || !current?.fileOpening || current.fileDownload) return;
+      if (!isCurrentSender(event) || current?.fileOpening !== 'document' || current.fileDownload)
+        return;
       const parsed = providerFileReadyArgsSchema.safeParse([
         rawKey,
         rawTitle,
@@ -3433,9 +3439,17 @@ ipcMain.on(
       const declaredOk = isAllowedHostedFileURL(providerId, frameUrl);
       if (!declaredOk) {
         closePanel(target);
-        notify('Couldn’t open that file. Click the file card to try again.');
+        notify(previewError);
         return;
       }
+      const version = target.panelVersion;
+      const stillOpening = (): boolean =>
+        current === target &&
+        target.panelVersion === version &&
+        target.fileOpening === 'document' &&
+        !target.fileDownload &&
+        target.resultKey === key &&
+        !target.contents.isDestroyed();
       const findFrame = () => {
         const subframes = target.contents.mainFrame.framesInSubtree.filter(
           f => f !== target.contents.mainFrame && !f.detached,
@@ -3451,31 +3465,17 @@ ipcMain.on(
       };
       let frame = findFrame();
       const deadline = Date.now() + 4000;
-      while (
-        current === target &&
-        target.fileOpening &&
-        !target.fileDownload &&
-        target.resultKey === key &&
-        (!frame?.url || frame.url === 'about:blank') &&
-        Date.now() < deadline
-      ) {
+      while ((!frame?.url || frame.url === 'about:blank') && Date.now() < deadline) {
         await new Promise<void>(resolve => setTimeout(resolve, 60));
+        if (!stillOpening()) return;
         frame = findFrame();
-      }
-      if (
-        current !== target ||
-        !target.fileOpening ||
-        target.fileDownload ||
-        target.resultKey !== key
-      ) {
-        return;
       }
       if (!frame || !isAllowedHostedFileURL(providerId, frame.url)) {
         closePanel(target);
-        notify('Couldn’t open that file. Click the file card to try again.');
+        notify(previewError);
         return;
       }
-      target.fileOpening = false;
+      target.fileOpening = null;
       target.fileFrameTreeNodeId = frame.frameTreeNodeId;
       target.panel = 'file';
       target.fileTitle = title.slice(0, 120);
@@ -3495,13 +3495,9 @@ ipcMain.on(IPC_CHANNELS.providerFileEnded, (event, rawKey: unknown) => {
   ) {
     return;
   }
-  current.fileOpening = false;
-  if (!current.verified) {
-    closePanel(current);
-    publish();
-  } else {
-    notify('Couldn’t open that file. Click the file card to try again.');
-  }
+  current.fileOpening = null;
+  if (!current.verified) closePanel(current);
+  notify(previewError);
 });
 
 // Embedded documents and media keep their native event handlers. Reveal the

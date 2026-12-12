@@ -7,6 +7,7 @@ import {
   type PublicState,
 } from '../shared/models.ts';
 import { type ProviderConfig } from '../shared/providers.ts';
+import { previewError } from '../shared/strings.ts';
 import { parseWidgetPayload } from '../shared/widget-constants.ts';
 import { answerBody, chatPage, createChat, providerReady } from './chat.ts';
 import { renderHome } from './home.ts';
@@ -368,6 +369,10 @@ function updateWidget(slot: HTMLElement, view: CurrentSessionState): boolean {
       try {
         paintWidget(activeHost, packet.layout, async (control, value, element) => {
           if (state?.current?.sessionId !== view.sessionId) return;
+          const file = element.classList.contains('answer-file');
+          const unavailableControl = (): void => {
+            if (file && state?.current?.sessionId === view.sessionId) toast(previewError, true);
+          };
           // A remounted result gets fresh control handles; wait for its own layout.
           let live: CurrentSessionState | null = state.current;
           let resolvedControl = control;
@@ -378,13 +383,18 @@ function updateWidget(slot: HTMLElement, view: CurrentSessionState): boolean {
           ) {
             const label = element.textContent;
             const deadline = Date.now() + 3500;
-            const mountedState = await window.justChat.invoke('panel', {
-              id: live.id,
-              mode: 'inline',
-              key,
-            });
-            live = mountedState.current;
-            if (live?.sessionId !== view.sessionId || live.resultKey !== key) return;
+            const mountedState = await window.justChat
+              .invoke('panel', {
+                id: live.id,
+                mode: 'inline',
+                key,
+              })
+              .catch(() => null);
+            live = mountedState?.current ?? null;
+            if (live?.sessionId !== view.sessionId || live.resultKey !== key) {
+              unavailableControl();
+              return;
+            }
             while (
               activeHost.layoutPacket?.version !== live.panelVersion &&
               activeHost.isConnected &&
@@ -396,29 +406,35 @@ function updateWidget(slot: HTMLElement, view: CurrentSessionState): boolean {
               activeHost.layoutPacket?.version !== live.panelVersion ||
               element.textContent !== label
             ) {
+              unavailableControl();
               return;
             }
             const nextControl = activeHost.controlHandles?.get(element);
-            if (nextControl === undefined) return;
+            if (nextControl === undefined) {
+              unavailableControl();
+              return;
+            }
             resolvedControl = nextControl;
           }
-          await window.justChat.invoke(
-            'widget-control',
-            value !== undefined
-              ? {
-                  sessionId: view.sessionId,
-                  version: live.panelVersion,
-                  key,
-                  control: resolvedControl,
-                  value,
-                }
-              : {
-                  sessionId: view.sessionId,
-                  version: live.panelVersion,
-                  key,
-                  control: resolvedControl,
-                },
-          );
+          await window.justChat
+            .invoke(
+              'widget-control',
+              value !== undefined
+                ? {
+                    sessionId: view.sessionId,
+                    version: live.panelVersion,
+                    key,
+                    control: resolvedControl,
+                    value,
+                  }
+                : {
+                    sessionId: view.sessionId,
+                    version: live.panelVersion,
+                    key,
+                    control: resolvedControl,
+                  },
+            )
+            .catch(unavailableControl);
         });
         activeHost.layoutPacket = packet;
       } catch {

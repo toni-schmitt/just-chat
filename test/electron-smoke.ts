@@ -35,6 +35,7 @@ import {
   type PublicState,
 } from '../src/shared/models.ts';
 import { formattedReply, poem, program } from './answer-fixture.ts';
+import { checkAttachments, checkBlockedDownload } from './attachment-check.ts';
 import { COMPOSER_PROGRESS_SCRIPT, composerProgressSchema } from './claude-sailfish.ts';
 import {
   errorMessage,
@@ -2249,6 +2250,12 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       `${provider} distinguishes a failed load, account setup and a lost connection. After reload, it ignores delayed replies and lets the user retry a failed first message.`,
     );
   }
+
+  await checkAttachments(context, until);
+  results.push(
+    'ChatGPT HTML and CSV links and file cards open interactive previews and return to chat.',
+  );
+
   for (const choice of ['Close viewer', 'Cancel', 'Download'] as const) {
     await checkProviderOverlay(context, until, choice);
     results.push(
@@ -2706,6 +2713,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       `${provider} shows the unmodified provider webpage in Original view`,
     );
     if (provider === CHATGPT_ID) await capture('original-view.png');
+    await checkBlockedDownload(provider, contents, shellContents, until);
     if (provider === CLAUDE_ID) {
       // Switching to another screen and returning preserves Original view while parking the guest.
       await click('[data-action="privacy"]');
