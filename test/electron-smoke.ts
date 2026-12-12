@@ -175,7 +175,16 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         user.dataset.messageAuthorRole = 'user';
         user.textContent = userText;
       }
-      setTimeout(deliver, window.fixtureDelay ?? 320);
+      if (window.replayOnSend) {
+        const current = [...root.children];
+        root.innerHTML = window.replayOnSend;
+        delete window.replayOnSend;
+        root.lastElementChild.replaceWith(user.cloneNode(true));
+        window.resumeSend = () => {
+          root.replaceChildren(...current);
+          deliver();
+        };
+      } else setTimeout(deliver, window.fixtureDelay ?? 320);
       function deliver() {
         if (window.restoreOnSend) {
           root.innerHTML = window.restoreOnSend;
@@ -589,12 +598,25 @@ async function checkReload(
   const savedTurns = async (id: ConversationId): Promise<string[]> =>
     (await archive.get(id)).messages.map(message => message.content);
   const expected: string[] = [];
-  const send = async (text: string, reply: string, split = false): Promise<void> => {
+  const send = async (text: string, reply: string, split = false, replay = ''): Promise<void> => {
     await evalVoid(
       contents,
       `window.fixtureDelay = 0; window.fixtureReply = ${JSON.stringify(reply)}; window.fixtureSplit = ${String(split)}`,
     );
+    const staleCountBeforeSend = session.staleTurnKeys.size;
+    if (replay) await evalVoid(contents, `window.replayOnSend = ${JSON.stringify(replay)}`);
     await dispatch('send', { id: session.record.id, text });
+    if (replay) {
+      // The old first exchange and a copy of the pending question arrive
+      // together. Only the real send can acknowledge this repeated question.
+      await until(
+        () => session.staleTurnKeys.size > staleCountBeforeSend || !session.delivery,
+        'ChatGPT processes the previous chat while the new question is pending',
+      );
+      assert.ok(session.delivery, 'The previous chat cannot acknowledge a new question');
+      assert.deepEqual(turns(), expected);
+      await evalVoid(contents, 'window.resumeSend()');
+    }
     expected.push(text);
     if (split) {
       await until(
@@ -725,7 +747,8 @@ async function checkReload(
   }
   // Repeat both prompts. Gemini returns the first pair together.
   await send(word, 'January', provider !== GEMINI_ID);
-  await send(number, provider === CHATGPT_ID ? '58' : '37', provider === CHATGPT_ID);
+  if (provider === CHATGPT_ID) await send(number, '58', true, previousTurns);
+  else await send(number, '37');
   if (provider === CHATGPT_ID) {
     // ChatGPT hides the second exchange, then redraws just that exchange with
     // fresh elements alongside the next prompt. Both questions predate Reload.
