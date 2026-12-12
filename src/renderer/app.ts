@@ -257,7 +257,7 @@ const chatUI = createChat(invoke, (active, provider, replying, problem) => {
   const label =
     problem?.badge ??
     (replying
-      ? 'Waiting for reply'
+      ? 'Reply pending'
       : confirmed
         ? `${provider.privateName} detected`
         : active.loading

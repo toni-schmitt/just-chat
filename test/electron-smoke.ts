@@ -1587,6 +1587,24 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           input.form.requestSubmit();
         })()`,
       );
+    await evalVoid(
+      shellContents,
+      `(() => {
+      const badge = document.querySelector('#status-label');
+      const status = document.querySelector('#chat-status');
+      const changes = [];
+      const observer = new MutationObserver(records => {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            changes.push([record.target.id, node.textContent]);
+          }
+        }
+      });
+      observer.observe(badge, { childList: true });
+      observer.observe(status, { childList: true });
+      window.readStatusChanges = () => { observer.disconnect(); return changes; };
+    })()`,
+    );
     await sendText(marker);
     assert.equal(
       await evalString(shellContents, 'document.querySelector("#chat-draft").value'),
@@ -1606,7 +1624,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     const lockedReply = `${model}?.disabled && ${model}.textContent === 'Default model' &&
       document.querySelector('.send-chat').disabled && !document.querySelector('#recover-chat').checkVisibility() &&
       document.querySelector('#chat-status').textContent === '' &&
-      document.querySelector('#status-label').textContent === 'Waiting for reply' &&
+      document.querySelector('#status-label').textContent === 'Reply pending' &&
       !document.querySelector('#session-status').classList.contains('verified')`;
     await until(
       () =>
@@ -1674,6 +1692,11 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       `${provider} keeps the reply status stable after fresh verification`,
     );
     assert.ok(elapsedSeconds((await readProgress()).elapsed) > beforeGap);
+    assert.deepEqual(
+      await evalUnknown(shellContents, 'window.readStatusChanges()'),
+      [['status-label', 'Reply pending']],
+      `${provider} shows no intermediate badge or warning during either update`,
+    );
     await evalVoid(contents, 'window.finishReply(); delete window.holdReply');
     await until(
       () => state().current?.count === 2 && Boolean(state().current?.savedAt),
