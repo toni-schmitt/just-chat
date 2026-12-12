@@ -1764,7 +1764,16 @@ export function createAdapter(
     // loses its start number and the nesting of the items.
     const hidden = new Set([...block.querySelectorAll('*')].filter(child => !visible(child)));
     const list = readAnswer({ childNodes: [block] }, answerTags, hidden, new Map())?.[0];
-    return list && typeof list !== 'string' ? listText(list) : text(block);
+    if (!list || typeof list === 'string') return text(block);
+    // The outer blockquote belongs to the continuation. Keep any inner quotes.
+    let prefix = '';
+    let parent = block.parentElement?.parentElement;
+    while (parent?.localName === 'blockquote') {
+      prefix += '> ';
+      parent = parent.parentElement;
+    }
+    const value = listText(list);
+    return prefix && value ? prefix + value.replaceAll('\n', '\n' + prefix) : value;
   }
 
   function geminiQueryLine(line: Element): string {

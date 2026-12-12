@@ -167,6 +167,32 @@ function matchesReflowedContext(echo: string, { text, question }: Continuation):
     const tail = echo.slice(quote.length);
     return tail === question || tail === mistralEcho(question);
   }
+  // Claude puts a list inside a nested blockquote in a separate block.
+  // Compare every item with its rendered marker, quote depth and number intact.
+  if (prefix.includes('\n> >') && !prefix.includes('`') && !prefix.includes('~~~')) {
+    const lines = prefix.split('\n');
+    const body: string[] = [];
+    let lastDepth = 0;
+    let hasList = false;
+    for (const raw of lines.slice(1, -2)) {
+      if (!raw.startsWith('> ')) return false;
+      const line = raw.slice(2);
+      const item = /^((?:> ?)+)([-*+]|\d+[.)]) /.exec(line);
+      if (!item) {
+        body.push(line);
+        lastDepth = 0;
+        continue;
+      }
+      hasList = true;
+      const [, quotes = '', marker = ''] = item;
+      const depth = quotes.replaceAll(' ', '').length;
+      if (lastDepth !== depth && body.at(-1)) body.push('');
+      const bullet = marker.length === 1 ? '-' : marker.slice(0, -1) + '.';
+      body.push('> '.repeat(depth) + bullet + ' ' + line.slice(item[0].length));
+      lastDepth = depth;
+    }
+    if (hasList && matches([lines[0], '', ...body, '', lines.at(-2), ''].join('\n'))) return true;
+  }
   // Inline code in the question also disables whitespace folding for the full prompt.
   if (!text.includes('`')) return false;
   // Gemini can collapse the quote into one paragraph.
