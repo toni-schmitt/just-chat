@@ -193,17 +193,21 @@ export async function checkWidgetSelection(
           }
           #choices button::before {
             content: ""; position: absolute; inset: 0; z-index: -1;
-            background: transparent; transition: background-color 150ms;
+            background: transparent; transition-duration: 150ms;
+            transition-property: opacity, background-color, transform, box-shadow, border-color;
           }
           #choices [data-variant=solid] { color: #0d0d0d }
           #choices [data-variant=solid]::before { background: #ededed }
         </style>
         <img alt="Guide" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Ccircle cx='12' cy='12' r='8'/%3E%3C/svg%3E">
-        <button data-d-component data-variant="solid"><span>First</span></button>
-        <button data-d-component data-variant="plain"><span>Second</span></button>\`;
+        <button data-d-component data-color="selected" data-variant="solid"><span>First</span></button>
+        <button data-d-component data-color="default" data-variant="plain"><span>Second</span></button>\`;
       const buttons = row.querySelectorAll('button');
       for (const button of buttons) button.onclick = () => {
-        for (const peer of buttons) peer.dataset.variant = peer === button ? 'solid' : 'plain';
+        for (const peer of buttons) {
+          peer.dataset.color = peer === button ? 'selected' : 'default';
+          peer.dataset.variant = peer === button ? 'solid' : 'plain';
+        }
       };
       document.querySelector('[data-just-chat-result=inline]').append(row);
     })()`,
@@ -229,31 +233,39 @@ export async function checkWidgetSelection(
       'the filled choice and its label stay together',
     );
   };
+  const checkLabels = async (selected: number): Promise<void> => {
+    await until(
+      () =>
+        evalBool(
+          shell,
+          `(() => {
+          const area = ${root};
+          const ink = getComputedStyle(area.host).color;
+          const css = selector => getComputedStyle(area.querySelector(selector));
+          const buttons = area.querySelectorAll('#tabs button');
+          return css('#plain').color === ink && css('#slate').color === ink &&
+            css('#badge').backgroundColor === 'rgb(229, 231, 235)' &&
+            css('#badge').color === 'rgb(17, 17, 17)' && css('#count').color === 'rgb(17, 17, 17)' &&
+            getComputedStyle(buttons[${String(selected)}]).color === 'rgb(37, 99, 235)' &&
+            getComputedStyle(buttons[${String(1 - selected)}]).color === ink;
+        })()`,
+        ),
+      'plain labels follow the theme while badges and selected tabs keep their colors',
+    );
+  };
   await checkChoice(0);
   const previous = nativeTheme.themeSource;
   try {
     for (const mode of ['dark', 'light'] as const) {
       await dispatch('appearance', { mode });
       const ink = mode === 'dark' ? 'rgb(237, 236, 232)' : 'rgb(41, 45, 42)';
-      const tabs = `${root}.querySelectorAll('#tabs button')`;
+      await until(
+        () => evalBool(shell, `getComputedStyle(${root}.host).color === '${ink}'`),
+        `the widget uses the ${mode} theme`,
+      );
       for (const index of [1, 0]) {
-        await evalVoid(shell, `${tabs}[${String(index)}].click()`);
-        await until(
-          () =>
-            evalBool(
-              shell,
-              `(() => {
-              const css = selector => getComputedStyle(${root}.querySelector(selector));
-              const buttons = ${tabs};
-              return css('#plain').color === '${ink}' && css('#slate').color === '${ink}' &&
-                css('#badge').backgroundColor === 'rgb(229, 231, 235)' &&
-                css('#badge').color === 'rgb(17, 17, 17)' && css('#count').color === 'rgb(17, 17, 17)' &&
-                getComputedStyle(buttons[${String(index)}]).color === 'rgb(37, 99, 235)' &&
-                getComputedStyle(buttons[${String(1 - index)}]).color === '${ink}';
-            })()`,
-            ),
-          `plain labels follow the ${mode} theme while badges and selected tabs keep their colors`,
-        );
+        await evalVoid(shell, `${root}.querySelectorAll('#tabs button')[${String(index)}].click()`);
+        await checkLabels(index);
       }
       if (provider === CHATGPT_ID) {
         for (const index of [1, 0, 1]) {
@@ -331,6 +343,8 @@ export async function checkWidgetSelection(
     );
     await until(() => session.panel === 'inline', 'return to Unified view');
     await settled(right);
+    await checkLabels(0);
+    await checkChoice(1);
   }
   await send('Give me another tip');
   await until(
@@ -343,5 +357,6 @@ export async function checkWidgetSelection(
     'follow-up completes',
   );
   await settled(true);
+  await checkLabels(0);
   await checkChoice(1);
 }
