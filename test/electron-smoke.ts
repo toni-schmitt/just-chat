@@ -34,6 +34,7 @@ import {
   type ConversationRecord,
   type PublicState,
 } from '../src/shared/models.ts';
+import { formattedReply, poem, program } from './answer-fixture.ts';
 import { checkAttachments, checkBlockedDownload } from './attachment-check.ts';
 import { COMPOSER_PROGRESS_SCRIPT, composerProgressSchema } from './claude-sailfish.ts';
 import {
@@ -516,6 +517,263 @@ async function checkRepeatedReplyControls({
   );
   assert.deepEqual(Object.keys(session.liveKeys), ['5']);
   assert.deepEqual((await archive.get(id)).messages, complete);
+}
+
+async function checkAnswerFormat(
+  provider: ProviderId,
+  { dispatch, current, historyView, shellContents, developmentRoot }: SmokeContext,
+): Promise<void> {
+  await dispatch('new', { provider });
+  const session = current();
+  assert.ok(session);
+  const {
+    contents,
+    record: { id },
+  } = session;
+  await until(
+    () => session.verified && session.composerReady,
+    `${provider} opens before checking formatting`,
+  );
+  const question = '<div data-message-author-role="user">Write a poem and a program.</div>';
+  await evalVoid(
+    contents,
+    `document.querySelector('#messages').innerHTML = ${JSON.stringify(question + formattedReply(provider))}`,
+  );
+  await until(() => session.record.messages.length === 2, `${provider} receives the program`);
+  assert.equal(await evalString(contents, "document.querySelector('#messages p').innerText"), poem);
+  const checkBody = async (selector: string): Promise<void> => {
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `document.querySelector('${selector} .answer-body p')?.checkVisibility()`,
+        ),
+      `${provider} shows the poem in ${selector}`,
+    );
+    const body = await evalSchema(
+      shellContents,
+      `(() => {
+      const answer = document.querySelector('${selector} .answer-body');
+      const p = answer.querySelector('p');
+      return [
+        p.innerText,
+        String(Math.round(p.getBoundingClientRect().height / parseFloat(getComputedStyle(p).lineHeight))),
+        answer.querySelectorAll('p')[1]?.innerText ?? '',
+        answer.querySelector('.chat-code-head')?.firstChild?.textContent.toLowerCase() ?? '',
+        answer.querySelector('.chat-code pre')?.innerText ?? '',
+        String(answer.innerText.match(/python/gi)?.length),
+        String(answer.querySelectorAll('pre').length),
+      ];
+    })()`,
+      stringArraySchema,
+    );
+    assert.deepEqual(
+      body,
+      [poem, '4', 'One line\nNext line', 'python', program, '1', '1'],
+      `${provider} in ${selector}`,
+    );
+  };
+  await checkBody('.chat-thread');
+  const copied = await evalSchema(
+    shellContents,
+    `(() => {
+    const values = [];
+    const clipboard = navigator.clipboard;
+    const write = clipboard.writeText;
+    try {
+      clipboard.writeText = async value => values.push(value);
+      document.querySelector('.chat-code .chat-copy').click();
+      document.querySelector('.answer-actions .chat-copy').click();
+      return values;
+    } finally { clipboard.writeText = write; }
+  })()`,
+    stringArraySchema,
+  );
+  assert.equal(copied[0], program);
+  const saved = await dispatch('read', { id });
+  const answer = saved.messages[1]?.content;
+  assert.ok(answer && answer.includes(poem) && answer.includes(program));
+  assert.equal(copied[1], answer);
+  const filePath = path.join(developmentRoot, `${provider}.md`);
+  const save = dialog.showSaveDialog.bind(dialog);
+  try {
+    dialog.showSaveDialog = () => Promise.resolve({ canceled: false, filePath });
+    await dispatch('export', { id });
+    assert.ok((await readFile(filePath, 'utf8')).includes(answer));
+  } finally {
+    dialog.showSaveDialog = save;
+  }
+  // A real control in the same response switches the whole reply to the
+  // inline view. Its projected code must still use the same lines.
+  await evalVoid(
+    contents,
+    `(() => {
+      const button = document.createElement('button');
+      button.id = 'show-example';
+      button.textContent = 'Show example';
+      button.onclick = () => { button.textContent = 'Example shown'; };
+      document.querySelector('#messages').lastElementChild.append(button);
+    })()`,
+  );
+  const root = "document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot";
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        `${root}?.querySelector('.jc-code pre')?.innerText === ${JSON.stringify(program)}
+            && ${root}.querySelector('.jc-code-lang')?.textContent.toLowerCase() === 'python'
+            && ${root}.textContent.match(/python/gi)?.length === 1`,
+      ),
+    `${provider} keeps the program and one language label alongside the inline control`,
+  );
+  await evalVoid(shellContents, `${root}.querySelector('#show-example').click()`);
+  await until(
+    () =>
+      evalBool(contents, "document.querySelector('#show-example').textContent === 'Example shown'"),
+    `${provider} inline control still works`,
+  );
+  await evalVoid(shellContents, "document.querySelector('#history-toggle').click()");
+  const row = `.history-row[data-id="${id}"]`;
+  await until(() => {
+    const history = historyView();
+    return (
+      history !== null &&
+      history.getVisible() &&
+      evalBool(history.webContents, `Boolean(document.querySelector('${row}'))`)
+    );
+  }, 'the saved reply is available in History');
+  const history = historyView();
+  assert.ok(history);
+  await evalVoid(history.webContents, `document.querySelector('${row}').click()`);
+  await checkBody('.transcript');
+  await dispatch('resume', { id });
+  await until(
+    () => Boolean(current()?.verified && current()?.baseline.length),
+    'continue the saved chat',
+  );
+  await checkBody('.chat-thread');
+}
+
+async function checkChatGPTProgress({
+  dispatch,
+  current,
+  archive,
+  shellContents,
+}: SmokeContext): Promise<void> {
+  await dispatch('new', { provider: CHATGPT_ID });
+  const session = current();
+  assert.ok(session);
+  const {
+    contents,
+    record: { id },
+  } = session;
+  await until(() => session.verified && session.composerReady, 'ChatGPT is ready to stream');
+  await evalVoid(contents, "window.fixtureSplit = true; window.fixtureReply = 'Red and blue.'");
+  await dispatch('send', { id, text: 'List two colors.' });
+  await until(() => session.generating && !session.delivery, 'ChatGPT acknowledges the question');
+  await evalVoid(
+    contents,
+    `(() => {
+    window.streamReply('Checked spelling');
+    document.querySelector('[data-markdown-text-style]').parentElement.dataset.testid = 'thinking-status';
+  })()`,
+  );
+  await until(() => session.activity === 'Checked spelling', 'the task title appears as progress');
+  assert.deepEqual(
+    session.record.messages.map(m => m.content),
+    ['List two colors.'],
+  );
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        "document.querySelector('.reply-activity.active .current-task')?.textContent === 'Checked spelling' && document.querySelector('#reply-state').textContent !== 'Reply complete'",
+      ),
+    'progress stays separate from the reply',
+  );
+  await evalVoid(
+    contents,
+    "window.streamReply('Reviewed the list', 'Counted colors', 'Red and blue.')",
+  );
+  await until(
+    () => session.record.messages.at(-1)?.content === 'Red and blue.',
+    'the reply streams',
+  );
+  await session.pending;
+  // These blocks have no status marker. Keep them until a final body
+  // arrives because they can also be separate paragraphs of the answer.
+  const streamed = ['List two colors.', 'Reviewed the list', 'Counted colors', 'Red and blue.'];
+  assert.deepEqual(
+    session.record.messages.map(m => m.content),
+    streamed,
+  );
+  assert.deepEqual(
+    (await archive.get(id)).messages.map(m => m.content),
+    streamed,
+  );
+  // The next prompt arrives in the same redraw as the final body. ChatGPT
+  // leaves the earlier blocks beside it until the next response finishes.
+  await evalVoid(
+    contents,
+    `(() => {
+    const turn = document.querySelector('[data-talvt-turn-state]');
+    const fragments = [...turn.children].slice(1);
+    document.querySelector('[aria-label="Stop generating"]').remove();
+    document.querySelector('[aria-label="Send message"]').onclick = () => {
+      const input = document.querySelector('#prompt-textarea');
+      window.finishReply();
+      turn.prepend(...fragments);
+      const next = document.createElement('div');
+      next.dataset.talvtTurnState = '';
+      const question = document.createElement('div');
+      question.dataset.userMessageBubble = '';
+      question.textContent = input.value;
+      input.value = '';
+      next.append(question);
+      turn.after(next);
+    };
+  })()`,
+  );
+  await until(() => !session.generating, 'ChatGPT accepts another question before the redraw');
+  await dispatch('send', { id, text: 'Repeat the answer.' });
+  await until(
+    () => session.record.messages.at(-1)?.content === 'Repeat the answer.',
+    'the next prompt appears',
+  );
+  const expected = ['List two colors.', 'Red and blue.', 'Repeat the answer.'];
+  assert.equal(session.delivery, null, 'the follow-up was delivered after progress disappeared');
+  assert.equal(session.lastSubmittedStart, 2);
+  assert.deepEqual(
+    session.record.messages.map(m => m.content),
+    expected,
+  );
+  await evalVoid(
+    contents,
+    `(() => {
+    document.querySelectorAll('[data-markdown-text-style]').forEach(block => block.parentElement.remove());
+    document.querySelector('#messages').lastElementChild.append(document.querySelector('[data-response-body]').cloneNode(true));
+  })()`,
+  );
+  expected.push('Red and blue.');
+  await until(() => Boolean(session.liveKeys[3]), 'both identical replies have live controls');
+  assert.ok(session.liveKeys[1]);
+  assert.notEqual(session.liveKeys[1], session.liveKeys[3]);
+  assert.deepEqual(
+    (await dispatch('read', { id })).messages.map(m => m.content),
+    expected,
+  );
+  assert.deepEqual(
+    (await archive.get(id)).messages.map(m => m.content),
+    expected,
+  );
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        "document.querySelectorAll('.chat-turn.assistant').length === 2 && document.querySelectorAll('.answer-actions button:not(.chat-copy)').length === 2 && document.querySelector('#reply-state').textContent === 'Reply complete'",
+      ),
+    'both finished replies appear once in Unified view',
+  );
 }
 
 async function checkSavedRepeat({
@@ -1299,6 +1557,8 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   await checkRepeatedReplyControls({ dispatch, current, archive });
   await checkSavedRepeat({ dispatch, current });
   results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');
+  await checkChatGPTProgress(context);
+  for (const provider of PROVIDER_IDS) await checkAnswerFormat(provider, context);
   for (const provider of [CHATGPT_ID, MISTRAL_ID, GEMINI_ID, CLAUDE_ID]) {
     await checkReload(provider, { dispatch, current, state, archive, shellContents });
     results.push(`${provider} shows and saves repeated questions and replies once after reload.`);
@@ -4492,7 +4752,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       assert.deepEqual(
         await evalSchema(
           shellContents,
-          `[...document.querySelectorAll('.chat-turn .transcript-text')].map(el => el.textContent)`,
+          `[...document.querySelectorAll('.chat-turn :is(.transcript-text,.answer-body)')].map(el => el.innerText)`,
           stringArraySchema,
         ),
         expected,

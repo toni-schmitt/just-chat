@@ -739,6 +739,55 @@ export function alignSessionMessages(
   return rows;
 }
 
+// ChatGPT replaces several streamed blocks with one body. A follow-up can
+// arrive in that same snapshot, so the finished reply may be in the middle.
+// Keep the original row indices for live controls and the save acknowledgement.
+export function chatGPTReplyRows(
+  rows: SnapshotRow[],
+  previous: readonly ChatMessage[],
+  previousKeys: readonly (string | null)[],
+  source: readonly SnapshotMessage[],
+  anchor?: number,
+): { rows: SnapshotRow[]; removed: number[] } {
+  const positions = uniquePositions(previousKeys);
+  const fragments = new Set<number>();
+  for (const row of rows) {
+    if (!('source' in row)) continue;
+    const reply = source[row.source];
+    const prompt = source[row.source - 1];
+    if (
+      reply?.role !== 'assistant' ||
+      !reply.completeTurn ||
+      prompt?.role === 'assistant' ||
+      source[row.source + 1]?.role === 'assistant'
+    )
+      continue;
+    // The final body can reuse the first or the last block's ID, or get
+    // a new ID. Only a known prompt or reply can identify a noncontiguous turn.
+    const promptAt = prompt?.turnKey ? positions.get(prompt.turnKey) : undefined;
+    const replyAt = reply.turnKey ? positions.get(reply.turnKey) : undefined;
+    const start =
+      anchor !== undefined
+        ? anchor + row.source
+        : typeof promptAt === 'number'
+          ? promptAt + 1
+          : replyAt;
+    if (typeof start !== 'number' || previous[start]?.role !== 'assistant') continue;
+    let end = start + 1;
+    while (previous[end]?.role === 'assistant') end++;
+    if (end === start + 1 || (typeof replyAt === 'number' && (replyAt < start || replyAt >= end)))
+      continue;
+    for (let i = start; i < end; i++) fragments.add(i);
+  }
+  const removed: number[] = [];
+  const kept = rows.filter(row => {
+    if ('source' in row || !fragments.has(row.previous)) return true;
+    removed.push(row.previous);
+    return false;
+  });
+  return { rows: kept, removed };
+}
+
 export function mergeSessionMessages(
   previous: readonly ChatMessage[],
   snapshot: readonly SnapshotMessage[],
