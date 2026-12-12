@@ -674,10 +674,18 @@ async function checkAnswerFormat(
   await checkBody('.transcript');
   await dispatch('resume', { id });
   await until(
-    () => Boolean(current()?.verified && current()?.baseline.length),
+    () =>
+      Boolean(current()?.verified && current()?.baseline.length) &&
+      evalBool(shellContents, 'document.querySelector(".saved-copy > summary")?.checkVisibility()'),
     'continue the saved chat',
   );
-  await checkBody('.chat-thread');
+  await evalVoid(shellContents, 'document.querySelector(".saved-copy > summary").click()');
+  await checkBody('.chat-thread .saved-copy');
+  assert.equal(
+    await evalString(shellContents, 'document.querySelector("#context-count").value'),
+    '0',
+    'reading the saved reply does not include it in the new chat',
+  );
 }
 
 async function checkChatGPTProgress({
