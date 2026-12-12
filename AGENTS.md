@@ -38,7 +38,7 @@ Run targeted regression tests locally. For changes that affect a provider, also 
 
 ### Full suite on GitHub Actions
 
-[GitHub Actions](.github/workflows/ci.yml) runs the full suite on each pull request. Those runs satisfy the full verification requirement. You can push without repeating the full suite locally.
+The [pull request workflow](.github/workflows/ci.yml) runs all three commands below. A passing run counts as full verification for that revision. You can push a pull request branch without running the full suite locally.
 
 1. `npm run check` — Runs `npm run build`, `tsc -b`, `eslint . --max-warnings 0`, `prettier --check .`, and `knip`.
 2. `npm test` — Runs unit, privacy, archive, storage, and Electron security/IPC schema tests via `node --test test/*.test.ts`.
