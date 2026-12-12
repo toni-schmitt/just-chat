@@ -55,6 +55,7 @@ import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fi
 import { checkProviderOverlay } from './provider-overlays.ts';
 import { checkFileAndDiagram } from './provider-ui.ts';
 import { checkWidgetHandoff } from './widget-check.ts';
+import { checkWidgetSelection } from './widget-selection.ts';
 
 export function fixture(provider: ProviderId, signingIn = false): string {
   if (signingIn) {
@@ -4268,6 +4269,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   await checkSavedRepeat({ dispatch, current });
   results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');
   await checkChatGPTProgress(context);
+  for (const provider of PROVIDER_IDS) await checkWidgetSelection(provider, context, until);
   for (const provider of PROVIDER_IDS) await checkAnswerFormat(provider, context);
   for (const provider of [CHATGPT_ID, MISTRAL_ID, GEMINI_ID, CLAUDE_ID]) {
     if (provider === CLAUDE_ID || provider === CHATGPT_ID)

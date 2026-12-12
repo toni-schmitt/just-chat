@@ -336,6 +336,18 @@ export function themeAnswer(
       if (!isHTMLElement(el)) continue;
       colored.delete(el);
       const style = view.getComputedStyle(el);
+      // A generated drawing can use neutral fills for its frame and a
+      // parent selector for its current choice. Recoloring those buttons
+      // makes both look idle, especially on returning from Original view.
+      if (
+        root.localName === 'body' &&
+        (el.closest(
+          ':is(button,[role=button]):not([aria-pressed],[aria-selected],[aria-checked],[role=switch])',
+        ) ||
+          (!el.textContent.trim() && !el.matches(buttonsSelector)))
+      ) {
+        continue;
+      }
       const bg = color(style.backgroundColor);
       const fg = color(style.color);
       const control = controlState(el);
