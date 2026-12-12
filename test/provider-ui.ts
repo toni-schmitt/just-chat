@@ -1146,11 +1146,19 @@ async function checkComposerControlsAndLimits(
       paintModel();
       let openPop = null;
       function closePop() {
-        openPop?.remove(); openPop = null;
+        if (openPop && box.dataset.delayClose) {
+          const leaving = openPop;
+          leaving.dataset.state = 'closed';
+          leaving.inert = true;
+          setTimeout(() => leaving.remove(), 1150);
+        } else openPop?.remove();
+        openPop = null;
         mBtn.setAttribute('aria-expanded', 'false');
         eBtn.setAttribute('aria-expanded', 'false');
       }
       mBtn.onclick = () => {
+        box.dataset.modelClicks = String(Number(box.dataset.modelClicks || 0) + 1);
+        if (document.querySelector('[data-owner="model"][data-state="closed"]')) return;
         if (openPop && openPop.dataset.owner === 'model') { closePop(); return; }
         closePop();
         mBtn.setAttribute('aria-expanded', 'true');
@@ -1237,6 +1245,81 @@ async function checkComposerControlsAndLimits(
       `${provider} opens the model menu`,
     );
   };
+  if (provider === MISTRAL_ID) {
+    await evalVoid(
+      guest,
+      `document.querySelector('#jc-controls-fixture').dataset.delayClose = 'true';
+       document.querySelector('#jc-fix-effort').hidden = true;`,
+    );
+    await until(
+      () =>
+        evalBool(shell, `!document.querySelector('.composer-pill[data-control-kind="effort"]')`),
+      'Mistral shows only the model picker',
+    );
+    await openMenu();
+    assert.ok(
+      await evalBool(
+        shell,
+        `(() => {
+          const button = ${modelButton};
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+          if (!document.activeElement.matches('.composer-option:enabled')) return false;
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+          return document.activeElement === button && document.querySelector('.composer-menu').hidden;
+        })()`,
+      ),
+      'Escape returns focus to the Mistral model button',
+    );
+    await new Promise(resolve => setTimeout(resolve, 230));
+    assert.ok(
+      await evalBool(
+        guest,
+        `Boolean(document.querySelector('[data-owner="model"][data-state="closed"]'))`,
+      ),
+      'the previous provider popup is still closing',
+    );
+    await evalVoid(
+      guest,
+      "delete document.querySelector('#jc-controls-fixture').dataset.delayClose",
+    );
+    await evalVoid(
+      shell,
+      `(() => {
+        const button = ${modelButton};
+        button.focus();
+        button.click(); button.click(); button.click();
+      })()`,
+    );
+    await until(
+      () =>
+        evalBool(
+          shell,
+          `${modelButton}.getAttribute('aria-expanded') === 'true' && !${modelButton}.disabled &&
+           !document.querySelector('.composer-menu').hidden &&
+           document.querySelectorAll('.composer-option:enabled').length === 2`,
+        ),
+      'Mistral keeps both choices after a rapid open, close and reopen during dismissal',
+      8500,
+    );
+    assert.equal(
+      await evalString(guest, "document.querySelector('#jc-controls-fixture').dataset.modelClicks"),
+      '2',
+      'the three clicks trigger just one new read after the old menu closes',
+    );
+    await evalVoid(
+      shell,
+      "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))",
+    );
+    await evalVoid(guest, "document.querySelector('#jc-fix-effort').hidden = false");
+    await until(
+      () =>
+        evalBool(
+          shell,
+          `Boolean(document.querySelector('.composer-pill[data-control-kind="effort"]'))`,
+        ),
+      'Mistral restores the effort toggle before the next menu read',
+    );
+  }
   await evalVoid(guest, "document.querySelector('#jc-controls-fixture').dataset.hold = 'true'");
   await evalVoid(shell, `${modelButton}.click()`);
   await until(

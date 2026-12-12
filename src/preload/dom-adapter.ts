@@ -2509,6 +2509,18 @@ export function createAdapter(
   }
 
   const menuTick = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 40));
+  let dismissedMenu = new WeakSet<Element>();
+  let dismissalDeadline = 0;
+
+  async function waitForMenuDismissal(): Promise<void> {
+    // Mistral can ignore a new open while the previous menu is animating out.
+    // Wait only on a popup we closed, and bound the wait for menus kept mounted.
+    if (Date.now() >= dismissalDeadline) return;
+    const previous = queryPopups().filter(popup => dismissedMenu.has(popup));
+    const closing = (): boolean =>
+      previous.some(popup => popup.isConnected && !popup.hasAttribute('hidden'));
+    while (Date.now() < dismissalDeadline && closing()) await menuTick();
+  }
 
   function menuRows(popups: Element[]): Element[] {
     return popups.flatMap(popup =>
@@ -2544,6 +2556,10 @@ export function createAdapter(
   async function closeControlMenu(trigger: Element, popups: Element[]): Promise<void> {
     const open = (): boolean =>
       trigger.isConnected && trigger.getAttribute('aria-expanded') === 'true';
+    if (provider === MISTRAL_ID && popups.length) {
+      dismissedMenu = new WeakSet(popups);
+      dismissalDeadline = Date.now() + 1200;
+    }
     for (const popup of [...popups].reverse()) {
       if (popup.isConnected && menuVisible(popup)) menuKey(popup, 'Escape');
     }
@@ -2692,6 +2708,8 @@ export function createAdapter(
     let popups = await openControlMenu(trigger);
     if (!popups.length) {
       await closeControlMenu(trigger, popups);
+      // Some providers remove the popup before the trigger accepts another click.
+      while (Date.now() < dismissalDeadline) await menuTick();
       if (canUseMenu(trigger)) popups = await openControlMenu(trigger);
     }
     try {
@@ -2720,6 +2738,7 @@ export function createAdapter(
   }
 
   async function readControlOptions(kind: ComposerControlKind): Promise<ComposerControlOption[]> {
+    if (provider === MISTRAL_ID) await waitForMenuDismissal();
     if (!privateState().verified) throw new Error('Private mode is not verified.');
     if (generating()) throw new Error('Wait for the current reply to finish.');
     const direct = findControlTrigger(kind);
@@ -2763,6 +2782,7 @@ export function createAdapter(
   }
 
   async function selectControl(kind: ComposerControlKind, targetLabel: string): Promise<boolean> {
+    if (provider === MISTRAL_ID) await waitForMenuDismissal();
     if (!privateState().verified) throw new Error('Private mode is not verified.');
     if (generating()) throw new Error('Wait for the current reply to finish.');
     const direct = findControlTrigger(kind);

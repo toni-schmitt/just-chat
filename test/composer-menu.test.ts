@@ -326,6 +326,23 @@ void test('Mistral exposes only modes, detects a refused choice and recovers whe
   );
 });
 
+void test('Mistral retries a dismissed picker when its trigger is still ignoring clicks', async () => {
+  let readyAt = 0;
+  const { adapter } = picker(MISTRAL_ID, 'Fast', (menu, button) => {
+    if (Date.now() < readyAt) {
+      button.setAttribute('aria-expanded', 'false');
+      menu.hidden = true;
+      return;
+    }
+    menu.innerHTML = '<div role="menuitem">Fast</div>';
+    if (readyAt) menu.innerHTML += '<div role="menuitem">Think</div>';
+    else readyAt = Date.now() + 1100;
+  });
+  const modes = async () => (await adapter.readControlOptions('model')).map(row => row.label);
+  assert.deepEqual(await modes(), ['Fast']);
+  assert.deepEqual(await modes(), ['Fast', 'Think']);
+});
+
 void test('A menu can mask the page for screen readers, but removing the private marker blocks a choice', async () => {
   let removeMarker = false;
   const { adapter, document, trigger } = picker(MISTRAL_ID, 'Fast', (menu, button) => {
