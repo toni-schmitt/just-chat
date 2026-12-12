@@ -236,6 +236,51 @@ void test('Gemini can collapse prose list indentation only when every item and t
   }
 });
 
+void test('Mistral can escape both backticks in a separately matched question', () => {
+  const saved = [
+    { role: 'user', content: 'Give a short greeting.' },
+    { role: 'assistant', content: 'Apple\n\n3. Banana\n   - Yellow' },
+  ] as const;
+  const quote = [
+    'Earlier conversation (quoted for context)',
+    '\\> You: Give a short greeting.',
+    '\\> Assistant: Apple',
+    '\\> ',
+    '\\> 3. Banana',
+    '\\>    - Yellow',
+    'My new message',
+    '',
+  ].join('\n\n');
+  for (const code of ['x', 'x  y']) {
+    const question = 'Keep `' + code + '` intact. Reply only DONE.';
+    const text = savedContext(saved, 2) + question;
+    const continuation = { text, count: 2, question };
+    const escaped = quote + 'Keep \\`' + code + '\\` intact. Reply only DONE.';
+    for (const content of [
+      escaped,
+      quote + question,
+      escaped.replace('Yellow', 'Red'),
+      escaped.replace('3. Banana', '2. Banana'),
+      escaped.replace('`x', '`z'),
+      escaped.replace('\\`x', '`x'),
+      escaped.replace('DONE.', 'DONE!'),
+      escaped.replace('`x', '` x'),
+      ...(code === 'x  y' ? [escaped.replace('x  y', 'x y')] : []),
+    ]) {
+      const verified = content === escaped || content === quote + question;
+      const row = { role: 'user', turnKey: 'first', content } as const;
+      const messages = [{ ...row }];
+      restoreSubmittedText(messages, new Map(), continuation, [], [], continuation);
+      assert.equal(messages[0]?.content, verified ? text : content);
+      assert.deepEqual(mergeSnapshot(saved, [row], continuation).at(-1), {
+        role: 'user',
+        content: verified ? question : content,
+        includedMessages: verified ? 2 : 0,
+      });
+    }
+  }
+});
+
 void test('list-shaped lines inside code must keep their indentation', () => {
   const saved = [
     { role: 'assistant', content: 'Apple\n\n```text\n3. Banana\n   - Yellow\n```' },

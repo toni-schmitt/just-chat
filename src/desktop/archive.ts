@@ -150,7 +150,7 @@ export interface Continuation {
 }
 
 // These layouts only identify the quoted part of a known continuation.
-// Always check the new question with the same matcher as a standalone prompt.
+// Check the new question separately from any changes to the quoted history.
 function matchesReflowedContext(echo: string, { text, question }: Continuation): boolean {
   const prefix = text.slice(0, -question.length);
   const matches = (quote: string): boolean =>
@@ -158,7 +158,10 @@ function matchesReflowedContext(echo: string, { text, question }: Continuation):
 
   // Mistral escapes the quote marks and backticks and separates paragraphs.
   if (echo.includes('\n\n\\> ')) {
-    return matches(prefix.replace(/^>|`/gm, '\\$&').replaceAll('\n', '\n\n'));
+    const quote = prefix.replace(/^>|`/gm, '\\$&').replaceAll('\n', '\n\n');
+    if (!echo.startsWith(quote)) return false;
+    const tail = echo.slice(quote.length);
+    return tail === question || tail === question.replaceAll('`', '\\`');
   }
   // Inline code in the question also disables whitespace folding for the full prompt.
   if (!text.includes('`')) return false;
