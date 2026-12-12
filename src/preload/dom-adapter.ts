@@ -2789,7 +2789,10 @@ export function createAdapter(
       controls.some(control => control.querySelector('svg')) &&
       spans.every(
         span =>
-          !span.textContent || (visible(span) && span.checkVisibility({ opacityProperty: true })),
+          !span.textContent ||
+          (visible(span) &&
+            hasCheckVisibility(span) &&
+            span.checkVisibility({ opacityProperty: true })),
       )
     ) {
       return { text: input.textContent, decorated: true };
