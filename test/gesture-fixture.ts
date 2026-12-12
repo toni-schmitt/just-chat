@@ -53,7 +53,7 @@ export async function checkGestureFixture(context: SmokeContext, until: UntilFn)
   await until(() => !gestureReplyIssue(state().current), 'finished reply with a live result');
   await evalVoid(guest, 'setTimeout(window.showGuide, 250)');
   // The first click changes only aria-pressed. The visible status must change too.
-  await assert.rejects(checkGesture(context, 3000), /did not change the gesture status/);
+  await assert.rejects(checkGesture(context, 10000), /did not change the gesture status/);
   assert.ok(
     await evalBool(
       guest,
