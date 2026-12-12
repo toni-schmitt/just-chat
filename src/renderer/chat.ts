@@ -227,7 +227,7 @@ interface ActivityEntry {
 
 interface OpenControlMenu {
   readonly kind: ComposerControlKind;
-  button: HTMLButtonElement;
+  readonly button: HTMLButtonElement;
   readonly seq: number;
 }
 
@@ -588,7 +588,12 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       const previous = pendingRead;
       const read = async () => {
         if (previous) await previous.options.catch(() => undefined);
-        if (session !== sessionId || !button.isConnected || button.disabled) return { options: [] };
+        if (
+          session !== sessionId ||
+          !button.isConnected ||
+          button.matches(':disabled, [aria-disabled="true"]')
+        )
+          return { options: [] };
         return window.justChat.invoke('control-options', { id, kind });
       };
       pendingRead = { kind, options: read() };
@@ -624,19 +629,34 @@ export function createChat(invoke: JustChatInvoke): ChatController {
               ? [{ kind: 'model', label: 'Model', disabled: true, controlType: 'menu' }]
               : [];
     const locked = replying || !chat.verified || controlBusy || separate;
-    if (locked || !list.some(item => item.kind === openMenu?.kind && !item.disabled))
+    if (
+      locked ||
+      !list.some(
+        item => item.kind === openMenu?.kind && item.controlType === 'menu' && !item.disabled,
+      )
+    )
       closeControlMenu();
     const sig = JSON.stringify([list, locked, replying]);
     if (sig === controlsSig) return;
     controlsSig = sig;
     host.hidden = !list.length;
-    host.replaceChildren();
+    // Keep each button mounted so a native label change or reply ending preserves focus.
+    for (const button of host.querySelectorAll('button')) {
+      if (!list.some(control => control.kind === button.dataset['controlKind'])) button.remove();
+    }
     for (const control of list) {
-      const btn = createEl('button', 'composer-pill');
-      btn.type = 'button';
-      btn.dataset['controlKind'] = control.kind;
+      const current = host.querySelector(`button[data-control-kind="${control.kind}"]`);
+      const btn =
+        current instanceof HTMLButtonElement ? current : createEl('button', 'composer-pill');
+      if (!btn.isConnected) {
+        btn.type = 'button';
+        btn.dataset['controlKind'] = control.kind;
+        if (control.kind === 'model') host.prepend(btn);
+        else host.append(btn);
+      }
+      btn.disabled = !replying && (locked || control.disabled);
       if (replying) btn.setAttribute('aria-disabled', 'true');
-      else btn.disabled = locked || control.disabled;
+      else btn.removeAttribute('aria-disabled');
       const labelPrefix = control.kind === 'model' ? 'Model' : 'Thinking';
       const name = control.label === labelPrefix ? labelPrefix : `${labelPrefix}: ${control.label}`;
       const reason = replying
@@ -646,6 +666,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
           : '';
       btn.title = reason ? `${name}. ${reason}` : name;
       btn.setAttribute('aria-label', btn.title);
+      btn.replaceChildren();
       if (control.kind === 'effort') {
         const ico = createEl('span', 'composer-pill-icon');
         ico.setAttribute('aria-hidden', 'true');
@@ -654,15 +675,16 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       }
       btn.append(createEl('span', 'composer-pill-label', control.label));
       if (control.controlType === 'toggle') {
+        btn.removeAttribute('aria-haspopup');
+        btn.removeAttribute('aria-expanded');
         btn.setAttribute('aria-pressed', String(control.active));
         btn.onclick = () => {
           if (!replying) void chooseControl(control.kind, control.label);
         };
       } else {
+        btn.removeAttribute('aria-pressed');
         btn.setAttribute('aria-haspopup', 'menu');
-        const isOpen = openMenu?.kind === control.kind;
-        btn.setAttribute('aria-expanded', String(isOpen));
-        if (isOpen && openMenu) openMenu.button = btn;
+        btn.setAttribute('aria-expanded', String(openMenu?.kind === control.kind));
         const chev = createEl('span', 'composer-pill-icon');
         chev.setAttribute('aria-hidden', 'true');
         chev.innerHTML = chevronIconSVG;
@@ -671,7 +693,6 @@ export function createChat(invoke: JustChatInvoke): ChatController {
           if (!replying) void toggleControlMenu(control.kind, btn);
         };
       }
-      host.append(btn);
     }
   }
 

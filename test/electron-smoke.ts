@@ -1375,9 +1375,10 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         shellContents,
         `(() => {
           const button = ${model};
+          window.focusedModel = button;
           button.focus();
           button.click();
-          return document.activeElement === button && button.getAttribute('aria-disabled') === 'true' &&
+          return document.activeElement === button && button.tabIndex === 0 && button.getAttribute('aria-disabled') === 'true' &&
             button.getAttribute('aria-label').includes('reply to finish') &&
             button.title.includes('reply to finish') && document.querySelector('.composer-menu').hidden;
         })()`,
@@ -1439,6 +1440,14 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         ),
       `${provider} reflects a native change during generation`,
     );
+    const sameModel = `${model} === window.focusedModel`;
+    assert.ok(
+      await evalBool(
+        shellContents,
+        `${sameModel} && document.activeElement === window.focusedModel`,
+      ),
+      `${provider} keeps keyboard focus on the same button when the model changes`,
+    );
     await until(async () => {
       if (!state().current?.generating) return false;
       const { visible, elapsed } = await readProgress();
@@ -1473,6 +1482,48 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       ),
       `${provider} unlocks the current model after the reply`,
     );
+    assert.ok(
+      await evalBool(
+        shellContents,
+        `${sameModel} && document.activeElement === window.focusedModel`,
+      ),
+      `${provider} keeps keyboard focus on the same button when the reply ends`,
+    );
+
+    // Repeat the provider transitions after the user moves focus back into the draft.
+    await evalVoid(
+      contents,
+      `document.body.insertAdjacentHTML('beforeend', '<button id="focus-stop" aria-label="Stop generating"></button>')`,
+    );
+    await until(
+      () => evalBool(shellContents, `${model}.getAttribute('aria-disabled') === 'true'`),
+      `${provider} locks the model again`,
+    );
+    await evalVoid(shellContents, "document.querySelector('#chat-draft').focus()");
+    await evalVoid(
+      contents,
+      `document.querySelector('#fixture-picker').textContent = ${JSON.stringify(initialModel)}`,
+    );
+    await until(
+      () => evalBool(shellContents, `${model}.textContent === ${JSON.stringify(initialModel)}`),
+      `${provider} changes the model while the draft has focus`,
+    );
+    const draftFocused = `${sameModel} && document.activeElement === document.querySelector('#chat-draft')`;
+    assert.ok(
+      await evalBool(shellContents, draftFocused),
+      `${provider} leaves focus in the draft after a model change`,
+    );
+    await evalVoid(contents, "document.querySelector('#focus-stop').remove()");
+    await until(
+      () =>
+        evalBool(shellContents, `!${model}.hasAttribute('aria-disabled') && !${model}.disabled`),
+      `${provider} unlocks the model again`,
+    );
+    assert.ok(
+      await evalBool(shellContents, draftFocused),
+      `${provider} leaves focus in the draft when the reply ends`,
+    );
+    await evalVoid(shellContents, 'delete window.focusedModel');
     await evalVoid(
       contents,
       "document.querySelector('#fixture-picker').remove(); delete window.fixtureDelay",
