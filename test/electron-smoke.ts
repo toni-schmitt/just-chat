@@ -172,6 +172,7 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         ? [...box.querySelectorAll('p[data-line]')].map(p => p.textContent).join('\\n')
         : (box.value ?? box.innerText);
       window.receivedGroups?.push([...box.querySelectorAll('[data-stretch]')].map(group => group.childElementCount));
+      window.receivedQuotes?.push(box.querySelectorAll('p > span[data-quote-mark]').length);
       window.received?.push(userText);
       const sharedTurn = isChatGPT && window.fixtureReply && !window.legacyTurns;
       const user = document.createElement(isGemini ? 'user-query' : 'div');
@@ -1834,6 +1835,7 @@ async function useClaudeParagraphs(contents: WebContents): Promise<void> {
     box.setAttribute('data-text-editor', '');
     box.style.cssText = 'display:flow-root;max-height:200px;overflow:auto;white-space:pre-wrap';
     window.receivedGroups = [];
+    window.receivedQuotes = [];
     // Chromium dispatches many input events during a single insertText command.
     let pending = false;
     box.addEventListener('input', () => {
@@ -1855,7 +1857,12 @@ async function useClaudeParagraphs(contents: WebContents): Promise<void> {
           const paragraph = document.createElement('p');
           paragraph.setAttribute('dir', 'auto');
           paragraph.setAttribute('data-line', '');
-          paragraph.append(line || document.createElement('br'));
+          if (line.startsWith('> ')) {
+            const marker = document.createElement('span');
+            marker.setAttribute('data-quote-mark', '');
+            marker.append(line.slice(0, 1));
+            paragraph.append(marker, line.slice(1));
+          } else paragraph.append(line || document.createElement('br'));
           group.append(paragraph);
         }
         box.append(group);
@@ -2117,6 +2124,10 @@ async function checkDrafts(
     ]);
     if (provider === CLAUDE_ID && count === 400) {
       assert.equal(await evalNumber(contents, 'window.receivedGroups[0].length'), 7);
+      assert.equal(
+        await evalNumber(contents, 'window.receivedQuotes[0]'),
+        added.split('\n').filter(line => line.startsWith('> ')).length,
+      );
     }
     await session.pending;
     const expected = [

@@ -2793,6 +2793,38 @@ export function createAdapter(
     );
   }
 
+  function claudeParagraphText(paragraph: Element): string | null {
+    const first = paragraph.firstChild;
+    if (!first) return null;
+    const rest = first.nextSibling;
+    if (!rest) {
+      if (isTextNode(first)) return first.data;
+      return editorBlock(first, 'br') ? '' : null;
+    }
+
+    // Claude wraps the leading > of a quoted line in its own inline marker.
+    if (
+      !isElement(first) ||
+      !first.matches('span[data-quote-mark]') ||
+      first.attributes.length !== 1 ||
+      first.childNodes.length !== 1 ||
+      !isTextNode(first.firstChild) ||
+      first.firstChild.data !== '>' ||
+      !isTextNode(rest) ||
+      rest.nextSibling
+    )
+      return null;
+    const style = win.getComputedStyle?.(first);
+    if (
+      style?.display !== 'inline' ||
+      style.visibility !== 'visible' ||
+      style.contentVisibility !== 'visible' ||
+      style.opacity !== '1'
+    )
+      return null;
+    return first.firstChild.data + rest.data;
+  }
+
   // Claude can leave whole groups of paragraphs out of innerText when they
   // scroll out of view. Each paragraph must still account for exactly one line.
   function claudeEditorText(input: Element): string | null {
@@ -2806,12 +2838,10 @@ export function createAdapter(
     for (const group of input.childNodes) {
       if (!editorBlock(group, 'div[data-stretch]') || !group.hasChildNodes()) return null;
       for (const paragraph of group.childNodes) {
-        if (!editorBlock(paragraph, 'p[data-line]') || paragraph.childNodes.length !== 1)
-          return null;
-        const child = paragraph.firstChild;
-        if (isTextNode(child) && !/[\r\n]/.test(child.data)) lines.push(child.data);
-        else if (child && editorBlock(child, 'br')) lines.push('');
-        else return null;
+        if (!editorBlock(paragraph, 'p[data-line]')) return null;
+        const line = claudeParagraphText(paragraph);
+        if (line === null || /[\r\n]/.test(line)) return null;
+        lines.push(line);
       }
     }
     return lines.join('\n');

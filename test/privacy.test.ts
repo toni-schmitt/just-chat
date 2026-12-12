@@ -1487,11 +1487,16 @@ function claudeParagraphEditor(draft: string, change?: (editor: Element) => void
   const editor = document.querySelector('.ProseMirror');
   const button = document.querySelector('button');
   assert.ok(editor instanceof window.HTMLElement && button);
+  const markerStyle = document.createElement('span').style;
+  markerStyle.display = 'inline';
+  markerStyle.visibility = 'visible';
+  markerStyle.contentVisibility = 'visible';
+  markerStyle.opacity = '1';
   const page = createAdapter(CLAUDE_ID, document, {
     ...adapterWindow(window),
     getComputedStyle: element => {
       assert.ok(element instanceof window.HTMLElement);
-      return element.style;
+      return element.matches('span[data-quote-mark]') ? markerStyle : element.style;
     },
   });
   const lines = () => [...editor.querySelectorAll('p')].map(p => p.textContent);
@@ -1514,7 +1519,12 @@ function claudeParagraphEditor(draft: string, change?: (editor: Element) => void
           const p = document.createElement('p');
           p.setAttribute('dir', 'auto');
           p.setAttribute('data-line', '');
-          p.append(line || document.createElement('br'));
+          if (line.startsWith('> ')) {
+            const marker = document.createElement('span');
+            marker.setAttribute('data-quote-mark', '');
+            marker.append(line.slice(0, 1));
+            p.append(marker, line.slice(1));
+          } else p.append(line || document.createElement('br'));
           group.append(p);
         }
         editor.append(group);
@@ -1525,7 +1535,7 @@ function claudeParagraphEditor(draft: string, change?: (editor: Element) => void
   });
   const received: string[] = [];
   button.addEventListener('click', () => received.push(lines().join('\n')));
-  return { page, editor, received };
+  return { page, editor, received, markerStyle };
 }
 
 void test('Claude verifies all paragraphs when a long paste or saved conversation shows only its tail', async () => {
@@ -1547,12 +1557,69 @@ void test('Claude verifies all paragraphs when a long paste or saved conversatio
       [60, 64, 64, 64, 64, 64, draft === paste ? 21 : 23],
     );
     assert.equal(editor.querySelectorAll('p').length, draft === paste ? 401 : 403);
+    assert.equal(
+      editor.querySelectorAll('p > span[data-quote-mark]').length,
+      draft === paste ? 0 : 400,
+    );
     assert.equal(editor.querySelectorAll('br').length, 0);
     assert.equal(editor.textContent, draft.replaceAll('\n', ''));
     assert.equal(editor.innerText.split('\n').length, draft === paste ? 169 : 173);
     if (draft === paste) assert.equal(editor.innerText.length, 1273);
     assert.deepEqual(received, [draft]);
   }
+});
+
+void test('Claude rejects hidden, altered or ambiguous quote markers before clicking Send', async () => {
+  const draft = '> You: Text';
+  const cases: Record<string, (marker: Element, style: CSSStyleDeclaration) => void> = {
+    hidden: marker => {
+      marker.setAttribute('hidden', '');
+    },
+    editable: marker => {
+      marker.setAttribute('contenteditable', 'true');
+    },
+    missing: marker => {
+      marker.removeAttribute('data-quote-mark');
+    },
+    invisible: (_marker, style) => {
+      style.visibility = 'hidden';
+    },
+    transparent: (_marker, style) => {
+      style.opacity = '0';
+    },
+    block: (_marker, style) => {
+      style.display = 'block';
+    },
+    nested: marker => {
+      marker.innerHTML = '<i>&gt;</i>';
+    },
+    wrong: marker => {
+      marker.textContent = '<';
+    },
+    more: marker => {
+      marker.textContent = '> ';
+      assert.ok(marker.nextSibling);
+      marker.nextSibling.textContent = 'You: Text';
+    },
+    mixed: marker => {
+      marker.after(marker.ownerDocument.createElement('span'));
+    },
+    changed: marker => {
+      assert.ok(marker.nextSibling);
+      marker.nextSibling.textContent = ' You: Edited';
+    },
+  };
+  await Promise.all(
+    Object.entries(cases).map(async ([name, change]) => {
+      const { page, received, markerStyle } = claudeParagraphEditor(draft, editor => {
+        const marker = editor.querySelector('span');
+        assert.ok(marker);
+        change(marker, markerStyle);
+      });
+      await assert.rejects(page.send(draft, Date.now() + 30000), /full message/, name);
+      assert.deepEqual(received, [], name);
+    }),
+  );
 });
 
 void test('Claude keeps blank lines and spaces in a short grouped paste', async () => {
