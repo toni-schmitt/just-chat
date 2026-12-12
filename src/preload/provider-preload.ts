@@ -670,18 +670,9 @@ if (
   function mergeAcceptedFingerprints(
     previous: readonly string[],
     incoming: readonly string[],
-    offset?: number,
-    replaceCount?: number,
   ): string[] {
     if (!previous.length) return [...incoming];
     if (!incoming.length) return [...previous];
-    if (offset !== undefined && offset >= 0 && offset <= previous.length) {
-      const count = replaceCount ?? incoming.length;
-      const merged = [...previous.slice(0, offset), ...incoming, ...previous.slice(offset + count)];
-      return merged.length > MAX_CONVERSATION_MESSAGES
-        ? merged.slice(-MAX_CONVERSATION_MESSAGES)
-        : merged;
-    }
     const first = incoming[0];
     let best: { index: number; count: number } | null = null;
     for (let i = 0; i < previous.length; i++) {
@@ -798,6 +789,7 @@ if (
         baseState.verified && (activity ?? isGenerating) ? adapter.currentActivity(activity) : '';
       const state: ProviderStatePayload = {
         ...baseState,
+        pageIssue: navigator.onLine ? adapter.pageIssue() : 'offline',
         generating: isGenerating,
         ...(activityLabel ? { activity: activityLabel } : {}),
         accountChanged: baseState.verified && adapter.accountChanged(),
@@ -1071,7 +1063,7 @@ if (
   ipcRenderer.on(IPC_CHANNELS.providerSnapshotAccepted, (_event, rawAck: unknown) => {
     const parsed = providerSnapshotAcceptedPayloadSchema.safeParse(rawAck);
     if (!parsed.success) return;
-    const { routeKey, seq, recordId, offset, replaceCount, rows } = parsed.data;
+    const { routeKey, seq, recordId, rows } = parsed.data;
     const pending = pendingSnapshots.get(seq);
     for (const [key, entry] of pendingSnapshots.entries()) {
       if (key <= seq && entry.routeKey === routeKey) pendingSnapshots.delete(key);
@@ -1094,7 +1086,7 @@ if (
               : (existing?.messages[row.previous] ?? ''),
           )
         : existing
-          ? mergeAcceptedFingerprints(existing.messages, pending.messages, offset, replaceCount)
+          ? mergeAcceptedFingerprints(existing.messages, pending.messages)
           : pending.messages,
       turnKeys: mergedTurnKeys,
       assistantTexts: mergedAssistantTexts,
@@ -1127,6 +1119,8 @@ if (
   });
 
   window.addEventListener('DOMContentLoaded', () => {
+    window.addEventListener('offline', () => report(false));
+    window.addEventListener('online', () => report(false));
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
       if (resultNode?.isConnected) {
         layoutSignature = undefined;

@@ -5,6 +5,7 @@ import {
   type ChatMessage,
   type ComposerControl,
   type ConversationRecord,
+  type PageIssue,
   type PanelMode,
   type ProviderOverlay,
   type PublicState,
@@ -14,7 +15,7 @@ import { type DownloadedPreview } from './downloaded-preview.ts';
 
 export interface ActiveDelivery {
   readonly text: string;
-  readonly start: number;
+  start: number;
   retry?: EchoRetryState;
   commandDone?: boolean;
   missing?: boolean;
@@ -29,8 +30,6 @@ export interface SnapshotAckTarget {
   readonly seq: number;
   readonly recordId: ConversationId;
   readonly documentVersion: number;
-  readonly offset?: number;
-  readonly replaceCount?: number;
   readonly rows?: readonly SnapshotRow[];
 }
 
@@ -54,6 +53,7 @@ interface ActiveFlushState {
 export interface StaleRouteEntry {
   readonly originRouteKey: string | null;
   readonly transcript: readonly (readonly [string, string])[];
+  readonly endsInFailedPrompt: boolean;
 }
 
 export interface StaleTurnKeyEntry {
@@ -110,6 +110,9 @@ export interface LiveSession {
   pendingNavigation: boolean;
   signInNavigation: boolean;
   crashed: boolean;
+  pageIssue: PageIssue | 'load';
+  requestIssue: '' | 'connection' | 'blocked' | 'retry';
+  readonly sendRequests: Set<number>;
   evidence: string;
   loading: boolean;
   savedAt: string | null;

@@ -1,8 +1,10 @@
 import { type AnswerFormatElement, type AnswerFormatNode } from '../shared/answer-format.ts';
 import { firstNonEmpty } from '../shared/strings.ts';
+import { codeLanguage, type CodeBlock } from './code-block.ts';
 import {
   getElementInnerText,
   isElement,
+  isHTMLElement,
   isHTMLAnchorElement,
   isHTMLIFrameElement,
   isTextNode,
@@ -28,7 +30,8 @@ const skipSelector =
 export function readAnswer(
   root: AnswerRootLike,
   tags: ReadonlySet<string>,
-  omit?: ReadonlySet<Element>,
+  omit: ReadonlySet<Element>,
+  blocks: ReadonlyMap<Element, CodeBlock>,
   budget: { remaining: number } = { remaining: 11000 },
 ): AnswerFormatNode[] | null {
   const chunks: AnswerFormatNode[] = [];
@@ -41,12 +44,36 @@ export function readAnswer(
         if (node.textContent.trim()) state.truncated = true;
         return [];
       }
+      // Only turn newlines into breaks where the provider displays them.
+      // Other newlines can be indentation, including the one after a br.
+      const parent = node.parentElement;
+      if (parent && node.data.includes('\n') && !parent.closest('pre,code')) {
+        const view = parent.ownerDocument.defaultView;
+        const whiteSpace =
+          typeof view?.getComputedStyle === 'function'
+            ? view.getComputedStyle(parent).whiteSpace
+            : isHTMLElement(parent)
+              ? parent.style.whiteSpace
+              : '';
+        if (/^(pre|pre-line|pre-wrap|break-spaces)$/.test(whiteSpace)) {
+          const lines = node.data.split('\n', budget.remaining + 2);
+          budget.remaining -= (lines.length - 1) * 2;
+          if (budget.remaining < 0) return [];
+          return lines.flatMap((line, i) => (i ? [{ tag: 'br', children: [] }, line] : [line]));
+        }
+      }
       return [node.textContent];
     }
-    if (!isElement(node) || omit?.has(node) || node.matches(skipSelector)) return [];
+    if (!isElement(node) || omit.has(node) || node.matches(skipSelector)) return [];
     if (depth > 38) {
       if (node.textContent.trim()) state.truncated = true;
       return [];
+    }
+    const block = blocks.get(node);
+    if (block) {
+      const code: AnswerFormatElement = { tag: 'code', children: [block.text] };
+      if (block.language) code.language = block.language;
+      return [{ tag: 'pre', children: [code] }];
     }
     const role = node.getAttribute('role') ?? '';
     const mappedRole = Object.hasOwn(tableRoles, role) ? tableRoles[role] : undefined;
@@ -92,8 +119,7 @@ export function readAnswer(
       }
     }
     if (tag === 'code') {
-      const className = typeof node.className === 'string' ? node.className : '';
-      const lang = /(?:language|lang)-([\w+#.-]+)/i.exec(className)?.[1];
+      const lang = codeLanguage(node);
       if (lang) item.language = lang;
     }
     const startAttr = node.getAttribute('start');
@@ -108,7 +134,7 @@ export function readAnswer(
   for (const child of root.childNodes) chunks.push(...walk(child, 0));
   return !state.truncated &&
     budget.remaining >= 0 &&
-    (Boolean(omit?.size) || chunks.some(chunk => typeof chunk !== 'string'))
+    (Boolean(omit.size) || chunks.some(chunk => typeof chunk !== 'string'))
     ? chunks
     : null;
 }
