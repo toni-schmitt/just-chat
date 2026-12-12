@@ -1620,6 +1620,9 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
           text: preservedPrompt,
           start: authPromptRecovery ? target.sessionMessages.length : (target.delivery?.start ?? 0),
           missing: true,
+          ...(!authPromptRecovery && target.delivery?.retry
+            ? { retry: target.delivery.retry }
+            : {}),
           ...(authPromptRecovery ? { authRecovery: true } : { routeRecovery }),
         }
       : null;
@@ -3922,11 +3925,22 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       target.sessionMessages,
       target.prefix,
     );
+    // On return the original prompt may have a new node key. It is still
+    // the failed turn, not evidence that the retry arrived.
+    const retry = delivery?.retry;
+    let visibleRetry = retry;
+    if (retry && delivery?.routeRecovery && !snapshotItems.some(m => m.turnKey === retry.key)) {
+      const restored = snapshotItems[retry.index];
+      visibleRetry =
+        restored?.role === 'user' && restored.turnKey && restored.content === retry.content
+          ? { ...retry, key: restored.turnKey }
+          : undefined;
+    }
     const { messages: source, replacementOffset } = reconcileUserEchoes(
       snapshotItems,
       oldKeys,
       retired,
-      delivery?.retry,
+      visibleRetry,
     );
     if (!source.length) return;
     const ambiguousSourceKeys = new Set<string>();
