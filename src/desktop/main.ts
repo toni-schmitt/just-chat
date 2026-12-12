@@ -5104,7 +5104,9 @@ const actionHandlers: ActionHandlers = {
       const latest = await archive.get(payload.id);
       if (
         current?.record.id === payload.id &&
-        current.reply.writing &&
+        (current.reply.writing ||
+          current.reply.status === 'stopped' ||
+          current.reply.status === 'interrupted') &&
         latest.messages.at(-1)?.role === 'user'
       ) {
         latest.messages.push({ role: 'assistant', content: '', incomplete: true });

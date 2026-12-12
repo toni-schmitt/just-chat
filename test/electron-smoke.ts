@@ -465,7 +465,7 @@ const stringArraySchema = z.array(z.string());
 
 async function checkInterruptedReplies(
   provider: ProviderId,
-  { dispatch, current, state, archive, shellContents }: SmokeContext,
+  { dispatch, current, state, archive, shellContents, developmentRoot }: SmokeContext,
 ): Promise<void> {
   const notice =
     provider === CLAUDE_ID
@@ -838,6 +838,32 @@ async function checkInterruptedReplies(
       await evalVoid(contents, "document.querySelector('#notice').remove()");
   }
   await evalVoid(contents, 'window.thinkingOnly = true');
+  const pending = 'Stop before the first line';
+  await send(pending);
+  await until(
+    () => Boolean(state().current?.stopKey && session.record.messages.at(-1)?.content === pending),
+    'provider starts an answer without text',
+  );
+  const save = dialog.showSaveDialog.bind(dialog);
+  const filePath = path.join(developmentRoot, `${provider}-pending.md`);
+  try {
+    dialog.showSaveDialog = () => Promise.resolve({ canceled: false, filePath });
+    for (const stop of [false, true]) {
+      if (stop) {
+        await click('#stop-reply');
+        await problem('Reply stopped.', pending);
+      }
+      await dispatch('export', { id: session.record.id });
+      assert.ok(
+        (await readFile(filePath, 'utf8'))
+          .trimEnd()
+          .endsWith(pending + '\n\n## Assistant\n\n[Incomplete reply]'),
+      );
+      assert.equal(session.record.messages.at(-1)?.role, 'user');
+    }
+  } finally {
+    dialog.showSaveDialog = save;
+  }
   await send('Empty answer');
   await until(
     () =>
@@ -1191,6 +1217,22 @@ async function checkAnswerFormat(
     () => session.generating && session.record.messages.length === 2,
     `${provider} starts the program`,
   );
+  const copy = () =>
+    evalSchema(
+      shellContents,
+      `(() => {
+    const values = [];
+    const clipboard = navigator.clipboard;
+    const write = clipboard.writeText;
+    try {
+      clipboard.writeText = async value => values.push(value);
+      document.querySelector('.chat-code .chat-copy').click();
+      document.querySelector('.answer-actions .chat-copy').click();
+      return values;
+    } finally { clipboard.writeText = write; }
+  })()`,
+      stringArraySchema,
+    );
   const filePath = path.join(developmentRoot, `${provider}.md`);
   const save = dialog.showSaveDialog.bind(dialog);
   try {
@@ -1210,10 +1252,15 @@ async function checkAnswerFormat(
           );
         return { canceled: false, filePath };
       };
-      await dispatch('export', { id });
+      const result = await dispatch('export', { id });
+      assert.equal(
+        result.notice,
+        finish ? 'Transcript exported.' : 'Transcript exported with an incomplete reply.',
+      );
       const exported = await readFile(filePath, 'utf8');
       assert.ok(exported.includes(poem));
       assert.equal(exported.includes('[Incomplete reply]'), !finish);
+      if (!finish) assert.ok((await copy())[1]?.startsWith('[Incomplete reply]'));
     }
   } finally {
     dialog.showSaveDialog = save;
@@ -1252,21 +1299,7 @@ async function checkAnswerFormat(
     );
   };
   await checkBody('.chat-thread');
-  const copied = await evalSchema(
-    shellContents,
-    `(() => {
-    const values = [];
-    const clipboard = navigator.clipboard;
-    const write = clipboard.writeText;
-    try {
-      clipboard.writeText = async value => values.push(value);
-      document.querySelector('.chat-code .chat-copy').click();
-      document.querySelector('.answer-actions .chat-copy').click();
-      return values;
-    } finally { clipboard.writeText = write; }
-  })()`,
-    stringArraySchema,
-  );
+  const copied = await copy();
   assert.equal(copied[0], program);
   const saved = await dispatch('read', { id });
   const reply = saved.messages[1];
