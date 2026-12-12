@@ -58,12 +58,12 @@ export function codeHeader(
   if (!buttons.length) {
     // Claude puts the buttons outside the language heading. Only omit a
     // plain label in a named group when the code confirms its language.
-    const label =
+    const isLanguageLabel =
       language &&
       header.matches('div[role][aria-label] > div') &&
       !header.childElementCount &&
       header.textContent.trim().toLowerCase() === language.toLowerCase();
-    return { header: label ? header : null, language };
+    return { header: isLanguageLabel ? header : null, language };
   }
   if (
     !buttons.every(button =>
