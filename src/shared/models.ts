@@ -25,7 +25,14 @@ export type AppScreen = 'setup' | 'home' | 'provider' | 'archive' | 'privacy';
 
 export type PanelMode = '' | 'inline' | 'result' | 'recovery' | 'file' | 'original';
 
-const replyStatusSchema = z.enum(['', 'complete', 'stopped', 'interrupted', 'empty']);
+const replyStatusSchema = z.enum([
+  '',
+  'complete',
+  'stopped',
+  'interrupted',
+  'unconfirmed',
+  'empty',
+]);
 export type ReplyStatus = z.infer<typeof replyStatusSchema>;
 
 export const composerControlKindSchema = z.enum(['model', 'effort']);

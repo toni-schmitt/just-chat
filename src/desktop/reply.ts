@@ -57,7 +57,9 @@ export class Reply {
   }
 
   pageStopped(): void {
-    if (this.status === '' && (this.prompt || this.writing)) this.status = 'interrupted';
+    if (!this.status && (this.prompt || this.writing)) {
+      this.status = this.awaitingPrompt ? 'unconfirmed' : 'interrupted';
+    }
     this.active = false;
     this.stopRequested = false;
     this.stopKey = '';

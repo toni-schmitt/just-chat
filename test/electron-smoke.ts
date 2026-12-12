@@ -435,6 +435,8 @@ async function checkInterruptedReplies(
   const idle = `document.querySelector('.typing-row').hidden &&
       document.querySelector('.reply-timer').textContent === '' &&
       document.querySelector('#stop-reply').hidden`;
+  const interrupted = 'Reply interrupted. Check the chat before sending again.';
+  const crashed = 'The provider page stopped. Reload it to continue.';
   const problem = async (message: string, prompt: string): Promise<void> => {
     await until(
       () =>
@@ -524,13 +526,13 @@ async function checkInterruptedReplies(
       await assert.rejects(dispatch('stop', { id: session.record.id, key: 'stale' }), /stopped/);
       await evalVoid(contents, "document.querySelector('#native-stop').remove()");
     } else await evalVoid(contents, 'window.disconnect()');
-    await problem('Reply interrupted.', prompt);
+    await problem(interrupted, prompt);
     await evalVoid(contents, "window.chunk('Buffered line')");
     await until(
       () => state().current?.messages.at(-1)?.content === 'Buffered line',
       `${provider} captures buffered text`,
     );
-    await problem('Reply interrupted.', prompt);
+    await problem(interrupted, prompt);
     await evalVoid(contents, "window.reconnect(); window.chunk('More lines')");
     await until(
       async () =>
@@ -617,10 +619,10 @@ async function checkInterruptedReplies(
   contents.forcefullyCrashRenderer();
   await until(() => session.crashed, 'fixture renderer stopped during the reply');
   await dispatch('screen', { screen: 'provider' });
-  await problem('The provider page stopped.', streaming);
+  await problem(crashed, streaming);
   await click('#recover-chat');
   await until(ready, `${provider} reloads after a partial answer`);
-  await problem('Reply interrupted.', streaming);
+  await problem(interrupted, streaming);
   assert.equal(
     await evalNumber(contents, "document.querySelector('#messages').children.length"),
     0,
@@ -647,14 +649,17 @@ async function checkInterruptedReplies(
     page.forcefullyCrashRenderer();
     await until(() => fresh.crashed, 'fixture renderer stopped');
     await dispatch('screen', { screen: 'provider' });
-    await problem('The provider page stopped.', prompt);
+    await problem(crashed, prompt);
     assert.ok(
       await shell(`!document.querySelector('#recover-chat').hidden &&
         document.querySelector('#recover-chat').textContent === 'Reload provider'`),
     );
     await click('#recover-chat');
     await until(loaded, `${provider} reloads without sending`);
-    await problem('Reply interrupted.', prompt);
+    await problem(
+      'Your message may not have arrived. Check the chat before sending again.',
+      prompt,
+    );
     assert.equal(await draft(), '');
     assert.equal(await evalNumber(page, "document.querySelector('#messages').children.length"), 0);
     if (before.length) assert.deepEqual((await archive.get(id)).messages, before);

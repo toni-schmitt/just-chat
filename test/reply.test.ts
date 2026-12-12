@@ -20,7 +20,7 @@ void test('reloading a stopped page keeps the prompt until its answer arrives', 
   reply.observe(idle);
   reply.snapshot(old, restored, false);
   t.mock.timers.tick(5000);
-  assert.equal(reply.status, 'interrupted');
+  assert.equal(reply.status, 'unconfirmed');
   assert.equal(reply.recovery, prompt.content);
   reply.snapshot(restored, [...restored, prompt, answer('New answer')], false);
   t.mock.timers.tick(5000);

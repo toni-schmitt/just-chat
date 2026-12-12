@@ -18,6 +18,27 @@ function offerReload(chat: CurrentSessionState): boolean {
   return chat.crashed || (chat.replyStatus === 'interrupted' && chat.generating && !chat.stopKey);
 }
 
+function replyIssue(chat: CurrentSessionState): string {
+  if (chat.crashed) return 'The provider page stopped. Reload it to continue.';
+  switch (chat.replyStatus) {
+    case 'stopped':
+      return 'Reply stopped.';
+    case 'empty':
+      return 'No reply arrived.';
+    case 'unconfirmed':
+      return 'Your message may not have arrived. Check the chat before sending again.';
+    case 'interrupted':
+      if (chat.generating)
+        return chat.stopKey
+          ? 'Reply interrupted. You can wait or stop the reply.'
+          : 'Reply interrupted. You can wait or reload the provider.';
+      return 'Reply interrupted. Check the chat before sending again.';
+    case '':
+    case 'complete':
+      return '';
+  }
+}
+
 function createEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className?: string,
@@ -1027,15 +1048,7 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     }
     const limited = Boolean(chat.usageLimit) && !chat.generating;
     if (limited) waitingAt = 0;
-    const issue = chat.crashed
-      ? 'The provider page stopped.'
-      : chat.replyStatus === 'stopped'
-        ? 'Reply stopped.'
-        : chat.replyStatus === 'interrupted'
-          ? 'Reply interrupted.'
-          : chat.replyStatus === 'empty'
-            ? 'No reply arrived.'
-            : '';
+    const issue = replyIssue(chat);
     // A saved user turn can be the last item before a resumed chat sends its first message.
     const waiting =
       !issue &&
