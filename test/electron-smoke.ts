@@ -256,6 +256,7 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         if ('value' in box) box.value = ''; else box.textContent = '';
         if (window.fixtureEchoOnly) return;
         const answer = document.createElement(isGemini ? 'model-response' : 'div');
+        if (window.fixtureStream) { window.fixtureStream(answer); return; }
         if (sharedTurn) {
           const turn = document.createElement('div');
           turn.dataset.talvtTurnState = '';
@@ -321,7 +322,10 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         if (isGemini) stop.className = 'send-button stop';
         stop.setAttribute('aria-label', isGemini ? 'Stop response' : 'Stop generating'); document.body.append(stop);
         const finish = () => { answer.querySelector('p').firstChild.data += ' Select a gesture.'; stop.remove(); };
-        if (window.holdReply) window.finishReply = finish;
+        if (window.holdReply) {
+          window.finishReply = finish;
+          stop.onclick = () => stop.remove();
+        }
         else setTimeout(finish, window.fixtureGenerateMs ?? 900);
       }
     };
@@ -455,6 +459,579 @@ const rectSchema = z.object({
   height: z.number(),
 });
 const stringArraySchema = z.array(z.string());
+
+async function checkInterruptedReplies(
+  provider: ProviderId,
+  { dispatch, current, state, archive, shellContents }: SmokeContext,
+): Promise<void> {
+  const notice =
+    provider === CLAUDE_ID
+      ? '<span>Checking for <em>a response…</em></span>'
+      : provider === CHATGPT_ID
+        ? '<div>Connection interrupted. <b>Waiting for the complete answer</b></div>'
+        : provider === MISTRAL_ID
+          ? '<div><svg></svg>You appear to be offline. Please try again later. <button>Retry</button></div>'
+          : '<button>Try <span>again</span></button>';
+  const stopLabel =
+    provider === CHATGPT_ID
+      ? 'Stop'
+      : provider === MISTRAL_ID
+        ? 'Stop generation'
+        : 'Stop response';
+  const click = (selector: string) =>
+    evalVoid(shellContents, `document.querySelector(${JSON.stringify(selector)}).click()`);
+  const shell = (expression: string) => evalBool(shellContents, expression);
+  const draft = () => evalString(shellContents, 'document.querySelector("#chat-draft").value');
+  const progress = () =>
+    evalSchema(shellContents, COMPOSER_PROGRESS_SCRIPT, composerProgressSchema);
+  const send = async (text: string): Promise<void> => {
+    await evalVoid(
+      shellContents,
+      `(() => {
+      const input = document.querySelector('#chat-draft');
+      input.value = ${JSON.stringify(text)};
+      input.dispatchEvent(new Event('input'));
+      if (document.querySelector('.send-chat').disabled) throw Error('Send disabled');
+      input.form.requestSubmit();
+    })()`,
+    );
+  };
+  const idle = `document.querySelector('.typing-row').hidden &&
+      document.querySelector('.reply-timer').textContent === '' &&
+      document.querySelector('#stop-reply').hidden`;
+  const interrupted = 'Reply interrupted. Check the chat before sending again.';
+  const restarted = 'Reply interrupted. You can edit your message and send it again.';
+  const crashed = 'The provider page stopped. Reload it to continue.';
+  const problem = async (message: string, prompt: string): Promise<void> => {
+    await until(
+      () =>
+        state().current?.missingMessage === prompt &&
+        shell(`${idle} &&
+      document.querySelector('#chat-status').textContent === ${JSON.stringify(message)} &&
+      document.querySelector('#reply-state').textContent !== 'Reply complete' &&
+      !document.querySelector('#edit-missing').hidden`),
+      `${provider} shows ${message} and offers the prompt`,
+    );
+  };
+  const complete = async (answer: string): Promise<void> => {
+    await until(
+      () =>
+        state().current?.messages.at(-1)?.content === answer &&
+        shell(`${idle} && document.querySelector('#reply-state').textContent === 'Reply complete' &&
+      document.querySelector('.chat-turn:last-of-type').textContent.includes(${JSON.stringify(answer)}) &&
+      !document.querySelector('#chat-status').textContent && document.querySelector('#edit-missing').hidden`),
+      `${provider} finishes with ${answer}`,
+    );
+  };
+  await dispatch('new', { provider });
+  const session = current();
+  assert.ok(session);
+  const { contents } = session;
+  const ready = () => session.verified && session.composerReady && !session.loading;
+  await until(ready, `${provider} is ready for interruptions`);
+  await evalVoid(
+    contents,
+    `
+    window.fixtureDelay = 0;
+    window.unrelatedStops = 0;
+    for (const markup of ['<nav><button>Stop</button></nav>', '<div role="menu"><button>Stop generating</button></div>', '<div role="toolbar"><button>Stop</button></div>']) {
+      document.body.insertAdjacentHTML('beforeend', markup);
+      document.body.lastElementChild.querySelector('button').onclick = () => window.unrelatedStops++;
+    }
+    window.fixtureStream = answer => {
+      const stop = document.createElement('button');
+      stop.id = 'native-stop';
+      stop.setAttribute('aria-label', ${JSON.stringify(stopLabel)});
+      if (isChatGPT) stop.dataset.testid = 'stop-button';
+      if (isGemini) stop.className = 'send-button stop';
+      stop.onclick = () => stop.remove();
+      document.body.append(stop);
+      if (!isGemini) answer.dataset.messageAuthorRole = 'assistant';
+      if (!window.thinkingOnly) answer.innerHTML = '<div class="markdown">First line</div>';
+      document.querySelector('#messages').append(answer);
+      window.chunk = value => answer.firstElementChild.textContent = value;
+      window.disconnect = (keepStop = false) => {
+        if (!keepStop) stop.remove();
+        document.body.insertAdjacentHTML('beforeend', '<section id="notice">' + ${JSON.stringify(notice)} + '</section>');
+      };
+      window.reconnect = () => {
+        document.querySelector('#notice').remove();
+        document.body.append(stop);
+      };
+      window.endEmpty = () => {
+        answer.innerHTML = '<button>Thought for 1s</button><button aria-label="Try again"></button><button aria-label="Copy"></button><button aria-label="Read aloud"></button>';
+        stop.remove();
+      };
+    };
+    void 0;`,
+  );
+  const writing = async (): Promise<void> => {
+    await until(
+      () =>
+        state().current?.messages.at(-1)?.content === 'First line' &&
+        shell(`
+      !document.querySelector('#stop-reply').hidden && document.querySelector('#reply-state').textContent === 'Writing a reply'`),
+      `${provider} offers Stop during the reply`,
+    );
+  };
+  for (const prompt of ['First question', 'Follow-up question']) {
+    await send(prompt);
+    await writing();
+    const start = await progress();
+    assert.ok(start.visible && start.placed && start.single && start.animated);
+    await until(
+      async () => (await progress()).elapsed !== start.elapsed,
+      `${provider} advances the timer`,
+    );
+    if (prompt === 'First question') {
+      await evalVoid(contents, 'window.disconnect(true)');
+      await until(
+        () =>
+          state().current?.replyStatus === 'interrupted' &&
+          shell(`document.querySelector('.typing-row').hidden &&
+            document.querySelector('.reply-timer').textContent === '' &&
+            document.querySelector('#stop-reply').checkVisibility() &&
+            document.querySelector('#edit-missing').hidden`),
+        `${provider} keeps Stop available while the interrupted reply is active`,
+      );
+      await assert.rejects(
+        dispatch('stop', { id: session.record.id, key: 'stale' }),
+        /can’t be stopped/,
+      );
+      await evalVoid(contents, "document.querySelector('#native-stop').remove()");
+    } else {
+      await evalVoid(contents, "document.querySelector('#native-stop').remove()");
+      await until(() => !session.generating, 'provider drops its generation indicator');
+      await new Promise(resolve => setTimeout(resolve, 1150));
+      assert.ok((await progress()).visible, `${provider} waits for a delayed interruption notice`);
+      await evalVoid(contents, 'window.disconnect()');
+    }
+    await problem(interrupted, prompt);
+    await evalVoid(contents, "window.chunk('Buffered line')");
+    await until(
+      () => state().current?.messages.at(-1)?.content === 'Buffered line',
+      `${provider} captures buffered text`,
+    );
+    await problem(interrupted, prompt);
+    await evalVoid(contents, "window.reconnect(); window.chunk('More lines')");
+    await until(
+      async () =>
+        state().current?.messages.at(-1)?.content === 'More lines' && (await progress()).visible,
+      `${provider} resumes the reply without another send`,
+    );
+    await evalVoid(contents, "document.querySelector('#native-stop').remove()");
+    if (provider === GEMINI_ID) {
+      await new Promise(resolve => setTimeout(resolve, 900));
+      assert.ok((await progress()).visible, 'Gemini still has lines to render');
+      await evalVoid(contents, "window.chunk('Penultimate line')");
+      await new Promise(resolve => setTimeout(resolve, 1300));
+      assert.ok((await progress()).visible, 'each new line extends the wait');
+    }
+    await evalVoid(contents, "window.chunk('Last line')");
+    await complete('Last line');
+    if (prompt === 'Follow-up question') {
+      const alert =
+        provider === CHATGPT_ID || provider === CLAUDE_ID
+          ? notice + '<button>Retry</button>'
+          : notice;
+      await evalVoid(
+        contents,
+        `window.retryClicks = 0;
+        document.querySelector('#messages').lastElementChild.insertAdjacentHTML(
+        'beforeend', '<section id="notice" role="alert">' + ${JSON.stringify(alert)} + '</section>');
+        document.querySelector('#notice button').addEventListener('click', () => window.retryClicks++)`,
+      );
+      await problem(interrupted, prompt);
+      assert.ok(await evalBool(contents, 'window.retryClicks === 0'));
+      if (provider === CLAUDE_ID) {
+        assert.ok(
+          await shell(
+            "Array.from(document.querySelectorAll('.current-task')).at(-1)?.textContent === 'Reply interrupted'",
+          ),
+        );
+      }
+      await evalVoid(
+        contents,
+        "document.querySelector('#notice').remove(); window.chunk('Restored answer')",
+      );
+      await complete('Restored answer');
+    }
+    assert.equal(session.sessionMessages.filter(m => m.content === prompt).length, 1);
+  }
+  for (const mode of ['unified', 'original', 'toolbar', 'nested', 'duplicate', 'interrupted']) {
+    const prompt = 'Stop in ' + mode;
+    const holdFollowUp = mode === 'original';
+    if (holdFollowUp) await evalVoid(contents, 'window.holdSend = true');
+    await send(prompt);
+    if (holdFollowUp) {
+      await until(
+        async () =>
+          (await evalBool(contents, "typeof window.resumeSend === 'function'")) &&
+          shell(`document.querySelector('#reply-state').textContent === 'Waiting for a reply' &&
+            Array.from(document.querySelectorAll('.current-task')).at(-1)?.textContent === 'Reply stopped' &&
+            !document.querySelector('.reply-activity.active')`),
+        `${provider} keeps the previous stopped status while waiting for the next prompt`,
+      );
+      // Some providers indicate generation while the previous task is still
+      // the last visible one. It must not move onto the follow-up.
+      await evalVoid(
+        contents,
+        `document.body.insertAdjacentHTML('beforeend', '<button id="early-stop" aria-label="Stop generating"></button>')`,
+      );
+      await until(
+        () =>
+          session.generating &&
+          (provider === CLAUDE_ID || session.activity === 'Searching the web') &&
+          shell(`document.querySelector('#reply-state').textContent === 'Writing a reply' &&
+            Array.from(document.querySelectorAll('.current-task')).at(-1)?.textContent === 'Reply stopped' &&
+            !document.querySelector('.reply-activity.active')`),
+        `${provider} keeps early activity off the stopped turn`,
+      );
+      await evalVoid(
+        contents,
+        "document.querySelector('#early-stop').remove(); window.resumeSend()",
+      );
+    }
+    await writing();
+    if (mode === 'unified' || holdFollowUp) {
+      if (provider !== CLAUDE_ID)
+        await evalVoid(
+          contents,
+          `document.querySelector('#messages').lastElementChild.insertAdjacentHTML('beforeend',
+            '<div data-testid="thinking-status">Searching the web</div>')`,
+        );
+      await until(
+        () => shell("Boolean(document.querySelector('.reply-activity.active'))"),
+        `${provider} shows activity for the current reply`,
+      );
+    }
+    if (holdFollowUp) {
+      assert.ok(
+        await shell(
+          `(() => {
+            const prompts = Array.from(document.querySelectorAll('.chat-turn.user'));
+            const previous = prompts.at(-2)?.nextElementSibling;
+            const current = prompts.at(-1)?.nextElementSibling;
+            return previous?.querySelector('.current-task')?.textContent === 'Reply stopped' &&
+              current?.matches('.reply-activity.active') && current.querySelector('.current-task').textContent !== 'Reply stopped';
+          })()`,
+        ),
+        `${provider} gives the next reply its own activity row`,
+      );
+    }
+    const nativeOnly = mode === 'toolbar' || mode === 'nested' || mode === 'duplicate';
+    if (nativeOnly) {
+      await evalVoid(
+        contents,
+        `(() => {
+        const stop = document.querySelector('#native-stop');
+        if (${JSON.stringify(mode)} !== 'duplicate') {
+          const toolbar = document.createElement('div');
+          toolbar.setAttribute('role', 'toolbar');
+          document.body.append(toolbar);
+          if (${JSON.stringify(mode)} === 'nested') {
+            const wrapper = document.createElement('div');
+            wrapper.setAttribute('role', 'button');
+            wrapper.setAttribute('aria-label', stop.getAttribute('aria-label'));
+            if (isChatGPT) wrapper.dataset.testid = 'stop-button';
+            stop.removeAttribute('aria-label');
+            stop.removeAttribute('data-testid');
+            wrapper.append(stop);
+            toolbar.append(wrapper);
+            stop.onclick = () => toolbar.remove();
+          } else toolbar.append(stop);
+        } else {
+          const duplicate = stop.cloneNode(true);
+          duplicate.removeAttribute('id');
+          duplicate.onclick = () => window.unrelatedStops++;
+          document.body.append(duplicate);
+          stop.addEventListener('click', () => duplicate.remove());
+        }
+      })()`,
+      );
+      await until(
+        () =>
+          session.generating &&
+          !state().current?.stopKey &&
+          shell(
+            "document.querySelector('#stop-reply').hidden && !document.querySelector('.typing-row').hidden",
+          ),
+        `${provider} keeps writing without clicking a ${mode} button`,
+      );
+    }
+    if (mode === 'original' || nativeOnly) {
+      await click('[data-action="view-mode"][data-mode="original"]');
+      await until(() => session.panel === 'original', 'Original opens');
+      await evalVoid(contents, "document.querySelector('#native-stop').click()");
+      await click('[data-action="view-mode"][data-mode="unified"]');
+    } else if (mode === 'interrupted') {
+      await evalVoid(contents, 'window.disconnect(true)');
+      await until(
+        () =>
+          shell(`
+        document.querySelector('#chat-status').textContent === 'Reply interrupted. You can wait or stop the reply.' &&
+        document.querySelector('#stop-reply').checkVisibility() && document.querySelector('.typing-row').hidden`),
+        `${provider} allows stopping the interrupted reply`,
+      );
+      await click('#stop-reply');
+    } else {
+      for (const screen of ['home', 'privacy', 'archive'] as const) {
+        await dispatch('screen', { screen });
+        await evalVoid(contents, "window.chunk('Line while hidden')");
+        await until(
+          () =>
+            session.sessionMessages.at(-1)?.content === 'Line while hidden' &&
+            shell("document.querySelector('.reply-timer').textContent === ''"),
+          `${provider} stops the hidden clock on ${screen}`,
+        );
+        await evalVoid(contents, "window.chunk('First line')");
+        await dispatch('screen', { screen: 'provider' });
+        await writing();
+      }
+      await click('#stop-reply');
+    }
+    await problem('Reply stopped.', prompt);
+    assert.equal(session.sessionMessages.at(-1)?.content, 'First line');
+    assert.ok(!(await evalBool(contents, "Boolean(document.querySelector('#native-stop'))")));
+    assert.equal(await evalNumber(contents, 'window.unrelatedStops'), 0);
+    if (mode === 'unified') {
+      await evalVoid(
+        contents,
+        `document.body.insertAdjacentHTML('beforeend', '<select id="model-after-stop" aria-label="Select model"><option selected>First model</option><option>Second model</option></select>');
+         document.querySelector('#model-after-stop').onchange = event => { event.target.selectedIndex = 0; };
+         void 0`,
+      );
+      const model = '.composer-pill[data-control-kind="model"]';
+      await until(
+        () => shell(`document.querySelector('${model}')?.textContent === 'First model'`),
+        `${provider} offers model choices after Stop`,
+      );
+      for (const selected of [true, false]) {
+        await click(model);
+        const option = `.composer-option[aria-checked="${String(selected)}"]`;
+        await until(
+          () => shell(`Boolean(document.querySelector('${option}'))`),
+          `${provider} loads model choices after Stop`,
+        );
+        await click(option);
+        const feedback = selected ? 'already selected' : 'Couldn’t choose';
+        await until(
+          () =>
+            shell(`document.querySelector('#chat-status').textContent.startsWith('Reply stopped.') &&
+              document.querySelector('#chat-status').textContent.includes('${feedback}') &&
+              document.querySelector('#edit-missing').checkVisibility()`),
+          `${provider} shows model feedback alongside the stopped reply`,
+        );
+      }
+      await evalVoid(contents, "document.querySelector('#model-after-stop').remove()");
+    }
+    if (mode === 'interrupted')
+      await evalVoid(contents, "document.querySelector('#notice').remove()");
+  }
+  await evalVoid(contents, 'window.thinkingOnly = true');
+  await send('Empty answer');
+  await until(
+    () =>
+      Boolean(
+        state().current?.stopKey && state().current?.messages.at(-1)?.content === 'Empty answer',
+      ),
+    'provider starts thinking',
+  );
+  await evalVoid(contents, 'window.endEmpty()');
+  await problem('No reply arrived.', 'Empty answer');
+  await session.pending;
+  assert.equal((await archive.get(session.record.id)).messages.at(-1)?.role, 'user');
+
+  await evalVoid(
+    contents,
+    `document.body.insertAdjacentHTML('beforeend',
+    '<div id="limit" role="alert">You’ve hit your limit for ${provider} messages. Resets Nov 25 at 5:00 AM.</div>')`,
+  );
+  await until(() => Boolean(session.usageLimit), 'provider reports a usage limit');
+  await send('Try once more');
+  await until(
+    async () =>
+      (await draft()) === 'Try once more' &&
+      shell("document.querySelector('#chat-status').dataset.tone === 'limit'"),
+    `${provider} shows the reason the new send failed`,
+  );
+  await evalVoid(contents, "document.querySelector('#limit').remove()");
+  await until(() => !session.usageLimit, 'provider lifts the usage limit');
+
+  const streaming = 'Recover a partial reply';
+  await evalVoid(contents, 'window.thinkingOnly = false');
+  await send(streaming);
+  await writing();
+  await session.pending;
+  const savedId = session.record.id;
+  contents.forcefullyCrashRenderer();
+  await until(() => session.crashed, 'fixture renderer stopped during the reply');
+  await dispatch('screen', { screen: 'provider' });
+  await problem(crashed, streaming);
+  await click('#recover-chat');
+  await until(ready, `${provider} reloads after a partial answer`);
+  await problem(restarted, streaming);
+  assert.equal(
+    await evalNumber(contents, "document.querySelector('#messages').children.length"),
+    0,
+  );
+  const archived = (await archive.get(savedId)).messages;
+  assert.deepEqual(
+    archived.slice(-2).map(message => message.content),
+    [streaming, 'First line'],
+  );
+
+  // A stopped page can leave a selected context in a resumed composer before
+  // any new turn appears. Only the question should be offered on reload.
+  await dispatch('resume', { id: savedId });
+  const resumed = current();
+  assert.ok(resumed);
+  const resumePrompt = 'Keep just this question';
+  const resumePage = resumed.contents;
+  const resumeReady = () => resumed.verified && resumed.composerReady && !resumed.loading;
+  await until(resumeReady, `${provider} opens saved messages before a page failure`);
+  await evalVoid(resumePage, 'window.holdSend = true; window.received = []');
+  await chooseContext(shellContents, 2);
+  await send(resumePrompt);
+  await until(
+    () => evalBool(resumePage, 'window.received.length === 1'),
+    `${provider} receives the selected context before the first echo`,
+  );
+  assert.deepEqual(await evalSchema(resumePage, 'window.received', z.array(z.string())), [
+    savedContext(archived, 2) + resumePrompt,
+  ]);
+  resumePage.forcefullyCrashRenderer();
+  await until(() => resumed.crashed, 'resumed fixture stops before confirming the question');
+  await dispatch('screen', { screen: 'provider' });
+  await problem(crashed, resumePrompt);
+  await click('#recover-chat');
+  await until(resumeReady, `${provider} reopens the resumed chat without resending`);
+  await problem(
+    'Your message may not have arrived. You can edit it before sending again.',
+    resumePrompt,
+  );
+  assert.equal(await draft(), '');
+  assert.deepEqual(resumed.record.messages, archived);
+  assert.equal(
+    await evalNumber(resumePage, "document.querySelector('#messages').children.length"),
+    0,
+  );
+  await click('#edit-missing');
+  assert.equal(await draft(), resumePrompt);
+  assert.ok(
+    await shell(`document.querySelector('#context-count').value === '0' &&
+    !document.querySelector('.saved-context').hidden &&
+    !document.querySelector('.saved-context pre').textContent`),
+  );
+  await evalVoid(
+    resumePage,
+    'window.received = []; window.holdSend = true; window.holdReply = true',
+  );
+  await click('.send-chat');
+  await until(
+    async () =>
+      resumed.sending &&
+      (await evalBool(resumePage, 'window.received.length === 1')) &&
+      shell(`document.querySelector('#reply-state').textContent === 'Waiting for a reply' &&
+        !document.querySelector('.reply-activity') &&
+        document.querySelectorAll('.saved-copy .chat-turn').length === ${String(archived.length)}`),
+    `${provider} waits for the recovered question without attaching activity to saved turns`,
+  );
+  await evalVoid(resumePage, 'window.resumeSend()');
+  await until(
+    () =>
+      resumed.generating &&
+      !resumed.delivery &&
+      shell("document.querySelector('#stop-reply').checkVisibility()"),
+    `${provider} can stop the recovered question`,
+  );
+  await click('#stop-reply');
+  await problem('Reply stopped.', resumePrompt);
+  assert.deepEqual(await evalSchema(resumePage, 'window.received', z.array(z.string())), [
+    resumePrompt,
+  ]);
+
+  await dispatch('new', { provider });
+  const fresh = current();
+  assert.ok(fresh);
+  const page = fresh.contents;
+  const loaded = () => fresh.verified && fresh.composerReady && !fresh.loading;
+  await until(loaded, `${provider} ready for page failure`);
+  for (const prompt of ['Recover first', 'Recover follow-up']) {
+    const before: ConversationRecord['messages'] = [...fresh.record.messages];
+    const id: ConversationId = fresh.record.id;
+    await evalVoid(page, 'window.fixtureDelay = 30000');
+    await send(prompt);
+    await until(() => fresh.sending, 'send in progress');
+    await new Promise(resolve => setTimeout(resolve, 150));
+    page.forcefullyCrashRenderer();
+    await until(() => fresh.crashed, 'fixture renderer stopped');
+    await dispatch('screen', { screen: 'provider' });
+    await problem(crashed, prompt);
+    assert.ok(
+      await shell(`!document.querySelector('#recover-chat').hidden &&
+        document.querySelector('#recover-chat').textContent === 'Reload provider'`),
+    );
+    await click('#recover-chat');
+    await until(loaded, `${provider} reloads without sending`);
+    await problem(
+      'Your message may not have arrived. You can edit it before sending again.',
+      prompt,
+    );
+    assert.equal(await draft(), '');
+    assert.equal(await evalNumber(page, "document.querySelector('#messages').children.length"), 0);
+    if (before.length) assert.deepEqual((await archive.get(id)).messages, before);
+    else assert.ok(!(await archive.list()).some(item => item.id === id));
+    await click('#edit-missing');
+    assert.equal(await draft(), prompt);
+    const reply = before.length ? 'Follow-up recovered' : 'First recovered';
+    await evalVoid(page, `window.fixtureDelay = 0; window.fixtureReply = ${JSON.stringify(reply)}`);
+    await click('.send-chat');
+    await complete(reply);
+    assert.equal(fresh.record.messages.filter(message => message.content === prompt).length, 1);
+  }
+
+  const noStop = 'Recover without a Stop button';
+  await evalVoid(
+    page,
+    `
+    delete window.fixtureReply;
+    window.fixtureStream = answer => {
+      if (!isGemini) answer.dataset.messageAuthorRole = 'assistant';
+      answer.dataset.isStreaming = 'true';
+      answer.innerHTML = '<div class="markdown">Partial reply</div>';
+      document.querySelector('#messages').append(answer);
+    };
+    void 0;`,
+  );
+  await send(noStop);
+  await until(
+    () =>
+      state().current?.messages.at(-1)?.content === 'Partial reply' &&
+      shell(
+        "!document.querySelector('.typing-row').hidden && document.querySelector('#stop-reply').hidden",
+      ),
+    `${provider} is generating without a Stop button`,
+  );
+  await evalVoid(page, `document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(notice)})`);
+  await until(
+    () =>
+      shell(`${idle} && document.querySelector('#edit-missing').hidden &&
+    document.querySelector('#chat-status').textContent === 'Reply interrupted. You can wait or reload the provider.' &&
+    document.querySelector('#recover-chat').checkVisibility() &&
+    document.querySelector('#recover-chat').textContent === 'Reload provider'`),
+    `${provider} offers reload when it cannot stop an interrupted reply`,
+  );
+  await click('#recover-chat');
+  await until(
+    () => loaded() && !fresh.generating && fresh.sessionMessages.length === 0,
+    `${provider} reloads without starting another generation`,
+  );
+  await problem(restarted, noStop);
+  await click('#edit-missing');
+  assert.equal(await draft(), noStop);
+  assert.equal(await evalNumber(page, "document.querySelector('#messages').children.length"), 0);
+}
 
 async function checkRepeatedReplyControls({
   dispatch,
@@ -809,6 +1386,7 @@ async function checkChatGPTProgress({
   const expected = ['List two colors.', 'Red and blue.', 'Repeat the answer.'];
   assert.equal(session.delivery, null, 'the follow-up was delivered after progress disappeared');
   assert.equal(session.lastSubmittedStart, 2);
+  assert.equal(session.reply.status, '', 'the redraw does not finish the follow-up');
   assert.deepEqual(
     session.record.messages.map(m => m.content),
     expected,
@@ -839,6 +1417,23 @@ async function checkChatGPTProgress({
         "document.querySelectorAll('.chat-turn.assistant').length === 2 && document.querySelectorAll('.answer-actions button:not(.chat-copy)').length === 2 && document.querySelector('#reply-state').textContent === 'Reply complete'",
       ),
     'both finished replies appear once in Unified view',
+  );
+  await evalVoid(
+    contents,
+    `document.body.insertAdjacentHTML('beforeend',
+    '<div role="alert">Connection interrupted. <b>Waiting for the complete answer</b></div>')`,
+  );
+  await until(
+    () =>
+      session.reply.recovery === 'Repeat the answer.' &&
+      evalBool(
+        shellContents,
+        `document.querySelector('.typing-row').hidden &&
+      !document.querySelector('#edit-missing').hidden &&
+      document.querySelector('#reply-state').textContent !== 'Reply complete' &&
+      document.querySelectorAll('.chat-turn.assistant').length === 2`,
+      ),
+    'a late interruption after the redraw offers the follow-up prompt exactly once',
   );
 }
 
@@ -890,6 +1485,17 @@ async function checkSavedRepeat({
   );
   await until(() => !session.verified, 'stop accepting new snapshots');
   assert.equal((await dispatch('read', { id })).messages.length, 6);
+}
+
+async function chooseContext(shell: WebContents, count: number): Promise<void> {
+  await evalVoid(
+    shell,
+    `(() => {
+    const choice = document.querySelector('#context-count');
+    choice.value = '${String(count)}';
+    choice.dispatchEvent(new Event('change'));
+  })()`,
+  );
 }
 
 async function checkReadiness(
@@ -1099,7 +1705,24 @@ async function checkReadiness(
     () => status('Reloading may open a new chat', 'Reload provider'),
     `${provider} reports a failed request after displaying the first message`,
   );
+  await evalVoid(
+    contents,
+    `document.body.insertAdjacentHTML('beforeend', '<div id="offline" role="alert">You’re offline.</div>')`,
+  );
+  await until(
+    () => session.reply.status === 'interrupted' && status('offline', null),
+    `${provider} stops waiting for a reply when the failed request goes offline`,
+  );
+  await evalVoid(contents, "document.querySelector('#offline').remove()");
+  await until(
+    () =>
+      session.reply.status === 'interrupted' &&
+      state().current?.missingMessage === 'Retry this message' &&
+      status('Reloading may open a new chat', 'Reload provider'),
+    `${provider} keeps the failed request actionable after reconnecting`,
+  );
   await reloadEmpty('Retry this message');
+  assert.equal(session.reply.status, '');
   // A delayed answer to the old prompt must not populate the empty chat.
   const checkDelayedReply = async (when: string): Promise<void> => {
     const staleCount = session.staleTurnKeys.size;
@@ -1255,7 +1878,10 @@ async function checkReadiness(
     contents,
     `document.body.insertAdjacentHTML('beforeend', '<div id="offline" role="alert">You’re offline.</div>')`,
   );
-  await until(() => status('offline', null), `${provider} keeps retry locked while offline`);
+  await until(
+    () => session.reply.status === 'interrupted' && status('offline', null),
+    `${provider} keeps retry locked while offline`,
+  );
   await assert.rejects(dispatch('send', { id, text: 'Retry in place' }));
   await evalVoid(
     contents,
@@ -1283,7 +1909,16 @@ async function checkReadiness(
     ['Retry in place', 'Second answer'],
   );
   await until(
-    () => evalBool(shell, "document.querySelector('.typing-row').hidden"),
+    () =>
+      session.reply.status === 'complete' &&
+      !state().current?.missingMessage &&
+      evalBool(
+        shell,
+        `document.querySelector('.typing-row').hidden &&
+        document.querySelector('.reply-timer').textContent === '' &&
+        document.querySelector('#reply-state').textContent === 'Reply complete' &&
+        document.querySelector('#edit-missing').hidden`,
+      ),
     `${provider} finishes the follow-up`,
   );
   await failMessage();
@@ -1294,52 +1929,48 @@ async function checkReadiness(
   );
   await reloadEmpty('Follow-up');
 
-  await dispatch('resume', { id });
-  const resumed = current();
-  assert.ok(resumed);
-  await until(
-    () => resumed.verified && resumed.composerReady && !resumed.loading,
-    `${provider} opens the saved chat for a retry`,
-  );
-  await evalVoid(
-    shell,
-    `(() => {
-    const choice = document.querySelector('#context-count');
-    choice.selectedIndex = choice.options.length - 1;
-    choice.dispatchEvent(new Event('change'));
-  })()`,
-  );
-  await until(
-    () =>
-      evalBool(
-        shell,
-        "document.querySelector('.saved-context pre').textContent.includes('Second answer') && !document.querySelector('#chat-draft').value",
-      ),
-    `${provider} previews the earlier answers separately from the question`,
-  );
-  await evalVoid(resumed.contents, 'window.fixtureEchoOnly = true');
-  await sendFollowUp('Continue here');
-  await until(
-    () =>
-      !resumed.delivery &&
-      resumed.record.messages[resumed.baseline.length]?.content === 'Continue here',
-    `${provider} records the first resumed prompt without its saved context`,
-  );
-  assert.equal(
-    resumed.sessionMessages[0]?.content,
-    savedContext(resumed.baseline, resumed.baseline.length) + 'Continue here',
-  );
-  await evalVoid(
-    resumed.contents,
-    "fetch('/messages/offline', { method: 'POST' }).catch(() => {})",
-  );
-  await until(
-    () => status('Reloading may open a new chat', 'Reload provider'),
-    `${provider} reports a failed request in a resumed chat`,
-  );
-  assert.equal(state().current?.missingMessage, 'Continue here');
-  assert.equal(state().current?.retryKind, 'continuation');
-  assert.equal(await evalString(shell, "document.querySelector('#context-count').value"), '0');
+  const failResumed = async (prompt: string) => {
+    await dispatch('resume', { id });
+    const resumed = current();
+    assert.ok(resumed);
+    await until(
+      () => resumed.verified && resumed.composerReady && !resumed.loading,
+      `${provider} opens the saved chat for a retry`,
+    );
+    await chooseContext(shell, resumed.baseline.length);
+    await until(
+      () =>
+        evalBool(
+          shell,
+          "document.querySelector('.saved-context pre').textContent.includes('Second answer') && !document.querySelector('#chat-draft').value",
+        ),
+      `${provider} previews the earlier answers separately from the question`,
+    );
+    await evalVoid(resumed.contents, 'window.fixtureEchoOnly = true');
+    await sendFollowUp(prompt);
+    await until(
+      () =>
+        !resumed.delivery && resumed.record.messages[resumed.baseline.length]?.content === prompt,
+      `${provider} records the first resumed prompt without its saved context`,
+    );
+    assert.equal(
+      resumed.sessionMessages[0]?.content,
+      savedContext(resumed.baseline, resumed.baseline.length) + prompt,
+    );
+    await evalVoid(
+      resumed.contents,
+      "fetch('/messages/offline', { method: 'POST' }).catch(() => {})",
+    );
+    await until(
+      () => status('Reloading may open a new chat', 'Reload provider'),
+      `${provider} reports a failed request in a resumed chat`,
+    );
+    assert.equal(state().current?.missingMessage, prompt);
+    assert.equal(state().current?.retryKind, 'continuation');
+    assert.equal(await evalString(shell, "document.querySelector('#context-count').value"), '0');
+    return resumed;
+  };
+  const resumed = await failResumed('Continue here');
   await reloadEmpty('Continue here', resumed);
   await evalVoid(resumed.contents, "window.legacyTurns = true; window.fixtureReply = 'New reply'");
   await evalVoid(shell, "document.querySelector('.send-chat').click()");
@@ -1352,6 +1983,119 @@ async function checkReadiness(
     ['Continue here', 'New reply'],
   );
   await resumed.pending;
+
+  const retryPrompt = 'Continue in place';
+  const retry = await failResumed(retryPrompt);
+  const versionBeforeRetry = retry.documentVersion;
+  await evalVoid(shell, "document.querySelector('#edit-missing').click()");
+  assert.equal(await evalString(shell, "document.querySelector('#chat-draft').value"), retryPrompt);
+  await chooseContext(shell, 2);
+  await evalVoid(
+    retry.contents,
+    'window.fixtureEchoOnly = false; window.holdReply = true; window.received = []',
+  );
+  await evalVoid(shell, "document.querySelector('.send-chat').click()");
+  await until(
+    () => retry.generating && !retry.delivery && retry.sessionMessages[1]?.role === 'assistant',
+    `${provider} accepts the answer to an existing resumed prompt`,
+  );
+  const submitted = savedContext(retry.baseline, 2) + retryPrompt;
+  assert.equal(retry.sessionMessages[0]?.content, submitted);
+  assert.deepEqual(retry.record.messages[retry.baseline.length], {
+    role: 'user',
+    content: retryPrompt,
+    includedMessages: 2,
+  });
+  await evalVoid(
+    retry.contents,
+    `document.body.insertAdjacentHTML('beforeend', '<div id="offline" role="alert">You’re offline.</div>')`,
+  );
+  await until(
+    () =>
+      retry.reply.status === 'interrupted' &&
+      state().current?.missingMessage === retryPrompt &&
+      status('offline', null),
+    `${provider} recovers only the question during the interrupted retry`,
+  );
+  await evalVoid(
+    retry.contents,
+    "document.querySelector('#offline').remove(); window.finishReply()",
+  );
+  await until(
+    () =>
+      retry.reply.status === 'complete' &&
+      evalBool(
+        shell,
+        `document.querySelector('#reply-state').textContent === 'Reply complete' &&
+        document.querySelector('#chat-status').textContent === '' &&
+        document.querySelector('.reply-timer').textContent === '' &&
+        document.querySelector('#edit-missing').hidden`,
+      ),
+    `${provider} finishes a resumed retry without reporting a missing answer`,
+  );
+  assert.equal(retry.documentVersion, versionBeforeRetry);
+  assert.equal(retry.record.id, id);
+  assert.equal(retry.sessionMessages.length, 2);
+  assert.deepEqual(await evalSchema(retry.contents, 'window.received', z.array(z.string())), [
+    submitted,
+  ]);
+  assert.match(retry.sessionMessages[1]?.content ?? '', /Select a gesture/);
+  await retry.pending;
+
+  if (provider === CHATGPT_ID) {
+    // Return to the saved route after the provider has continued the answer.
+    const key = '11111111-2222-4333-8444-111111111111';
+    const route = `history.pushState({}, '', '/c/${key}')`;
+    await evalVoid(retry.contents, route);
+    await until(
+      () => retry.nativeKey === key && retry.routeVerified,
+      'ChatGPT associates the resumed question with its saved route',
+    );
+    await evalVoid(
+      retry.contents,
+      `history.pushState({}, '', '/');
+      window.cachedTurns = Array.from(document.querySelector('#messages').children).slice(-2);
+      document.querySelector('#messages').replaceChildren()`,
+    );
+    await until(
+      () => retry.nativeKey === 'new' && retry.record.id !== id,
+      'ChatGPT opens a new chat before returning to the resumed question',
+    );
+    await evalVoid(
+      retry.contents,
+      `${route};
+      window.cachedTurns[1].textContent = 'Answer continued';
+      document.querySelector('#messages').replaceChildren(...window.cachedTurns)`,
+    );
+    await until(
+      () =>
+        retry.record.id === id &&
+        retry.lastSubmittedStart === -1 &&
+        retry.sessionMessages[1]?.content === 'Answer continued',
+      'ChatGPT updates the cached answer without another send',
+    );
+    assert.equal(retry.sessionMessages[0].content, submitted);
+    await evalVoid(
+      retry.contents,
+      `document.body.insertAdjacentHTML('beforeend', '<div role="alert">Connection interrupted. Waiting for the complete answer</div>')`,
+    );
+    await until(
+      () =>
+        retry.reply.status === 'interrupted' &&
+        evalBool(shell, "document.querySelector('#edit-missing').checkVisibility()"),
+      'ChatGPT offers recovery when the cached answer is interrupted',
+    );
+    assert.equal(state().current?.missingMessage, retryPrompt);
+    await evalVoid(shell, "document.querySelector('#edit-missing').click()");
+    assert.equal(
+      await evalString(shell, "document.querySelector('#chat-draft').value"),
+      retryPrompt,
+    );
+    assert.deepEqual(await evalSchema(retry.contents, 'window.received', z.array(z.string())), [
+      submitted,
+    ]);
+    await retry.pending;
+  }
 }
 
 async function checkReload(
@@ -1631,7 +2375,7 @@ async function checkLateClaudeReload({
 }: SmokeContext): Promise<void> {
   const question = 'Name the first month.';
   const second = 'Name the second month.';
-  const reload = async (count: 1 | 2, historyUpdate?: 'before' | 'after') => {
+  const reload = async (count: 1 | 2, historyUpdate?: 'before' | 'after', interrupted = false) => {
     const before = (await archive.list()).length;
     await dispatch('new', { provider: CLAUDE_ID });
     const session = current();
@@ -1659,6 +2403,13 @@ async function checkLateClaudeReload({
       expected.push(second, 'February');
     }
     const markup = await evalString(contents, 'document.querySelector("#messages").innerHTML');
+    if (interrupted) {
+      await evalVoid(
+        contents,
+        `document.body.insertAdjacentHTML('beforeend', '<div role="alert">Checking for a response…</div>')`,
+      );
+      await until(() => session.reply.status === 'interrupted', 'Claude interrupts the last reply');
+    }
     const keys = session.turnKeys;
     assert.ok(
       keys[0]?.endsWith('/user/turn/first-user') &&
@@ -1715,6 +2466,23 @@ async function checkLateClaudeReload({
     return { before, session, contents, id, saved, keys, expected, firstPair, markup, show, ready };
   };
 
+  const interrupted = await reload(1, undefined, true);
+  await interrupted.show();
+  assert.equal(interrupted.session.record.id, interrupted.id);
+  assert.equal(interrupted.session.reply.status, 'interrupted');
+  assert.equal(interrupted.session.reply.recovery, question);
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        `document.querySelectorAll('.chat-turn').length === 2 &&
+      document.querySelector('#edit-missing').checkVisibility() &&
+      document.querySelector('#reply-state').textContent !== 'Reply complete' &&
+      document.querySelector('.reply-timer').textContent === ''`,
+      ),
+    'restoring the partial Claude reply preserves recovery without restarting progress',
+  );
+
   for (const [action, count, historyUpdate] of [
     ['resume', 1],
     ['switch', 1],
@@ -1740,6 +2508,7 @@ async function checkLateClaudeReload({
     }
     await show();
     assert.equal(session.record.id, id, 'the restored chat belongs to the original record');
+    assert.equal(session.reply.writing, false, 'restored rows do not start a reply timer');
     assert.deepEqual(session.record.messages, saved.messages);
     for (const [index, key] of keys.entries()) {
       const restored = session.turnKeys[index];
@@ -2169,12 +2938,7 @@ async function checkDrafts(
   await archive.save(record);
   await refresh();
   const ui = (script: string) => evalVoid(shellContents, `(() => { ${script} })()`);
-  const select = (count: number) =>
-    ui(`
-    const choice = document.querySelector('#context-count');
-    choice.value = '${String(count)}';
-    choice.dispatchEvent(new Event('change'));
-  `);
+  const select = (count: number) => chooseContext(shellContents, count);
   const type = (text: string) =>
     ui(`
     const draft = document.querySelector('#chat-draft');
@@ -2877,6 +3641,12 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   );
 
   for (const provider of PROVIDER_IDS) {
+    await checkInterruptedReplies(provider, context);
+    results.push(
+      `${provider} resumes interrupted replies, stops in both views and recovers after a page crash.`,
+    );
+  }
+  for (const provider of PROVIDER_IDS) {
     await checkDrafts(provider, context);
     results.push(
       `${provider} received complete drafts once with all, none or two saved messages. History kept the questions and replies.`,
@@ -3212,6 +3982,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       ],
       `${provider} keeps the badge and reply announcement steady through both updates`,
     );
+    const beforeOffline = elapsedSeconds((await readProgress()).elapsed);
     await evalVoid(
       contents,
       `document.body.insertAdjacentHTML('beforeend', '<div id="offline" role="alert">You’re offline.</div>')`,
@@ -3222,7 +3993,8 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         evalBool(
           shellContents,
           `document.querySelector('#status-label').textContent === 'Offline' &&
-           document.querySelector('.send-chat').disabled && document.querySelector('.typing-row').hidden`,
+           document.querySelector('.send-chat').disabled && document.querySelector('.typing-row').hidden &&
+           document.querySelector('.reply-timer').textContent === ''`,
         ),
       `${provider} shows the offline status during the held reply`,
     );
@@ -3241,8 +4013,38 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     );
     await evalVoid(contents, "document.querySelector('#offline').remove()");
     await until(
-      () => activeSession.generating && evalBool(shellContents, lockedReply(changedModel)),
+      () =>
+        activeSession.generating &&
+        evalBool(
+          shellContents,
+          `${lockedReply(changedModel)} && document.querySelector('#reply-state').textContent === 'Writing a reply' &&
+           !document.querySelector('.typing-row').hidden && document.querySelector('.reply-timer').textContent !== ''`,
+        ),
       `${provider} resumes the reply with the same model button focused and locked`,
+    );
+    assert.ok(
+      beforeOffline > 0 && elapsedSeconds((await readProgress()).elapsed) >= beforeOffline,
+      `${provider} keeps the elapsed time for the same reply across reconnect`,
+    );
+    await assert.rejects(
+      dispatch('control-options', { id: activeSession.record.id, kind: 'model' }),
+      /Controls aren’t available/,
+    );
+    // Observe the unlock itself. A round trip to the renderer can outlast the
+    // wait for the last line, and polling can miss a brief premature unlock.
+    await evalVoid(
+      shellContents,
+      `(() => {
+        const button = window.focusedModel;
+        const changes = [];
+        const observer = new MutationObserver(() => {
+          if (!button.hasAttribute('aria-disabled')) {
+            changes.push([document.querySelector('#reply-state').textContent, document.activeElement === button]);
+          }
+        });
+        observer.observe(button, { attributes: true, attributeFilter: ['aria-disabled'] });
+        window.readModelUnlocks = () => { observer.disconnect(); return changes; };
+      })()`,
     );
     await evalVoid(
       contents,
@@ -3256,9 +4058,14 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       () =>
         evalBool(
           shellContents,
-          '!document.querySelector(".chat-thread.writing") && document.querySelector(".answer-body")?.textContent.includes("Select a gesture.")',
+          '!document.querySelector(".chat-thread.writing") && document.querySelector("#reply-state").textContent === "Reply complete" && document.querySelector(".answer-body")?.textContent.includes("Select a gesture.")',
         ),
       'finished rich answer',
+    );
+    assert.deepEqual(
+      await evalUnknown(shellContents, 'window.readModelUnlocks()'),
+      [['Reply complete', true]],
+      `${provider} unlocks the focused model only when the last line has settled`,
     );
     assert.equal(
       (await readProgress()).visible,

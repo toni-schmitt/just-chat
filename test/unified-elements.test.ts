@@ -957,6 +957,305 @@ void test('collectWidget preserves native pixels for blob bitmaps and uses high 
   );
 });
 
+void test('reply notices come from the provider, outside prompts and answer text', () => {
+  for (const [provider, notice] of [
+    [CLAUDE_ID, '<span role="status">Checking for a response…</span>'],
+    [CHATGPT_ID, '<div role="alert">Connection interrupted. Waiting for the complete answer</div>'],
+    [
+      MISTRAL_ID,
+      '<div>You appear to be offline. Please try again later. <button>Retry</button></div>',
+    ],
+    [GEMINI_ID, '<button>Try again</button>'],
+  ] as const) {
+    const { document, adapter } = create(
+      provider,
+      `
+      <div data-message-author-role="user">${notice}</div>
+      <div data-message-author-role="assistant"><div class="markdown">${notice}</div></div>
+      <div hidden>${notice}</div>`,
+    );
+    assert.equal(adapter.interruption(), undefined, provider);
+    document.body.insertAdjacentHTML('beforeend', notice);
+    assert.equal(
+      adapter.interruption(),
+      provider === MISTRAL_ID || provider === GEMINI_ID ? 'page' : 'reply',
+      provider,
+    );
+    const inline = create(
+      provider,
+      `<div data-message-author-role="assistant">
+        <div class="markdown">Partial reply</div>
+        <section role="alert">${notice}</section>
+      </div>`,
+    );
+    assert.equal(inline.adapter.interruption(), 'reply', provider);
+    inline.document.body.insertAdjacentHTML(
+      'beforeend',
+      '<div data-message-author-role="user">Next question</div>',
+    );
+    assert.equal(inline.adapter.interruption(), undefined, provider);
+  }
+  const { adapter } = create(
+    MISTRAL_ID,
+    `<div data-message-author-role="user">Name a fruit</div>
+    <div data-message-author-role="assistant"><button>Thought for 1s</button>
+    <button aria-label="Try again"></button><button aria-label="Copy"></button>
+    <button aria-label="Read aloud"></button></div>`,
+  );
+  assert.equal(adapter.emptyReply(), true);
+  assert.deepEqual(adapter.messages(), [{ role: 'user', content: 'Name a fruit' }]);
+});
+
+void test('a nested ChatGPT alert belongs to the outermost turn until the next prompt', () => {
+  const { document, adapter } = create(
+    CHATGPT_ID,
+    `
+    <article data-turn="assistant">
+      <div data-message-author-role="assistant">
+        <div class="markdown">Partial reply</div>
+        <div role="alert">Connection interrupted. <b>Waiting for the complete answer</b></div>
+      </div>
+    </article>`,
+  );
+  assert.equal(adapter.interruption(), 'reply');
+  document.body.insertAdjacentHTML(
+    'beforeend',
+    '<article data-turn="user">Next question</article>',
+  );
+  assert.equal(adapter.interruption(), undefined);
+});
+
+void test('reply alerts keep the notice separate from the Retry action', () => {
+  for (const [provider, notice, action] of [
+    [
+      CHATGPT_ID,
+      '<div>Connection interrupted. <b>Waiting for the complete answer</b></div>',
+      '<button>Retry</button>',
+    ],
+    [CLAUDE_ID, '<p>Checking for a response…</p>', '<div role="button"><span>Retry</span></div>'],
+  ] as const) {
+    const { document, adapter } = create(
+      provider,
+      `<div data-message-author-role="assistant">
+        <div class="markdown">Partial reply</div>
+        <div role="alert">${notice}${action}</div>
+      </div>`,
+    );
+    assert.equal(adapter.interruption(), 'reply', provider);
+    mustSelect(document, '[role="alert"]').firstElementChild?.remove();
+    assert.equal(adapter.interruption(), undefined, provider);
+  }
+});
+
+void test('reply notices can start with icons and span inline elements without an alert role', () => {
+  for (const [provider, notice] of [
+    [
+      MISTRAL_ID,
+      '<div><svg><title>Offline</title></svg>You appear to be offline. Please try again later.</div>',
+    ],
+    [CHATGPT_ID, '<div>Connection interrupted. <b>Waiting for the complete answer</b></div>'],
+    [CLAUDE_ID, '<p><span>Checking for </span><em>a response…</em></p>'],
+    [GEMINI_ID, '<button><mat-icon>refresh</mat-icon>Try <span>again</span></button>'],
+  ] as const) {
+    const { document, adapter } = create(
+      provider,
+      `
+      <div><span hidden>${notice}</span></div>
+      <div data-message-author-role="assistant"><div class="markdown">${notice}</div></div>
+      <div data-message-author-role="user">${notice}</div>`,
+    );
+    assert.equal(adapter.interruption(), undefined, provider);
+    document.body.insertAdjacentHTML('beforeend', notice);
+    assert.equal(
+      adapter.interruption(),
+      provider === MISTRAL_ID || provider === GEMINI_ID ? 'page' : 'reply',
+      provider,
+    );
+  }
+});
+
+void test('the notice scan skips ordinary paragraphs in earlier turns', () => {
+  const { document, adapter } = create(
+    CHATGPT_ID,
+    `
+    <article data-turn="assistant"><p id="old">Earlier reply</p></article>
+    <article data-turn="assistant"><div role="alert">Connection interrupted. Waiting for the complete answer</div></article>`,
+  );
+  const old = mustSelect(document, '#old');
+  Object.defineProperty(old, 'firstChild', { get: () => assert.fail('Read an old paragraph') });
+  assert.equal(adapter.interruption(), 'reply');
+});
+
+void test('the notice scan stops before reading an entire conversation wrapper', () => {
+  const { document, adapter } = create(
+    CHATGPT_ID,
+    `<div role="alert"><b>${'<i></i>'.repeat(17)}<i id="end">End</i></b></div>`,
+  );
+  const root = mustSelect(document, 'div');
+  Object.defineProperty(root, 'textContent', { get: () => assert.fail('Read the whole wrapper') });
+  const last = mustSelect(document, '#end');
+  Object.defineProperty(last, 'childNodes', {
+    get: () => assert.fail('Read past the notice budget'),
+  });
+  assert.equal(adapter.interruption(), undefined);
+});
+
+void test('a Stop button in a toolbar can signal generation without exposing a click', () => {
+  const { adapter } = create(CLAUDE_ID, '<div role="toolbar"><button>Stop response</button></div>');
+  assert.equal(adapter.generating(), true);
+  assert.equal(adapter.generation(null).stopKey, '');
+});
+
+void test('Original recognizes a click inside a labelled Stop control without exposing it to Unified', () => {
+  const { document, adapter } = create(
+    CLAUDE_ID,
+    `<div role="toolbar">
+       <div role="button" aria-label="Stop response"><button id="inner"></button></div>
+       <button id="other"></button>
+     </div>`,
+  );
+  assert.equal(adapter.isStopEvent(mustSelect(document, '#inner')), true);
+  assert.equal(adapter.isStopEvent(mustSelect(document, '#other')), false);
+  assert.deepEqual(adapter.generation(null), { generating: true, stopKey: '' });
+});
+
+void test('Unified clicks only the labelled Stop wrapper outside a toolbar', () => {
+  const { document, adapter } = create(
+    CLAUDE_ID,
+    `<header><span>Incognito chat</span></header>
+     <div role="button" aria-label="Stop response"><button id="inner"></button></div>`,
+  );
+  const wrapper = mustSelect(document, '[role="button"]');
+  const inner = mustSelect(document, '#inner');
+  const clicks: (EventTarget | null)[] = [];
+  wrapper.addEventListener('click', event => clicks.push(event.target));
+  assert.ok(adapter.isStopEvent(inner));
+  const { stopKey } = adapter.generation(null);
+  assert.ok(stopKey);
+  adapter.stop(stopKey, Date.now() + 1000, 'new');
+  assert.equal(clicks.length, 1);
+  assert.equal(clicks[0], wrapper);
+  wrapper.replaceWith(inner);
+  assert.equal(adapter.generation(null).stopKey, '');
+  assert.throws(() => {
+    adapter.stop(stopKey, Date.now() + 1000, 'new');
+  }, /can’t be stopped/);
+});
+
+void test('unrelated Stop buttons neither block Send nor receive a reply click', () => {
+  for (const provider of [CLAUDE_ID, CHATGPT_ID, MISTRAL_ID, GEMINI_ID]) {
+    const { document, adapter } = create(
+      provider,
+      `
+      <a href="/elsewhere"><button>Stop response</button></a>
+      <nav><button>Stop</button></nav>
+      <div role="menu"><button>Stop generating</button></div>
+      <div role="toolbar"><button>Stop</button></div>
+      <button>Stop</button>
+      <button data-testid="stop-button" aria-label="Stop playback">Stop response</button>`,
+    );
+    for (const button of document.querySelectorAll('button')) {
+      button.addEventListener('click', () => assert.fail('Unexpected click'));
+      assert.equal(adapter.isStopEvent(button), false, provider);
+    }
+    assert.deepEqual(adapter.generation(null), { generating: false, stopKey: '' }, provider);
+  }
+});
+
+void test('a toolbar signal does not hide the single safe reply control', () => {
+  const { document, adapter } = create(
+    CLAUDE_ID,
+    `
+    <header><span>Incognito chat</span></header>
+    <div role="toolbar"><button>Stop response</button></div>
+    <button id="native">Stop response</button>`,
+  );
+  const toolbar = mustSelect(document, 'div button');
+  const native = mustSelect(document, '#native');
+  toolbar.addEventListener('click', () => assert.fail('Clicked a toolbar button'));
+  let clicked = false;
+  native.addEventListener('click', () => {
+    clicked = true;
+  });
+  const { generating, stopKey } = adapter.generation(null);
+  assert.ok(generating && stopKey);
+  assert.equal(adapter.isStopEvent(toolbar), true);
+  adapter.stop(stopKey, Date.now() + 1000, 'new');
+  assert.ok(clicked);
+  native.remove();
+  assert.deepEqual(adapter.generation(null), { generating: true, stopKey: '' });
+  assert.throws(() => {
+    adapter.stop(stopKey, Date.now() + 1000, 'new');
+  }, /can’t be stopped/);
+});
+
+void test('a bare ChatGPT Stop must belong to the prompt form', () => {
+  const { document, adapter } = create(
+    CHATGPT_ID,
+    `
+    <form><textarea id="prompt-textarea"></textarea><button id="reply">Stop</button></form>
+    <form><button id="audio">Stop</button></form>`,
+  );
+  assert.ok(adapter.generation(null).stopKey);
+  assert.ok(adapter.isStopEvent(mustSelect(document, '#reply')));
+  assert.equal(adapter.isStopEvent(mustSelect(document, '#audio')), false);
+  mustSelect(document, '#reply').remove();
+  assert.equal(adapter.generating(), false);
+});
+
+void test('Stop only clicks the same enabled provider control on the verified route', () => {
+  const { document, adapter } = create(
+    CLAUDE_ID,
+    `
+    <header><span>Incognito chat</span></header>
+    <div data-message-author-role="assistant"><button>Stop response</button></div>
+    <button disabled>Stop response</button><button hidden>Stop response</button>
+    <button id="native" aria-label="Stop response"><span></span></button>`,
+  );
+  const native = mustSelect(document, '#native');
+  let clicks = 0;
+  native.addEventListener('click', () => {
+    clicks++;
+  });
+  const key = adapter.generation(null).stopKey;
+  assert.ok(key);
+  assert.equal(adapter.isStopEvent(mustSelect(document, '#native span')), true);
+  assert.equal(adapter.isStopEvent(mustSelect(document, 'div button')), false);
+  const stop = () => {
+    adapter.stop(key, Date.now() + 1000, 'new');
+  };
+  native.setAttribute('data-testid', 'stop-button');
+  native.setAttribute('aria-label', 'Stop playback');
+  assert.throws(stop, /can’t be stopped/);
+  native.setAttribute('aria-label', 'Stop response');
+  assert.throws(() => {
+    adapter.stop(key, 0, 'new');
+  });
+  assert.throws(() => {
+    adapter.stop(key, Date.now() + 1000, 'other');
+  });
+  assert.equal(clicks, 0);
+  stop();
+  assert.equal(clicks, 1);
+  const duplicate = native.cloneNode(true);
+  document.body.append(duplicate);
+  assert.equal(adapter.generating(), true);
+  assert.equal(adapter.generation(null).stopKey, '');
+  assert.equal(adapter.isStopEvent(duplicate), true);
+  assert.equal(adapter.isStopEvent(native), true);
+  assert.throws(stop);
+  document.body.removeChild(duplicate);
+  native.replaceWith(native.cloneNode(true));
+  assert.notEqual(adapter.generation(null).stopKey, key);
+  assert.throws(stop);
+  const current = adapter.generation(null).stopKey;
+  mustSelect(document, 'header').remove();
+  assert.throws(() => {
+    adapter.stop(current, Date.now() + 1000, 'new');
+  });
+  assert.equal(clicks, 1);
+});
+
 void test('ChatGPT links and cards use the download control for that attachment in the same response', () => {
   const { document, adapter } = create(
     CHATGPT_ID,

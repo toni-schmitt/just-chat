@@ -1362,6 +1362,19 @@ async function checkComposerControlsAndLimits(
     `${provider} outlines keyboard focus and closes on Tab`,
   );
   await openMenu();
+  await dispatch('screen', { screen: 'home' });
+  const menuClosed = `document.querySelector('.composer-menu').hidden &&
+    ${modelButton}.getAttribute('aria-expanded') === 'false'`;
+  await until(
+    () => evalBool(shell, menuClosed),
+    `${provider} closes the model menu when leaving the provider`,
+  );
+  await dispatch('screen', { screen: 'provider' });
+  await until(
+    () => evalBool(shell, `${modelButton}.checkVisibility() && ${menuClosed}`),
+    `${provider} returns to the composer without reopening the menu`,
+  );
+  await openMenu();
   await evalVoid(shell, "document.querySelector('#chat-draft').focus()");
   assert.ok(
     await evalBool(shell, "document.querySelector('.composer-menu').hidden"),

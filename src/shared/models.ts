@@ -29,6 +29,16 @@ export function isSeparatePanel(mode: PanelMode): boolean {
   return mode !== '' && mode !== 'inline';
 }
 
+const replyStatusSchema = z.enum([
+  '',
+  'complete',
+  'stopped',
+  'interrupted',
+  'unconfirmed',
+  'empty',
+]);
+export type ReplyStatus = z.infer<typeof replyStatusSchema>;
+
 export const providerOverlaySchema = z.enum(['file-viewer', 'download-confirmation']);
 export type ProviderOverlay = z.infer<typeof providerOverlaySchema>;
 
@@ -147,6 +157,9 @@ export interface CurrentSessionState {
   resultHeight: number;
   composerReady: boolean;
   generating: boolean;
+  stopKey: string;
+  replyStatus: ReplyStatus;
+  crashed: boolean;
   sending: boolean;
   activity: string;
   usageLimit: string;
@@ -317,6 +330,9 @@ const rawCurrentSessionStateSchema = z.object({
   resultHeight: z.number(),
   composerReady: z.boolean(),
   generating: z.boolean(),
+  stopKey: z.string(),
+  replyStatus: replyStatusSchema,
+  crashed: z.boolean(),
   sending: z.boolean(),
   activity: z.string(),
   usageLimit: z.string(),
@@ -355,6 +371,9 @@ const currentSessionStateSchema: z.ZodType<CurrentSessionState> =
       resultHeight: raw.resultHeight,
       composerReady: raw.composerReady,
       generating: raw.generating,
+      stopKey: raw.stopKey,
+      replyStatus: raw.replyStatus,
+      crashed: raw.crashed,
       sending: raw.sending,
       activity: raw.activity,
       usageLimit: raw.usageLimit,

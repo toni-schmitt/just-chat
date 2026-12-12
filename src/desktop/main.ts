@@ -112,6 +112,7 @@ import { createDownloadedPreview } from './downloaded-preview.ts';
 import { createHistory, type HistoryController } from './history.ts';
 import { requestDecision } from './network-policy.ts';
 import { acceptsPreview, csvPreview, MAX_PREVIEW_BYTES, PreviewError } from './preview-file.ts';
+import { Reply } from './reply.ts';
 import { readSetup, saveSetup } from './setup.ts';
 import { installedStoragePaths, projectStoragePaths } from './storage.ts';
 import {
@@ -313,7 +314,13 @@ function requireShellContents(): WebContents {
 
 function editableQuestion(target: LiveSession, text: string): string {
   const first = target.delivery?.retry?.continuation ?? target.continuation;
-  return target.lastSubmittedStart === 0 && first?.text === text ? first.question : text;
+  if (first?.text !== text) return text;
+  // Returning to a cached route restores the turns without a submission index.
+  const index =
+    target.lastSubmittedStart < 0
+      ? target.sessionMessages.findLastIndex(message => message.role === 'user')
+      : target.lastSubmittedStart;
+  return index === 0 ? first.question : text;
 }
 
 function failedTurn(target: LiveSession): EchoRetryState | undefined {
@@ -347,6 +354,7 @@ function controlTarget(id: ConversationId): LiveSession {
     target.loading ||
     isSeparatePanel(target.panel) ||
     target.generating ||
+    target.reply.writing ||
     target.sending
   ) {
     throw new Error('Controls aren’t available right now.');
@@ -393,7 +401,10 @@ function publicState(): PublicState {
         resultKey: current.resultKey,
         resultHeight: current.resultHeight,
         composerReady: current.composerReady,
-        generating: current.generating,
+        generating: current.generating || current.reply.writing,
+        replyStatus: current.reply.status,
+        stopKey: current.verified ? current.reply.stopKey : '',
+        crashed: current.crashed,
         sending: current.sending,
         activity: current.verified && current.generating ? current.activity : '',
         usageLimit: current.verified ? current.usageLimit : '',
@@ -405,7 +416,7 @@ function publicState(): PublicState {
             ? editableQuestion(current, current.submittedText)
             : current.delivery?.missing
               ? editableQuestion(current, current.delivery.text)
-              : '',
+              : editableQuestion(current, current.reply.recovery),
         deliveryIssue:
           current.deliveryIssue ||
           (current.requestIssue === 'blocked'
@@ -1618,6 +1629,9 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
       // appeared locally. Offer the prompt for editing without resending it.
       preservedPrompt = editableQuestion(target, target.submittedText);
     }
+    const recovery =
+      restarted && !preservedPrompt ? editableQuestion(target, target.reply.recovery) : '';
+    target.reply.reset(recovery, recovery ? target.reply.status : '');
     target.lastRawSnapshotTranscript = null;
     target.reloadPending = false;
     target.lastSubmittedStart = -1;
@@ -2563,6 +2577,7 @@ function detachView(): void {
     closePanel(old);
     current = null;
     clearTimeout(old.delivery?.timer);
+    old.reply.reset();
     shellContents?.send(IPC_CHANNELS.appUnmountProvider);
     if (!old.contents.isDestroyed()) old.contents.close();
   }
@@ -2857,6 +2872,19 @@ async function openProvider(
     liveKeys: {},
     sending: false,
     generating: false,
+    reply: new Reply(provider.id, notify => {
+      if (current !== target) return;
+      publish();
+      if (
+        notify &&
+        providerReady(target) &&
+        !target.requestIssue &&
+        !target.deliveryIssue &&
+        !target.usageLimit
+      ) {
+        showReplyNotification(target);
+      }
+    }),
     activity: '',
     usageLimit: '',
     controls: [],
@@ -3090,6 +3118,7 @@ async function openProvider(
   contents.once('destroyed', () => {
     if (current !== target) return;
     clearTimeout(target.delivery?.timer);
+    target.reply.reset();
     closePanel(target);
     current = null;
     if (screen === 'provider') screen = 'home';
@@ -3100,7 +3129,10 @@ async function openProvider(
     closePanel(target);
     clearTimeout(target.delivery?.timer);
     target.delivery = null;
+    target.reply.pageStopped();
     target.crashed = true;
+    target.composerReady = false;
+    target.liveKeys = {};
     target.verified = false;
     target.overlay = null;
     target.loading = false;
@@ -3264,6 +3296,24 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
   const expiresAt = Date.now() + commandWindow;
   let request: ProviderCommandRequest;
   switch (action) {
+    case 'stop': {
+      const value = rest[0];
+      if (
+        typeof value !== 'object' ||
+        value === null ||
+        !('key' in value) ||
+        !('expectedRouteKey' in value)
+      ) {
+        throw new Error('Invalid stop request.');
+      }
+      request = {
+        id,
+        action: 'stop',
+        value: { key: String(value.key), expectedRouteKey: String(value.expectedRouteKey) },
+        expiresAt,
+      };
+      break;
+    }
     case 'verify':
       request = { id, action: 'verify', expiresAt };
       break;
@@ -3364,9 +3414,13 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
     function finish(error?: string, data?: ProviderReplyData): void {
       if (delivery) delete delivery.onEcho;
       clearTimeout(timer);
+      target.contents.removeListener('render-process-gone', onGone);
       ipcMain.removeListener(IPC_CHANNELS.providerReply, onReply);
       if (error) reject(new Error(error.slice(0, 300)));
       else resolve(data);
+    }
+    function onGone(): void {
+      finish('The provider page stopped.');
     }
     function onReply(
       event: IpcMainEvent,
@@ -3404,6 +3458,7 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
         finish();
       };
     ipcMain.on(IPC_CHANNELS.providerReply, onReply);
+    target.contents.once('render-process-gone', onGone);
     target.contents.send(IPC_CHANNELS.providerCommand, request);
   });
 }
@@ -3574,19 +3629,11 @@ ipcMain.on(IPC_CHANNELS.providerResultHeight, (event, rawKey: unknown, rawHeight
 });
 
 // Held at module scope so the click handler survives garbage collection.
-let replyNotification: Notification | null = null;
-
-function notifyReplyReady(target: LiveSession): void {
-  // Automated checks run with a hidden window and must not post to the user's desktop.
-  if (hiddenCheck || visualCheck || reviewCheck) return;
-  // The provider sends the final reply text just after the state that ends generation.
-  // Waiting for it also skips short pauses where generation picks back up.
-  setTimeout(() => {
-    showReplyNotification(target);
-  }, 1000);
-}
+let replyNotification: { popup: Notification; sessionId: string; count: number } | null = null;
 
 function showReplyNotification(target: LiveSession): void {
+  // Automated checks run with a hidden window and must not post to the user's desktop.
+  if (hiddenCheck || visualCheck || reviewCheck) return;
   if (current !== target || target.generating) return;
   if (!win || win.isDestroyed()) return;
   if (win.isFocused()) return;
@@ -3594,15 +3641,17 @@ function showReplyNotification(target: LiveSession): void {
   const provider = providerFor(target.record.provider).name;
   const named = target.record.title !== 'New conversation';
   const reply = target.record.messages.at(-1);
-  const replyText = reply?.role === 'assistant' ? reply.content.replace(/\s+/g, ' ').trim() : '';
-  replyNotification?.close();
-  replyNotification = new Notification({
+  if (reply?.role !== 'assistant') return;
+  const replyText = reply.content.replace(/\s+/g, ' ').trim();
+  replyNotification?.popup.close();
+  const popup = new Notification({
     title: named ? target.record.title : provider,
     ...(named ? { subtitle: provider } : {}),
     body: replyText.slice(0, 200) || `${provider} finished replying.`,
   });
-  replyNotification.on('click', revealWindow);
-  replyNotification.show();
+  replyNotification = { popup, sessionId: target.sessionId, count: target.record.messages.length };
+  popup.on('click', revealWindow);
+  popup.show();
 }
 
 ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
@@ -3628,6 +3677,11 @@ ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
     current.crashed
   )
     return;
+  // The Stop gesture arrives before the provider updates its controls and activity.
+  if (value.verified && value.stopped && value.generating === undefined) {
+    current.reply.observe(value);
+    return;
+  }
   if (value.pageIssue !== undefined) {
     current.pageIssue =
       value.pageIssue ||
@@ -3655,10 +3709,16 @@ ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
   }
   if (typeof value.accountChanged === 'boolean') current.accountChanged = value.accountChanged;
   if (typeof value.composerReady === 'boolean') current.composerReady = value.composerReady;
-  if (typeof value.generating === 'boolean') {
-    if (current.generating && !value.generating) notifyReplyReady(current);
-    current.generating = value.generating;
+  current.reply.observe(value);
+  if (
+    current.reply.status === 'interrupted' &&
+    replyNotification?.sessionId === current.sessionId &&
+    replyNotification.count === current.record.messages.length
+  ) {
+    replyNotification.popup.close();
+    replyNotification = null;
   }
+  if (typeof value.generating === 'boolean') current.generating = value.generating;
   current.activity = typeof value.activity === 'string' ? value.activity.slice(0, 180) : '';
   const prevLimit = current.usageLimit;
   current.usageLimit =
@@ -4119,9 +4179,12 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       );
       return;
     }
+    let previousMessages = target.sessionMessages;
     // The provider can finish the previous reply while accepting this send.
-    // Move the send boundary only after the shorter transcript is accepted.
+    // Compare replies and move the send boundary in the same shortened transcript.
     if (removed.length) {
+      const fragments = new Set(removed);
+      previousMessages = previousMessages.filter((_, index) => !fragments.has(index));
       const shift = (index: number): number => index - removed.filter(i => i < index).length;
       target.lastSubmittedStart = shift(target.lastSubmittedStart);
       if (delivery) {
@@ -4180,6 +4243,13 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         target.sending = false;
       }
     }
+    // Reattaching an unchanged saved chat is not a new answer. Keep its recovery state.
+    if (!lateRestore && !target.delivery)
+      target.reply.snapshot(
+        previousMessages,
+        target.sessionMessages,
+        delivery ? target.lastSubmittedStart : undefined,
+      );
     target.liveKeys = {};
     target.turnKeys = rows.map((row, i) => {
       if ('previous' in row) return oldKeys[row.previous] ?? null;
@@ -4514,6 +4584,20 @@ const actionHandlers: ActionHandlers = {
     await shell.openExternal(url);
     return undefined;
   },
+  stop: async payload => {
+    const target = current;
+    if (
+      screen !== 'provider' ||
+      !target?.verified ||
+      target.record.id !== payload.id ||
+      !target.generating ||
+      target.reply.stopKey !== payload.key
+    ) {
+      throw new Error('This reply can’t be stopped.');
+    }
+    await providerCommand(target, 'stop', { key: payload.key, expectedRouteKey: target.nativeKey });
+    return undefined;
+  },
   send: async payload => {
     const target = current;
     if (target && !target.contents.isDestroyed()) {
@@ -4572,6 +4656,8 @@ const actionHandlers: ActionHandlers = {
     target.sentAt = Date.now();
     target.sentDocumentVersion = target.documentVersion;
     target.submittedText = text;
+    // Match the provider's full text, but recover only the question the user typed.
+    const restoreReply = target.reply.begin(payload.text);
     target.accountChanged = false;
     target.sending = true;
     target.deliveryIssue = '';
@@ -4587,6 +4673,7 @@ const actionHandlers: ActionHandlers = {
       }
       const msg = errorMessage(error);
       if (msg !== 'The private chat didn’t respond.') {
+        restoreReply();
         if (!target.sessionMessages.length) target.continuation = null;
         // The account alert can disappear while the editor is still inserting.
         // Keep the failed turn available until its replacement is confirmed.
@@ -4979,6 +5066,8 @@ async function dispatch(
       return actionHandlers.source(parsed.payload);
     case 'send':
       return actionHandlers.send(parsed.payload);
+    case 'stop':
+      return actionHandlers.stop(parsed.payload);
     case 'widget-control':
       return actionHandlers['widget-control'](parsed.payload);
     case 'control-options':
