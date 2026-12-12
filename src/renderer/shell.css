@@ -30,7 +30,7 @@ html[data-platform='darwin'] .shell-bar {
 }
 #toolbar-title {
   flex: 1;
-  min-width: 0;
+  min-width: max-content;
   margin: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -52,6 +52,20 @@ html[data-platform='darwin'] .shell-bar {
 
 .shell-actions {
   gap: 4px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.shell-actions > * {
+  flex: none;
+}
+@media (max-width: 1050px) {
+  .shell-actions .shell-tool {
+    gap: 4px;
+    padding-inline: 5px;
+  }
+  .view-toggle .view-toggle-option {
+    padding-inline: 6px;
+  }
 }
 .shell-tool {
   justify-content: center;
@@ -409,6 +423,10 @@ html[data-platform='darwin'] .shell-bar {
   font-weight: 650;
   color: var(--accent, #555c85);
 }
+.prompt-preview {
+  overflow: clip;
+}
+.prompt-preview,
 .transcript-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

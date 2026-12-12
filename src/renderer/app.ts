@@ -246,7 +246,7 @@ function archivePage(): string {
     ${messages
       .map(
         message =>
-          `<article class="transcript-turn"><h3 class="${message.role === 'assistant' ? 'chat-sr' : ''}">${message.role === 'user' ? 'You' : 'Reply'}</h3><div class="transcript-text">${escapeHtml(message.content)}</div></article>`,
+          `<article class="transcript-turn"><h3 class="${message.role === 'assistant' ? 'chat-sr' : ''}">${message.role === 'user' ? 'You' : 'Reply'}</h3><div class="transcript-text" dir="auto">${escapeHtml(message.content)}</div></article>`,
       )
       .join('')}
   </section>`;
@@ -494,7 +494,10 @@ window.justChat.onParkProvider(({ sessionId, version }) => {
 
 function measureProvider(): void {
   const currentAuth = state?.auth ?? null;
-  const covered = signInDialog.open || historyOpen || !chatOptions.hidden;
+  const covered =
+    signInDialog.open ||
+    historyOpen ||
+    (!chatOptions.hidden && state?.current?.panel !== 'original');
   const previewId =
     state?.screen === 'provider' ? (state.current?.filePreviewId ?? undefined) : undefined;
   const nativeView = currentAuth?.id ?? previewId;
@@ -736,7 +739,10 @@ function render(next: PublicState): void {
   if (signInDialog.open && (changed || (!currentAuth && active?.verified))) closeSignIn();
   if (state?.screen === 'provider' && next.screen !== 'provider' && state.current) {
     chatUI.hide();
-    returnPosition = { session: state.current.sessionId, top: chatScroll.scrollTop };
+    // The chat already saved the thread position before showing a separate panel.
+    returnPosition = isSeparatePanel(state.current.panel)
+      ? null
+      : { session: state.current.sessionId, top: chatScroll.scrollTop };
   }
   state = next;
   if (changed) {
