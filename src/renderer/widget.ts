@@ -589,6 +589,7 @@ export function paintWidget(
       const empty = document.createElement('p');
       empty.textContent = 'No links are available here. Check the reply in Original view.';
       dialog.append(empty);
+      dialog.ariaDescribedByElements = [empty];
     }
     const close = document.createElement('button');
     close.type = 'button';

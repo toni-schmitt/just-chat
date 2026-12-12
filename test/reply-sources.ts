@@ -330,7 +330,8 @@ async function checkGeminiChip(
     const answer = document.querySelector('#messages').lastElementChild;
     answer.innerHTML = '<message-content><p><response-element><link-block><a href="${url}">Node.js Releases page</a></link-block></response-element></p>' +
       '<p><sources-carousel-inline><source-inline-chip></source-inline-chip></sources-carousel-inline></p>' +
-      '<p><a href="${url}">Same page</a><a href="https://user@example.org/">Unsupported</a></p></message-content>';
+      '<p><a href="${url}">Same page</a><a href="https://user@example.org/">Unsupported</a>' +
+      '<a href="https://example.org/guide">Upgrade guide</a></p></message-content>';
     // Insert the block separately so the HTML parser doesn't close the paragraph before it.
     answer.querySelector('source-inline-chip').innerHTML = '<div class="source-inline-chip-container luminous-sources">' +
       '<button aria-haspopup="dialog" aria-expanded="false" aria-label="Node.js">Node.js</button></div>';
@@ -346,30 +347,36 @@ async function checkGeminiChip(
     await shellContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', {
       enabled: true,
     });
-    const enter = async () => {
+    const press = async (key: 'Enter' | 'Space' | 'Escape') => {
+      const { code, text } = {
+        Enter: { code: 13, text: '\r' },
+        Space: { code: 32, text: ' ' },
+        Escape: { code: 27, text: '' },
+      }[key];
       for (const type of ['keyDown', 'keyUp']) {
         await shellContents.debugger.sendCommand('Input.dispatchKeyEvent', {
           type,
-          key: 'Enter',
-          code: 'Enter',
-          windowsVirtualKeyCode: 13,
-          text: type === 'keyDown' ? '\r' : '',
+          key: key === 'Space' ? ' ' : key,
+          code: key,
+          windowsVirtualKeyCode: code,
+          text: type === 'keyDown' ? text : '',
         });
       }
     };
     await evalVoid(shellContents, `${chip}.focus()`);
-    await enter();
+    await press('Enter');
     await until(
       () =>
         evalBool(
           shellContents,
-          `${dialog}?.checkVisibility() && ${dialog}.querySelectorAll('a').length === 1 &&
+          `${dialog}?.checkVisibility() && ${dialog}.querySelectorAll('a').length === 2 &&
+      ${dialog}.querySelectorAll('a')[1].href === 'https://example.org/guide' &&
       ${widget}.activeElement === ${dialog}.querySelector('a') && ${dialog}.querySelector('a').textContent.includes('Node.js Releases page')`,
         ),
       'the chip lists only distinct links from its own reply',
     );
     assert.deepEqual(opened, []);
-    await enter();
+    await press('Enter');
     await until(
       () =>
         opened.length > 0 &&
@@ -377,25 +384,38 @@ async function checkGeminiChip(
       'choosing a link returns focus to the chip',
     );
     assert.deepEqual(opened, [url]);
+    await evalVoid(
+      contents,
+      `document.querySelectorAll('#messages > :last-child a[href^="https://example.org/"]').forEach(link => link.remove())`,
+    );
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `${chip}?.checkVisibility() && !${widget}.querySelector('a[href]')`,
+        ),
+      'the reply has no eligible links',
+    );
+    await evalVoid(shellContents, `${chip}.focus()`);
+    await press('Space');
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `${dialog}?.ariaDescribedByElements?.[0]?.textContent.includes('Original view') &&
+          !${dialog}.querySelector('a') && ${widget}.activeElement === ${dialog}.querySelector('button')`,
+        ),
+      'the empty dialog describes the fallback and focuses Close',
+    );
+    await press('Escape');
+    await until(
+      () => evalBool(shellContents, `!${dialog} && ${widget}.activeElement === ${chip}`),
+      'Escape returns focus to the chip',
+    );
   } finally {
     shellContents.debugger.detach();
   }
-  await evalVoid(
-    contents,
-    'document.querySelectorAll(\'#messages > :last-child a[href="https://example.org/releases"]\').forEach(link => link.remove())',
-  );
-  await until(
-    () =>
-      evalBool(shellContents, `${chip}?.checkVisibility() && !${widget}.querySelector('a[href]')`),
-    'the reply has no eligible links',
-  );
   await evalVoid(shellContents, `${chip}.click()`);
-  assert.ok(
-    await evalBool(
-      shellContents,
-      `${dialog}?.innerText.includes('Original view') && !${dialog}.querySelector('a')`,
-    ),
-  );
   await evalVoid(shellContents, `${dialog}.querySelector('button').click()`);
   assert.equal(await evalNumber(contents, 'window.forwarded'), 0);
   assert.deepEqual(opened, [url]);
