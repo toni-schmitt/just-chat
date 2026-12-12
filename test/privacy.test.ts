@@ -432,7 +432,7 @@ void test('a new generation identifies a repeat even before the composer clears 
 void test('Original view keeps both exchanges when a repeat appears before generation starts', () => {
   for (const restoreEarlier of [false, true]) {
     for (const answer of ['Same answer', 'Different answer']) {
-      const { page, first, thread, exchange, startReply } = repeatedQuestion();
+      const { page, first, thread, exchange } = repeatedQuestion();
       let saved = mergeSessionMessages([], first);
       let before = first.map(m => m.turnKey ?? null);
       const capture = () => {
@@ -455,14 +455,15 @@ void test('Original view keeps both exchanges when a repeat appears before gener
         capture();
       }
 
-      const stop = startReply();
       thread.insertAdjacentHTML(
         'beforeend',
-        `<model-response><message-content>${answer}</message-content></model-response>`,
+        `<model-response aria-busy="true"><message-content>${answer}</message-content></model-response>`,
       );
       const expected = ['Same question', 'Same answer', 'Same question', answer];
       assert.deepEqual(capture(), expected);
-      stop.remove();
+      const reply = thread.querySelector('model-response[aria-busy]');
+      assert.ok(reply);
+      reply.removeAttribute('aria-busy');
       assert.deepEqual(capture(), expected);
     }
   }
