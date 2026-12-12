@@ -1572,8 +1572,7 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
         retiredEchoKeys: new Set(target.retiredEchoKeys),
         submittedEchoes: new Map(target.submittedEchoes),
         blockedRequest:
-          !target.delivery &&
-          (target.requestIssue === 'blocked' || typeof target.requestIssue === 'object')
+          target.requestIssue === 'blocked' || typeof target.requestIssue === 'object'
             ? {
                 issue: target.requestIssue,
                 text: target.submittedText,
@@ -1735,14 +1734,15 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
           ...(authPromptRecovery ? { authRecovery: true } : { routeRecovery }),
         }
       : null;
-    // A local echo can end delivery tracking before the request succeeds.
-    // Restore the warning only with its original chat and unanswered turn.
+    // The local echo can arrive on either side of the chat change. Restore
+    // the block reason only if no other chat's draft needs recovery.
     if (
-      !target.delivery &&
+      (!target.delivery || target.delivery.routeRecovery?.id === target.record.id) &&
       restoredCandidate?.record === target.record &&
       restoredCandidate.blockedRequest
     ) {
       const { issue, text, start } = restoredCandidate.blockedRequest;
+      target.deliveryIssue = '';
       target.requestIssue = issue;
       target.submittedText = text;
       target.lastSubmittedStart = start;

@@ -1266,10 +1266,20 @@ async function checkFormattedDelivery(
     await check();
     await send(sample);
     await check();
-    const showPrompt = async (prompt: string, blocked = false): Promise<void> => {
+    const showPrompt = async (
+      prompt: string,
+      leave?: 'before echo' | 'after echo',
+    ): Promise<void> => {
       await evalVoid(contents, 'window.holdSend = true');
       await dispatch('send', { id: record.id, text: prompt });
-      if (blocked) await blockChatGPTRequest();
+      if (leave) {
+        await blockChatGPTRequest();
+        assert.match(state().current?.deliveryIssue ?? '', /Sending was blocked/);
+        if (leave === 'before echo') {
+          await switchAndReturn(prompt);
+          assert.match(state().current?.deliveryIssue ?? '', /Sending was blocked/);
+        }
+      }
       await evalVoid(
         contents,
         `window.finishSend();
@@ -1299,16 +1309,18 @@ async function checkFormattedDelivery(
     expected.push(away, 'Done');
     await check();
 
-    const blocked = 'A blocked message.';
-    await showPrompt(blocked, true);
-    const warning = state().current?.deliveryIssue;
-    assert.ok(warning?.includes('Sending was blocked'));
-    await switchAndReturn('');
-    assert.equal(state().current?.deliveryIssue, warning);
-    assert.equal(state().current?.missingMessage, blocked);
-    await evalVoid(contents, "document.querySelector('#messages').append(window.lateReply)");
-    expected.push(blocked, 'Done');
-    await check();
+    for (const leave of ['after echo', 'before echo'] as const) {
+      const blocked = `A blocked message (${leave}).`;
+      await showPrompt(blocked, leave);
+      const warning = state().current?.deliveryIssue;
+      assert.match(warning ?? '', /Sending was blocked/, leave);
+      if (leave === 'after echo') await switchAndReturn('');
+      assert.equal(state().current?.deliveryIssue, warning);
+      assert.equal(state().current?.missingMessage, blocked);
+      await evalVoid(contents, "document.querySelector('#messages').append(window.lateReply)");
+      expected.push(blocked, 'Done');
+      await check();
+    }
 
     // The original answer can arrive after a retry was blocked and echoed locally.
     const prompt = 'Check the request.';
