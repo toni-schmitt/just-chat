@@ -89,7 +89,12 @@ import {
   type ProviderConfig,
 } from '../shared/providers.ts';
 import { draftLimit, savedContext } from '../shared/continuation.ts';
-import { downloadNotice, firstNonEmpty, previewError } from '../shared/strings.ts';
+import {
+  downloadNotice,
+  firstNonEmpty,
+  matchesRenderedPrompt,
+  previewError,
+} from '../shared/strings.ts';
 import { readAppearance, saveAppearance } from './appearance.ts';
 import {
   alignSessionMessages,
@@ -120,6 +125,7 @@ import {
   loadSmokeHarness,
   type ActiveDelivery,
   type LiveSession,
+  type RequestFailure,
   type SnapshotAckTarget,
   type StaleRouteEntry,
   type UnsavedCloseGuard,
@@ -419,6 +425,7 @@ function publicState(): PublicState {
               : editableQuestion(current, current.reply.recovery),
         deliveryIssue:
           current.deliveryIssue ||
+          (typeof current.requestIssue === 'object' && current.requestIssue.reason) ||
           (current.requestIssue === 'blocked'
             ? 'Just Chat couldn’t confirm private mode for this message.'
             : current.requestIssue === 'retry'
@@ -695,7 +702,7 @@ function awaitingSubmission(target: LiveSession): boolean {
   );
 }
 
-function reportRequestIssue(target: LiveSession, issue: 'connection' | 'blocked'): void {
+function reportRequestIssue(target: LiveSession, issue: RequestFailure): void {
   target.requestIssue = issue;
   if (target.delivery) {
     clearTimeout(target.delivery.timer);
@@ -854,8 +861,9 @@ function getSession(provider: ProviderConfig): Session {
             if (!requestDecision(provider, details, true).cancel) {
               if (forSend) reportRequestIssue(target, 'blocked');
             } else if (forSend) {
-              current.deliveryIssue = result.reason;
-              publish();
+              // Keep the reason through a local echo. The original request
+              // can still get a reply after a retry was blocked.
+              reportRequestIssue(target, { reason: result.reason });
             } else {
               notify(result.reason);
             }
@@ -911,6 +919,18 @@ function isDeletionBlocked(id: ConversationId): boolean {
 
 function hasActiveDelivery(target: LiveSession): boolean {
   return target.sending || (target.delivery !== null && !target.delivery.missing);
+}
+
+// Keep an unconfirmed prompt editable elsewhere. Only its original chat
+// can confirm it, after the turns that were present at submission.
+function deliveryForRecord({ delivery, record }: LiveSession): ActiveDelivery | null {
+  if (
+    delivery?.authRecovery ||
+    (delivery?.routeRecovery && delivery.routeRecovery.id !== record.id)
+  ) {
+    return null;
+  }
+  return delivery;
 }
 
 const MAX_STALE_ROUTE_TRANSCRIPTS = 8;
@@ -1549,7 +1569,9 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
       (leavingActiveRoute || leavingToSignIn) &&
       target.routeVerified &&
       isPersistentRouteKey(target.nativeKey) &&
-      (target.sessionMessages.length > 0 || target.baseline.length > 0) &&
+      (target.sessionMessages.length > 0 ||
+        target.baseline.length > 0 ||
+        deliveryForRecord(target)) &&
       !isDeletionBlocked(target.record.id)
     ) {
       target.routeRecords.set(target.nativeKey, {
@@ -1560,6 +1582,14 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
         establishedAssistantKeys: new Set(target.establishedAssistantKeys),
         retiredEchoKeys: new Set(target.retiredEchoKeys),
         submittedEchoes: new Map(target.submittedEchoes),
+        blockedRequest:
+          target.requestIssue === 'blocked' || typeof target.requestIssue === 'object'
+            ? {
+                issue: target.requestIssue,
+                text: target.submittedText,
+                start: target.lastSubmittedStart,
+              }
+            : null,
         continuation: target.continuation,
         savedAt: target.savedAt,
       });
@@ -1609,10 +1639,17 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
       target.unsavedCloseGuard = target.lastUnsavedCloseGuard;
     }
     const authPromptRecovery = leavingToSignIn || inAuthRecoveryChain;
+    // Keep saved context out of the editable prompt in other chats, but
+    // retain the actual submission for a late echo on the original route.
+    const routeRecovery = target.delivery?.routeRecovery ?? {
+      id: target.record.id,
+      text: target.delivery?.text ?? '',
+    };
     let preservedPrompt =
       target.delivery &&
       (leavingToSignIn ||
         !target.delivery.missing ||
+        isPersistentRouteKey(target.nativeKey) ||
         Boolean(target.delivery.routeRecovery) ||
         Boolean(target.delivery.authRecovery) ||
         inAuthRecoveryChain)
@@ -1702,12 +1739,29 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
     target.delivery = preservedPrompt
       ? {
           text: preservedPrompt,
-          start: target.sessionMessages.length,
+          start: authPromptRecovery ? target.sessionMessages.length : (target.delivery?.start ?? 0),
           missing: true,
           ...(authContinuation ? { authContinuation } : {}),
-          ...(authPromptRecovery ? { authRecovery: true } : { routeRecovery: true }),
+          ...(!authPromptRecovery && target.delivery?.retry
+            ? { retry: target.delivery.retry }
+            : {}),
+          ...(authPromptRecovery ? { authRecovery: true } : { routeRecovery }),
         }
       : null;
+    // The local echo can arrive on either side of the chat change. Restore
+    // the block reason only if no other chat's draft needs recovery.
+    if (
+      (!target.delivery || target.delivery.routeRecovery?.id === target.record.id) &&
+      restoredCandidate?.record === target.record &&
+      restoredCandidate.blockedRequest
+    ) {
+      const { issue, text, start } = restoredCandidate.blockedRequest;
+      target.deliveryIssue = '';
+      target.requestIssue = issue;
+      target.submittedText = text;
+      target.lastSubmittedStart = start;
+      target.sentAt = 0;
+    }
   } else if (target.nativeKey !== nativeKey) {
     target.routeVerified = false;
   }
@@ -3810,9 +3864,8 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       publish();
       return;
     }
-    const delivery =
-      target.delivery?.authRecovery || target.delivery?.routeRecovery ? null : target.delivery;
-    const expectedDeliveryText = delivery?.text;
+    const delivery = deliveryForRecord(target);
+    const expectedDeliveryText = delivery?.routeRecovery?.text ?? delivery?.text;
     const firstValidated = validatedMessages[0];
     const firstRawKey = rawMessages[0]?.turnKey;
     // A provider can render the saved turns and a repeated question together.
@@ -4059,15 +4112,29 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
     const { ambiguous: ambiguousIndices, restoredPriorOffset } = restoreSubmittedText(
       snapshotItems,
       submitted,
-      delivery,
+      delivery?.routeRecovery
+        ? { text: delivery.routeRecovery.text, start: delivery.start }
+        : delivery,
       oldKeys,
       target.sessionMessages,
+      delivery?.retry?.continuation ?? target.delivery?.authContinuation ?? target.continuation,
     );
+    // On return the original prompt may have a new node key. It is still
+    // the failed turn, not evidence that the retry arrived.
+    const retry = delivery?.retry;
+    let visibleRetry = retry;
+    if (retry && delivery.routeRecovery && !snapshotItems.some(m => m.turnKey === retry.key)) {
+      const restored = snapshotItems[retry.index];
+      visibleRetry =
+        restored?.role === 'user' && restored.turnKey && restored.content === retry.content
+          ? { ...retry, key: restored.turnKey }
+          : undefined;
+    }
     const { messages: source, replacementOffset } = reconcileUserEchoes(
       snapshotItems,
       oldKeys,
       retired,
-      delivery?.retry,
+      visibleRetry,
     );
     if (!source.length) return;
     const ambiguousSourceKeys = new Set<string>();
@@ -4091,7 +4158,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         keys,
         target.sessionMessages,
         visible,
-        delivery,
+        delivery?.routeRecovery ? null : delivery,
         reconciledAmbiguous,
         restoredCount > 0 ? 0 : (remountedOffset ?? restoredPriorOffset),
       ) ??
@@ -4215,8 +4282,8 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         if (!row || !('source' in row) || reconciledAmbiguous.has(row.source)) return false;
         return (
           message.role === 'user' &&
-          (isExactSubmittedMatch(message.content, expectedDeliveryText) ||
-            (matchesSubmittedText(message.content, expectedDeliveryText) &&
+          (message.content === expectedDeliveryText ||
+            (matchesRenderedPrompt(message.content, expectedDeliveryText) &&
               !earlierUserMatches(message.content, delivery.start)))
         );
       }),
@@ -4225,6 +4292,11 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       clearTimeout(delivery.timer);
       delivery.onEcho?.();
       target.delivery = null;
+      // Clear only the delivery warning. A local echo can appear while
+      // the request is blocked, so the block reason stays until a reply.
+      if (delivery.routeRecovery || target.deliveryIssue === target.usageLimit) {
+        target.deliveryIssue = '';
+      }
       target.sending = false;
     } else if (target.delivery?.authRecovery) {
       const authRecovery = target.delivery;

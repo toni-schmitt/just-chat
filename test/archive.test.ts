@@ -23,6 +23,8 @@ import { draftLimit, savedContext } from '../src/shared/continuation.ts';
 import { type AnswerFormatNode } from '../src/shared/answer-format.ts';
 import { CHATGPT_ID, CLAUDE_ID, MISTRAL_ID } from '../src/shared/ids.ts';
 import { type ChatMessage, type SnapshotMessage } from '../src/shared/models.ts';
+import { matchesRenderedPrompt } from '../src/shared/strings.ts';
+import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
 
 const root = fileURLToPath(new URL('../.local/tooling/test-runs/', import.meta.url));
 async function setup(t: TestContext): Promise<Archive> {
@@ -730,6 +732,252 @@ void test('a collapsed provider echo keeps the submitted prompt across updates',
   assert.deepEqual(
     next.map(m => m.content),
     [draft, 'An edited message', 'Make this interactive'],
+  );
+});
+
+void test('rendered prompts keep their submitted text through a reply and a redraw', () => {
+  const long = 'List these entries.\n' + 'item 123\n'.repeat(2892);
+  for (const [draft, echo] of [
+    [mixedPrompt, mixedEcho],
+    [linkPrompt, linkedURLPrompt],
+    ['Steps:\n- first\n- second', 'Steps:\nfirst\nsecond'],
+    ['Steps:\n* first\n  + `two_words`', 'Steps:\nfirst\ntwo_words'],
+    ['Run `npm test`.', 'Run npm test.'],
+    ['Rename `my_var_name`', 'Rename my_var_name'],
+    ["What does `__name__ == '__main__'` do?", "What does __name__ == '__main__' do?"],
+    ['Use `x` for my_var_name', 'Use x for my_var_name'],
+    ['Run **`npm test`** now.', 'Run npm test now.'],
+    ['Run **`npm test`** now.', 'Run **npm test** now.'],
+    ['*run `x` now*', 'run x now'],
+    ['Keep ***this***.', 'Keep this.'],
+    ['Read **a *short* note**.', 'Read a short note.'],
+    ['Read **this *word*** now.', 'Read this word now.'],
+    ['Read **this *word*** now.', 'Read **this word** now.'],
+    ['Read **this *word*** now.', 'Read this *word* now.'],
+    ['Read ***this* word** now.', 'Read this word now.'],
+    ['Read ***this* word** now.', 'Read **this word** now.'],
+    ['Read ***this* word** now.', 'Read *this* word now.'],
+    ['Print this.\n```js\nlet code = `x`\n```', 'Print this.\nlet code = `x`'],
+    ['Keep ***`my_var_name`***.', 'Keep my_var_name.'],
+    ['**bold**text and in*line*word', 'boldtext and inlineword'],
+    ['**`my_var_name`**next to `__name__`', 'my_var_namenext to __name__'],
+    ['*`**literal**` and `a*b*c`*', '**literal** and a*b*c'],
+    ['Keep `1` and **`0`**.', 'Keep 1 and 0.'],
+    [
+      'Read `[sample](https://example.org)` and [guide](https://example.org)',
+      'Read [sample](https://example.org) and guide',
+    ],
+    ['Open [the guide](https://example.org/start).', 'Open the guide.'],
+    ['Use _one_ *word* **only** ~~today~~.', 'Use one word only today.'],
+    ['Read this.\n\n```js\nlet count = 2;\n```', 'Read this.'],
+    ['Read this.\n```js\nlet count = 2;\n```', 'Read this.'],
+    ['Read this.\n\n```js\nlet count = 2;\n```', 'Read this.\n\nlet count = 2;'],
+    ['[a](https://a.example) and [b](https://b.example)', 'a and [b](https://b.example)'],
+    [
+      'Run `npm test` and use [this](https://example.org)',
+      'Run npm test and use [this](https://example.org)',
+    ],
+    ['# Title\n> quote\nExplain.', 'Title quote Explain.'],
+    [long, long.slice(0, 10240)],
+  ] as const) {
+    const saved = new Map<string, string>();
+    const pair: SnapshotMessage[] = [
+      { role: 'user', turnKey: 'prompt', content: echo },
+      { role: 'assistant', turnKey: 'answer', content: 'Done' },
+    ];
+    restoreSubmittedText(pair, saved, { text: draft, start: 0 }, []);
+    assert.equal(pair[0]?.content, draft);
+    const redraw: SnapshotMessage[] = [
+      { role: 'user', turnKey: 'replacement', content: echo },
+      { role: 'assistant', turnKey: 'answer', content: 'Done' },
+    ];
+    restoreSubmittedText(redraw, saved, null, ['prompt', 'answer'], pair);
+    assert.equal(redraw[0]?.content, draft);
+  }
+});
+
+void test('a linked URL inside Markdown must keep the original label, both URLs and code', () => {
+  for (const changed of [
+    linkedURLPrompt.replace('[link]', '[other]'),
+    linkedURLPrompt.replace('[https://example.com]', '[https://example.net]'),
+    linkedURLPrompt.replace('(https://example.com)', '(https://example.net)'),
+    linkedURLPrompt.replace('my_var_name', 'myvarname'),
+    linkedURLPrompt.replace('\\(', '('),
+    linkedURLPrompt.replace('))', ')'),
+  ]) {
+    assert.equal(matchesRenderedPrompt(changed, linkPrompt), false, changed);
+  }
+});
+
+void test('each pair of Markdown markers can stay visible or render independently', () => {
+  for (let mask = 0; mask < 128; mask++) {
+    const span = (bit: number, marker: string, value: string): string =>
+      mask & (1 << bit) ? marker + value + marker : value;
+    const run = span(0, '**', span(1, '`', 'npm test'));
+    const bold = span(2, '**', 'bold');
+    const note = span(3, '**', 'a ' + span(4, '*', 'short') + ' note');
+    const name = span(5, '***', span(6, '`', 'my_var_name'));
+    const echo = `Here is a formatting sample: Run ${run} now. Keep ${bold}text. Read ${note}. Keep ${name}. Reply with only the word DONE.`;
+    assert.ok(matchesRenderedPrompt(echo, mixedPrompt), echo);
+    for (const changed of [
+      echo.replace('my_var_name', 'myvarname'),
+      echo.replace('npm test', 'npm start'),
+      echo.replace('npm test', 'npm  test'),
+      echo.replace('short', 'long'),
+      echo.replace('now.', 'now!'),
+      echo.replace('only ', ''),
+    ]) {
+      assert.equal(matchesRenderedPrompt(changed, mixedPrompt), false, changed);
+    }
+  }
+});
+
+void test('long mixed prompts need no search through combinations of visible markers', () => {
+  const draft = (mixedPrompt + '\n').repeat(8000) + 'End.';
+  const echo = (mixedEcho + '\n').repeat(8000) + 'End.';
+  assert.ok(matchesRenderedPrompt(echo, draft));
+  assert.equal(matchesRenderedPrompt(echo.slice(0, -1) + '!', draft), false);
+});
+
+void test('a different literal or identifier cannot confirm a formatted prompt', () => {
+  for (const [draft, echo] of [
+    ['Read `[sample](https://example.org)`', 'Read sample'],
+    ['Print `**name**`', 'Print name'],
+    ['Print ***`**name**`***', 'Print name'],
+    ['Run **`my_var_name`**.\nNext.', 'Run myvarname.\nNext.'],
+    ['Run **`npm test`**.', 'Run **npm test.'],
+    ['Run **`npm test`**.', 'Run npm test**.'],
+    ['Keep **`x + y`**.', 'Keep x - y.'],
+    ['Keep `a  b`.', 'Keep `a b`.'],
+    ['Print this.\n```js\nlet code = `x`\n```', 'Print this.\n```js\nlet code = x\n```'],
+    ['Print this.\n```js\nlet code = `x`\n```', 'Print this.\nlet code = x'],
+    ['Read **this *word*** now.', 'Read **this word* now.'],
+    ['Read ***this* word** now.', 'Read *this word** now.'],
+    ['First.\nLast!', 'First.\nLast?'],
+    ['- 3', '3'],
+    ['Steps:\n- first\n- second', 'Steps:\nfirst\nchanged'],
+    ['Steps:\n- x - y', 'Steps:\nx y'],
+    ['Steps:\n- `- keep this`', 'Steps:\nkeep this'],
+    ['Read this.\n\n```js\nlet count = 2;\n```', 'Read this.\n\nlet count = 2'],
+    ['Use `x` for my_var_name', 'Use x for myvarname'],
+    ['Try 2 * 3 * 4', 'Try 2 3 4'],
+  ] as const) {
+    const saved = new Map<string, string>();
+    const prompt: SnapshotMessage = { role: 'user', turnKey: 'prompt', content: echo };
+    restoreSubmittedText([prompt], saved, { text: draft, start: 0 }, []);
+    assert.equal(prompt.content, echo);
+    assert.equal(saved.size, 0);
+  }
+});
+
+void test('a continued chat keeps the question when a quoted heading and bullets render', () => {
+  const saved: ChatMessage[] = [{ role: 'user', content: 'Plan\n# Steps\n- first\n- second' }];
+  const question = 'Which comes first?';
+  const text = savedContext(saved, 1) + question;
+  const echo = text.replace('> # Steps\n> - first\n> - second', '> Steps\nfirst\nsecond');
+  const continuation = { text, count: 1, question };
+  assert.deepEqual(mergeSnapshot(saved, [{ role: 'user', content: echo }], continuation).at(-1), {
+    role: 'user',
+    content: question,
+    includedMessages: 1,
+  });
+});
+
+void test('a continued chat matches the question independently of rendered saved messages', () => {
+  const record = newConversation(CLAUDE_ID);
+  for (const content of [mixedPrompt, linkPrompt, mixedPrompt]) {
+    record.messages.push({ role: 'user', content }, { role: 'assistant', content: 'DONE' });
+  }
+  const prefix = savedContext(record.messages, record.messages.length);
+  const rendered = prefix
+    .replaceAll(mixedPrompt, mixedEcho)
+    .replaceAll('`', '')
+    .replace('[link](https://example.com)', 'link');
+  const question = 'Keep **`my_var_name`**next. Reply only DONE.';
+  const echo =
+    rendered
+      .replace('\n> ', '\n\n')
+      .replaceAll('\n> ', '\n')
+      .replace('\nMy new message', '\n\nMy new message') + question.replaceAll('`', '');
+  assert.equal(echo.length, 540);
+  const prompt = { role: 'user', turnKey: 'prompt', content: echo } as const;
+  const reply = { role: 'assistant', turnKey: 'reply', content: 'Done' } as const;
+  const submitted = new Map<string, string>();
+  const continuation = { text: prefix + question, count: record.messages.length, question };
+  const pair = [{ ...prompt }, reply];
+  restoreSubmittedText(pair, submitted, continuation, [], [], continuation);
+  const saved = mergeSnapshot(record.messages, pair, continuation);
+  assert.deepEqual(saved.at(-2), {
+    role: 'user',
+    content: question,
+    includedMessages: record.messages.length,
+  });
+  const redraw = [{ ...prompt, turnKey: 'replacement' }, reply];
+  restoreSubmittedText(redraw, submitted, null, ['prompt', 'reply'], pair, continuation);
+  assert.equal(mergeSnapshot(record.messages, redraw, continuation).at(-2)?.content, question);
+  for (const content of [
+    echo.replace('Earlier conversation', 'Another conversation'),
+    rendered + 'Keep **myvarname**next.',
+  ]) {
+    const different = { ...prompt, content };
+    restoreSubmittedText([different], new Map(), continuation, [], [], continuation);
+    assert.equal(different.content, content);
+    assert.equal(
+      mergeSnapshot(record.messages, [different], continuation).at(-1)?.content,
+      content,
+    );
+  }
+});
+
+void test('a continued chat keeps the question when the provider shows only the opening paragraph', () => {
+  const record = newConversation(CLAUDE_ID);
+  record.messages = [{ role: 'user', content: 'Use npm.' }];
+  const prefix = savedContext(record.messages, record.messages.length);
+  const question = 'What does `npm test` run?';
+  const pair: SnapshotMessage[] = [
+    { role: 'user', turnKey: 'prompt', content: prefix.split('\n')[0] ?? '' },
+    { role: 'assistant', turnKey: 'answer', content: 'The test suite.' },
+  ];
+  const submitted = new Map<string, string>();
+  const redraw = structuredClone(pair);
+  const continuation = { text: prefix + question, count: record.messages.length, question };
+  restoreSubmittedText(pair, submitted, continuation, [], [], continuation);
+  const saved = mergeSnapshot(record.messages, pair, continuation);
+  assert.deepEqual(saved.at(-2), {
+    role: 'user',
+    content: question,
+    includedMessages: record.messages.length,
+  });
+  const prompt = redraw[0];
+  assert.ok(prompt);
+  prompt.turnKey = 'replacement';
+  restoreSubmittedText(redraw, submitted, null, ['prompt', 'answer'], pair, continuation);
+  assert.equal(mergeSnapshot(record.messages, redraw, continuation).at(-2)?.content, question);
+});
+
+void test('two links with the same label need distinct turns to confirm the second send', () => {
+  const first = 'Open [a link](https://example.org/one)';
+  const second = 'Open [a link](https://example.org/two)';
+  const previous: ChatMessage[] = [
+    { role: 'user', content: first },
+    { role: 'assistant', content: 'Done' },
+  ];
+  const submitted = new Map([['first', first]]);
+  const pending = { text: second, start: 2 };
+  const keys = ['first', 'answer'];
+  const echo: SnapshotMessage = { role: 'user', content: 'Open a link', turnKey: 'second' };
+  const isolated = restoreSubmittedText([echo], submitted, pending, keys, previous);
+  assert.ok(isolated.ambiguous.has(0));
+  assert.equal(submitted.has('second'), false);
+  const full: SnapshotMessage[] = [
+    { ...echo, turnKey: 'first' },
+    { role: 'assistant', content: 'Done', turnKey: 'answer' },
+    echo,
+  ];
+  restoreSubmittedText(full, submitted, pending, keys, previous);
+  assert.deepEqual(
+    full.map(m => m.content),
+    [first, 'Done', second],
   );
 });
 

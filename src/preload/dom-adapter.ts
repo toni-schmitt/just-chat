@@ -2,7 +2,7 @@ import { answerTags } from '../shared/answer-format.ts';
 import { CHATGPT_ID, CLAUDE_ID, GEMINI_ID, MISTRAL_ID, type ProviderId } from '../shared/ids.ts';
 import { type ProviderStatePayload } from '../shared/ipc.ts';
 import { nativeConversationKey } from '../shared/providers.ts';
-import { firstNonEmpty, matchesSubmittedText } from '../shared/strings.ts';
+import { firstNonEmpty, matchesRenderedPrompt, matchesSubmittedText } from '../shared/strings.ts';
 import {
   DELIVERY_TIMEOUT_MS,
   type ComposerControl,
@@ -63,6 +63,8 @@ export interface AdapterWindowLike {
   readonly getSelection?: () => Selection | null;
   readonly HTMLTextAreaElement?: typeof HTMLTextAreaElement;
   readonly Event?: typeof Event;
+  readonly DataTransfer?: typeof DataTransfer;
+  readonly ClipboardEvent?: typeof ClipboardEvent;
   readonly PointerEvent?: new (type: string, init?: PointerEventInit) => Event;
   readonly MouseEvent?: typeof MouseEvent;
   readonly KeyboardEvent?: new (type: string, init?: KeyboardEventInit) => Event;
@@ -1834,10 +1836,21 @@ export function createAdapter(
             node.querySelector(
               '[data-testid="message-content"], .whitespace-pre-wrap, .rich-text-editor[contenteditable="false"], .query-text, [data-test-id="user-query-content"]',
             ) ?? node;
-          // Claude can put each paragraph of a single prompt in its own block.
-          const paragraphs =
-            provider === CLAUDE_ID ? [...node.querySelectorAll('.whitespace-pre-wrap')] : [];
-          content = paragraphs.length > 1 ? paragraphs.map(text).join('\n\n') : text(contentNode);
+          content = text(contentNode);
+          if (
+            provider === CLAUDE_ID &&
+            contentNode !== node &&
+            contentNode.matches('.whitespace-pre-wrap')
+          ) {
+            const blocks = '.whitespace-pre-wrap, pre';
+            content = [...node.querySelectorAll(blocks)]
+              .filter(block => {
+                const parent = block.parentElement?.closest(blocks);
+                return visible(block) && (!parent || parent === node || !node.contains(parent));
+              })
+              .map(text)
+              .join('\n\n');
+          }
         }
         if (!content) continue;
         result.push(withKeys ? { role, content, turnKey: turnKey(node, role) } : { role, content });
@@ -2155,7 +2168,7 @@ export function createAdapter(
         const appended = last && resultNodes.slice(0, index).includes(last);
         if (
           message.turnKey === keys.get(node) &&
-          matchesSubmittedText(message.content, submission.text) &&
+          matchesRenderedPrompt(message.content, submission.text) &&
           (appended || generating())
         ) {
           message.turnKey = `${documentKey}/sent/${String(++sequence)}`;
@@ -3227,6 +3240,91 @@ export function createAdapter(
     return { generating: busy, stopKey: button ? nodeKey(button) : '' };
   }
 
+  function decoratedChatGPTLink(input: Element, rendered: string): string | null {
+    // ChatGPT can put a layout break after each "](" in a single paragraph.
+    // Accept only the breaks accounted for by the visible URL decorations.
+    if (
+      provider !== CHATGPT_ID ||
+      !rendered.includes('](\nhttp') ||
+      !input.matches('div[contenteditable="true"][role]') ||
+      input.childNodes.length !== 1 ||
+      !input.firstElementChild?.matches('p') ||
+      input.querySelector('br, a') ||
+      /[\r\n]/.test(input.textContent)
+    ) {
+      return null;
+    }
+    const spans = [...input.querySelectorAll('span')];
+    const controls = spans.filter(span => span.contentEditable === 'false');
+    if (
+      controls.some(control => control.textContent) ||
+      !controls.some(control => control.querySelector('svg')) ||
+      spans.some(
+        span =>
+          span.textContent &&
+          (!visible(span) ||
+            !hasCheckVisibility(span) ||
+            !span.checkVisibility({ opacityProperty: true })),
+      )
+    )
+      return null;
+
+    const matchesLink = (prefix: string, url: string): boolean =>
+      /\[[^[\]]+\]\($/.test(prefix) && /^https?:\/\/[^\s)]+$/.test(url);
+    // ChatGPT can wrap the surrounding text in spans or leave it as
+    // text nodes on either side of the decorated URL.
+    const paragraph = input.firstElementChild;
+    if (isTextNode(paragraph.firstChild)) {
+      let before = paragraph.firstChild;
+      const expected = [before.data];
+      if (controls.length !== 2 * paragraph.children.length) return null;
+      for (const wrapper of paragraph.children) {
+        const after = wrapper.nextSibling;
+        const [link, control, icon, spacer, extra] = wrapper.querySelectorAll('span');
+        if (
+          wrapper.previousSibling !== before ||
+          !isTextNode(after) ||
+          !after.data.startsWith(')') ||
+          !wrapper.matches('span') ||
+          extra ||
+          link?.parentElement !== wrapper ||
+          wrapper.textContent !== link.textContent ||
+          control?.parentElement !== link ||
+          control.contentEditable !== 'false' ||
+          icon?.parentElement !== control ||
+          icon.contentEditable !== 'false' ||
+          !icon.querySelector('svg') ||
+          spacer?.parentElement !== control ||
+          !matchesLink(before.data, link.textContent)
+        )
+          return null;
+        expected.push('\n', link.textContent, after.data);
+        before = after;
+      }
+      return before === paragraph.lastChild && rendered === expected.join('')
+        ? input.textContent
+        : null;
+    }
+    const [before, outer, middle, url] = spans;
+    if (
+      controls.length === 2 &&
+      rendered.replace('\n', '') === input.textContent &&
+      before &&
+      outer &&
+      middle &&
+      url &&
+      middle.parentElement === outer &&
+      url.parentElement === middle &&
+      outer.textContent === url.textContent &&
+      middle.textContent === url.textContent &&
+      matchesLink(before.textContent, url.textContent) &&
+      rendered.startsWith(before.textContent + '\n' + url.textContent + ')')
+    ) {
+      return input.textContent;
+    }
+    return null;
+  }
+
   function editorBlock(node: Node, selector: string): node is Element {
     if (!isElement(node) || !node.matches(selector)) return false;
     if (node.matches('[hidden], [inert], [aria-hidden="true" i], [contenteditable]')) return false;
@@ -3306,12 +3404,18 @@ export function createAdapter(
 
   function readInputValue(input: Element): string | null {
     if (isHTMLTextAreaElement(input)) return input.value;
-    return hasClaudeGroups(input) ? claudeEditorText(input) : getElementInnerText(input);
+    if (hasClaudeGroups(input)) return claudeEditorText(input);
+    const rendered = getElementInnerText(input);
+    return decoratedChatGPTLink(input, rendered) ?? rendered;
   }
 
   function editorMatches(input: Element, value: string): boolean {
     if (isHTMLTextAreaElement(input)) return input.value === value;
     if (hasClaudeGroups(input)) return claudeEditorText(input) === value;
+    if (provider === CHATGPT_ID) {
+      const decorated = decoratedChatGPTLink(input, getElementInnerText(input));
+      if (decorated !== null) return decorated === value;
+    }
     // A paragraph margin can look like an extra blank line in innerText.
     // Count the blocks first so a dropped blank paragraph cannot pass the check.
     const blocks = [...input.childNodes];
@@ -3372,7 +3476,13 @@ export function createAdapter(
     try {
       fill(value);
       inserted = editorState();
-      button = await readyToSend(value, routeStillMatches, checkDeadline);
+      button = await readyToSend(value, routeStillMatches, checkDeadline, input => {
+        if (input !== original || editorState() !== inserted || hasClaudeGroups(input))
+          return false;
+        fill(value, true);
+        inserted = editorState();
+        return true;
+      });
     } catch (error: unknown) {
       // Undo only the text we inserted, never a later edit in Original view.
       if (routeStillMatches() && privateState().verified && original === composer()) {
@@ -3391,6 +3501,7 @@ export function createAdapter(
     value: string,
     routeStillMatches: () => boolean,
     checkDeadline: () => void,
+    tryPaste: (input: Element) => boolean,
   ): Promise<Element> {
     checkDeadline();
     if (!routeStillMatches()) {
@@ -3422,6 +3533,20 @@ export function createAdapter(
       const limit = usageLimit();
       if (limit) throw new Error(limit);
       input = composer();
+      // Some rich editors interpret typed Markdown as formatting. Give the
+      // editor one chance to accept plain text without using the clipboard.
+      if (
+        attempt === 0 &&
+        input &&
+        !isHTMLTextAreaElement(input) &&
+        (provider === CLAUDE_ID || provider === CHATGPT_ID) &&
+        !editorMatches(input, value) &&
+        !generating() &&
+        tryPaste(input)
+      ) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        continue;
+      }
       const candidates = controls();
       button =
         candidates.find(candidate =>
@@ -3452,7 +3577,7 @@ export function createAdapter(
     return button;
   }
 
-  function fill(value: string): boolean {
+  function fill(value: string, paste = false): boolean {
     if (!privateState().verified) throw new Error('Private mode is not verified.');
     const input = composer();
     if (!input) throw new Error('Just Chat couldn’t find the message box.');
@@ -3472,6 +3597,17 @@ export function createAdapter(
       range.selectNodeContents(input);
       selection?.removeAllRanges();
       selection?.addRange(range);
+      if (paste) {
+        if (!win.DataTransfer || !win.ClipboardEvent) return false;
+        // The editor needs the new selection before its paste handler runs.
+        const EventCtor = win.Event ?? Event;
+        doc.dispatchEvent(new EventCtor('selectionchange'));
+        const clipboardData = new win.DataTransfer();
+        clipboardData.setData('text/plain', value);
+        return !input.dispatchEvent(
+          new win.ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+        );
+      }
       if (!tryInsertTextCommand(doc, value)) {
         throw new Error(editorRefusal);
       }

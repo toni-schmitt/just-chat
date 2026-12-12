@@ -20,6 +20,7 @@ import {
 import { isAuthURL, isProviderURL, providerFor } from '../src/shared/providers.ts';
 import { isWidgetDocument } from '../src/shared/widget-frames.ts';
 import { formattedReply, poem, program } from './answer-fixture.ts';
+import { linkPrompt } from './prompt-fixture.ts';
 
 function adapterWindow(
   window: ReturnType<typeof parseHTML>['window'],
@@ -432,6 +433,24 @@ void test('a prompt appended after the previous reply identifies a fast repeat',
   const turns = page.messages(true);
   assert.match(turns[2]?.turnKey ?? '', /\/sent\//);
   assert.deepEqual(page.messages(true), turns);
+});
+
+void test('Claude distinguishes a repeated formatted question from a remount', () => {
+  const { document, window } = parseHTML(`<html><body>
+    <div contenteditable="true" role="textbox">Run \`npm test\`.</div>
+    <div id="thread"></div></body></html>`);
+  const page = createAdapter(CLAUDE_ID, document, adapterWindow(window));
+  const thread = document.querySelector('#thread');
+  assert.ok(thread);
+  const exchange =
+    '<div data-testid="user-message">Run <code>npm test</code>.</div><div data-testid="assistant-message">Done</div>';
+  thread.innerHTML = exchange;
+  const first = page.messages(true);
+  page.observeSend();
+  thread.innerHTML = exchange;
+  document.body.insertAdjacentHTML('beforeend', '<button aria-label="Stop generating"></button>');
+  const repeated = page.messages(true);
+  assert.equal(mergeSessionMessages(first, repeated).length, 4);
 });
 
 void test('Claude tracks a formatted repeat sent directly in Original view', async () => {
@@ -1305,6 +1324,25 @@ void test('route change with delayed DOM replacement does not mix outgoing chat 
   assert.equal(page.snapshot(true).stale, true);
 });
 
+void test('Claude reads every paragraph and code block in the same user turn once', () => {
+  const page = adapter(
+    CLAUDE_ID,
+    `
+    <div data-testid="user-message" class="whitespace-pre-wrap">
+      <p class="whitespace-pre-wrap">First paragraph.</p>
+      <p class="whitespace-pre-wrap">Run <code>npm test</code> and read the <a href="https://example.org">guide</a>.</p>
+      <pre><code class="whitespace-pre-wrap">let count = 2;</code></pre>
+      <button>Edit</button>
+    </div>`,
+  );
+  assert.deepEqual(page.messages(), [
+    {
+      role: 'user',
+      content: 'First paragraph.\n\nRun npm test and read the guide.\n\nlet count = 2;',
+    },
+  ]);
+});
+
 void test('adapter.send allows collapsed multiline echo and short/diverging streaming replies on B', async () => {
   const { document, window } = parseHTML(
     `<html><body>
@@ -1459,6 +1497,74 @@ void test('adapter.send refuses to click while a quarantined outgoing transcript
   assert.equal(clicked, false);
   // Quarantine must remain active after the rejected send attempt.
   assert.equal(page.snapshot(true).stale, true);
+});
+
+void test('ChatGPT can decorate each Markdown URL between plain text nodes', async () => {
+  const { document, window } = parseHTML(`<html><body>
+    <header><span>Temporary Chat</span></header>
+    <form><div id="prompt-textarea" contenteditable="true" role="textbox"></div>
+    <button aria-label="Send message">Send</button></form>
+  </body></html>`);
+  const editor = document.querySelector('#prompt-textarea');
+  const button = document.querySelector('button');
+  assert.ok(editor && button);
+  const page = createAdapter(CHATGPT_ID, document, adapterWindow(window));
+  const received: string[] = [];
+  button.addEventListener('click', () => received.push(editor.textContent));
+  const pair = 'Read [one](https://example.com) and [two](https://example.org).';
+  let rendered = '';
+  let variant = '';
+  Object.defineProperty(editor, 'innerText', { get: () => (editor.firstChild ? rendered : '') });
+  Object.defineProperty(document, 'execCommand', {
+    value(command: string, _showUI: boolean, value: string) {
+      editor.replaceChildren();
+      if (command === 'delete') return true;
+      const paragraph = document.createElement('p');
+      rendered = value.replaceAll('](https:', '](\nhttps:');
+      for (const part of value.split(/(https:\/\/example\.(?:com|org))/)) {
+        if (!part.startsWith('https:')) {
+          paragraph.append(part);
+          continue;
+        }
+        const outer = document.createElement('span');
+        outer.innerHTML =
+          '<span><span contenteditable="false"><span contenteditable="false"><svg><path></path></svg></span><span></span></span></span>';
+        outer.firstElementChild?.prepend(part);
+        paragraph.append(outer);
+      }
+      const wrapper = paragraph.lastElementChild;
+      assert.ok(wrapper);
+      if (variant === 'break') wrapper.before(document.createElement('br'));
+      if (variant === 'newline') wrapper.before('\n');
+      if (variant === 'misplaced')
+        rendered = rendered.replace('](\nhttps://example.org', ']\n(https://example.org');
+      if (variant === 'controls') wrapper.querySelector('svg')?.remove();
+      if (variant === 'edited') wrapper.querySelector('span')?.prepend('x');
+      if (variant === 'hidden text') wrapper.querySelector('[contenteditable]')?.append('extra');
+      Object.defineProperty(paragraph, 'innerText', { value: rendered });
+      for (const span of paragraph.querySelectorAll('span')) {
+        Object.defineProperty(span, 'contentEditable', {
+          value: span.getAttribute('contenteditable') ?? 'inherit',
+        });
+        Object.defineProperty(span, 'checkVisibility', {
+          value: () => variant !== 'hidden URL' || span !== wrapper,
+        });
+      }
+      editor.append(paragraph);
+      return true;
+    },
+  });
+  const invalid = ['break', 'newline', 'controls', 'edited', 'hidden text', 'hidden URL'];
+  for (const prompt of [linkPrompt, pair]) {
+    received.length = 0;
+    for (variant of prompt === pair ? [...invalid, 'misplaced'] : invalid) {
+      await assert.rejects(page.send(prompt, Date.now() + 30000), /full message/, variant);
+      assert.deepEqual(received, []);
+    }
+    variant = 'decoration';
+    await page.send(prompt, Date.now() + 30000);
+    assert.deepEqual(received, [prompt]);
+  }
 });
 
 void test('a paragraph editor must keep every line, including blank lines, before Send', async () => {

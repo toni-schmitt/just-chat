@@ -51,6 +51,7 @@ import {
   evalVoid,
 } from './eval-helpers.ts';
 import { editInlineResult, readInlineResult } from './inline-result.ts';
+import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
 import { checkProviderOverlay } from './provider-overlays.ts';
 import { checkFileAndDiagram } from './provider-ui.ts';
 import { checkWidgetHandoff } from './widget-check.ts';
@@ -173,12 +174,13 @@ export function fixture(provider: ProviderId, signingIn = false): string {
     } else showComposer();
     document.querySelector('[aria-label="Send message"]').onclick = () => {
       const root = document.querySelector('#messages');
-      const userText = box.querySelector('[data-stretch]')
+      const draft = box.querySelector('[data-stretch]')
         ? [...box.querySelectorAll('p[data-line]')].map(p => p.textContent).join('\\n')
         : (box.value ?? box.innerText);
       window.receivedGroups?.push([...box.querySelectorAll('[data-stretch]')].map(group => group.childElementCount));
       window.receivedQuotes?.push(box.querySelectorAll('p > span[data-quote-mark]').length);
-      window.received?.push(userText);
+      window.received?.push(draft);
+      const userText = window.firstParagraphOnly ? draft.split('\\n')[0] : draft;
       const sharedTurn = isChatGPT && window.fixtureReply && !window.legacyTurns;
       const user = document.createElement(isGemini ? 'user-query' : 'div');
       if (isGemini) {
@@ -1485,6 +1487,615 @@ async function checkSavedRepeat({
   );
   await until(() => !session.verified, 'stop accepting new snapshots');
   assert.equal((await dispatch('read', { id })).messages.length, 6);
+}
+
+async function checkEditorChanges(
+  provider: ProviderId,
+  { dispatch, current, shellContents }: SmokeContext,
+): Promise<void> {
+  await dispatch('new', { provider });
+  const session = current();
+  assert.ok(session);
+  const { contents } = session;
+  await until(() => session.verified && session.composerReady, 'formatted editor ready');
+  const draft = provider === CHATGPT_ID ? 'Read [this](https://example.org)' : 'Answer ~~later~~';
+  await evalVoid(
+    contents,
+    `(() => {
+    const box = document.createElement('div');
+    box.id = 'prompt-textarea';
+    box.contentEditable = 'true';
+    box.setAttribute('role', 'textbox');
+    document.querySelector('textarea,[contenteditable]').replaceWith(box);
+    box.oninput = () => {
+      box.textContent = box.innerText.includes('](') ? box.innerText.replace('](', ']( ') : '';
+      getSelection().collapse(box, box.childNodes.length);
+    };
+    // Controlled editors apply paste to their last observed selection.
+    let selected;
+    document.addEventListener('selectionchange', () => {
+      const selection = getSelection();
+      if (selection.rangeCount && box.contains(selection.anchorNode)) {
+        selected = selection.getRangeAt(0).cloneRange();
+      }
+    });
+    box.onpaste = event => {
+      event.preventDefault();
+      if (!window.acceptPaste || !selected) return;
+      selected.deleteContents();
+      selected.insertNode(document.createTextNode(event.clipboardData.getData('text/plain')));
+    };
+    window.sent = [];
+    document.querySelector('[aria-label="Send message"]').onclick = () => {
+      window.sent.push(box.innerText);
+      const user = document.createElement('div');
+      user.dataset.messageAuthorRole = 'user';
+      user.textContent = box.innerText;
+      document.querySelector('#messages').append(user);
+    };
+  })()`,
+  );
+  await evalVoid(
+    shellContents,
+    `(() => {
+    const input = document.querySelector('#chat-draft');
+    input.value = ${JSON.stringify(draft)};
+    input.dispatchEvent(new Event('input'));
+    input.form.requestSubmit();
+  })()`,
+  );
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        `
+    document.querySelector('#chat-draft').value === ${JSON.stringify(draft)} &&
+    !document.querySelector('.send-chat').disabled &&
+    document.querySelector('#chat-status').textContent.includes('take the full message')`,
+      ),
+    `${provider} keeps the original editable if the editor changes the draft`,
+  );
+  assert.equal(await evalNumber(contents, 'window.sent.length'), 0);
+  await evalVoid(contents, 'window.acceptPaste = true');
+  await evalVoid(shellContents, 'document.querySelector(".send-chat").click()');
+  await until(
+    () => session.record.messages[0]?.content === draft && !session.delivery,
+    `${provider} accepts the literal draft on retry`,
+  );
+  assert.deepEqual(await evalUnknown(contents, 'window.sent'), [draft]);
+
+  if (provider !== CHATGPT_ID) return;
+  const markdown = 'Rename `my_var_name`. A [link](https://example.org) follows.';
+  await evalVoid(
+    contents,
+    `(() => {
+      const box = document.querySelector('#prompt-textarea');
+      box.onpaste = event => event.preventDefault();
+      box.oninput = () => {
+        const [prefix, suffix] = box.textContent.split('https://example.org');
+        const p = document.createElement('p');
+        const before = document.createElement('span');
+        before.textContent = prefix;
+        const after = document.createElement('span');
+        after.textContent = suffix;
+        const url = document.createElement('span');
+        url.innerHTML = '<span><span>https://example.org</span></span><span contenteditable="false"><svg></svg></span><span contenteditable="false"></span><span></span>';
+        if (window.variant === 'edited') url.firstChild.firstChild.textContent = 'https://example.net';
+        if (window.variant === 'spacing') {
+          before.style.whiteSpace = 'pre-wrap';
+          before.textContent = prefix.replace('Rename ', 'Rename  ');
+        }
+        if (window.variant === 'hidden') url.firstChild.style.opacity = '0';
+        p.append(before);
+        if (window.variant === 'break') p.append(document.createElement('br'));
+        else if (window.variant === 'newline') before.textContent += '\\n';
+        else before.style.display = 'block';
+        p.append(url, after);
+        box.replaceChildren(p);
+        window.editorText = [box.innerText, box.textContent];
+      };
+      document.querySelector('[aria-label="Send message"]').onclick = () => {
+        window.sent.push(box.textContent);
+        const user = document.createElement('div');
+        user.dataset.messageAuthorRole = 'user';
+        user.textContent = 'Rename my_var_name. A link follows.';
+        document.querySelector('#messages').append(user);
+      };
+    })()`,
+  );
+  const submit = (): Promise<PublicState> =>
+    dispatch('send', { id: session.record.id, text: markdown });
+  for (const variant of ['edited', 'spacing', 'hidden', 'break', 'newline']) {
+    await evalVoid(contents, `window.variant = '${variant}'`);
+    await assert.rejects(submit(), /take the full message/);
+    assert.deepEqual(await evalUnknown(contents, 'window.sent'), [draft]);
+  }
+  await evalVoid(contents, "window.variant = 'decoration'");
+  await submit();
+  assert.deepEqual(await evalUnknown(contents, 'window.editorText'), [
+    markdown.replace('](https:', '](\nhttps:'),
+    markdown,
+  ]);
+  assert.deepEqual(await evalUnknown(contents, 'window.sent'), [draft, markdown]);
+  await until(
+    () => !session.delivery && session.record.messages.at(-1)?.content === markdown,
+    'ChatGPT keeps the submitted link and inline code',
+  );
+}
+
+async function openSavedChat(
+  { shellContents, historyView }: Pick<SmokeContext, 'shellContents' | 'historyView'>,
+  record: ConversationRecord,
+): Promise<void> {
+  await evalVoid(shellContents, "document.querySelector('#history-toggle').click()");
+  const selector = `.history-row[data-id="${record.id}"]`;
+  await until(async () => {
+    const view = historyView();
+    return Boolean(
+      view?.getVisible() &&
+      (await evalBool(view.webContents, `Boolean(document.querySelector('${selector}'))`)),
+    );
+  }, `${record.provider} finds saved conversation`);
+  const view = historyView();
+  assert.ok(view);
+  await evalVoid(view.webContents, `document.querySelector('${selector}').click()`);
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        `document.querySelector('.transcript-heading h2')?.textContent === ${JSON.stringify(record.title)}`,
+      ),
+    'opens saved conversation',
+  );
+}
+
+async function checkFormattedDelivery(
+  provider: ProviderId,
+  { dispatch, current, state, shellContents, archive, historyView }: SmokeContext,
+  scenario: 'delivery' | 'mixed' = 'delivery',
+): Promise<void> {
+  await dispatch('new', { provider });
+  const session = current();
+  assert.ok(session);
+  const { contents, record } = session;
+  const mixedHTML =
+    'Here is a formatting sample: Run **<code>npm test</code>** now. Keep **bold**text. Read <strong>a <em>short</em> note</strong>. Keep ***<code>my_var_name</code>***. Reply with only the word DONE.';
+  const linkHTML =
+    'Here is another formatting sample: Rename <code>my_var_name</code>. A <a href="https://example.com">link</a> follows. Reply only DONE.';
+  const first = '11111111-2222-4333-8444-555555555555';
+  await until(() => session.verified && session.composerReady, `${provider} opens the editor`);
+  if (provider !== MISTRAL_ID && scenario === 'delivery') {
+    await evalVoid(contents, `history.pushState({}, '', '/chat/${first}')`);
+    await until(() => session.nativeKey === first && session.verified, 'named chat ready');
+  }
+  await evalVoid(
+    contents,
+    `(() => {
+      const root = document.querySelector('#messages');
+      const box = document.querySelector('textarea,[contenteditable]');
+      // A paragraph editor keeps a separate empty block for a blank line.
+      if (box.isContentEditable) box.oninput = () => setTimeout(() => {
+        const blocks = [...box.childNodes];
+        if (!blocks.some(node => node.nodeName === 'DIV')) return;
+        box.replaceChildren(...blocks.map(block => {
+          const paragraph = document.createElement('p');
+          paragraph.append(block.textContent || document.createElement('br'));
+          return paragraph;
+        }));
+      }, 0);
+      document.querySelector('[aria-label="Send message"]').onclick = () => {
+        const draft = box.querySelector('p') ? [...box.children].map(p => p.textContent).join('\\n') : (box.value ?? box.innerText);
+        window.sentText = draft;
+        if ('value' in box) box.value = ''; else box.textContent = '';
+        const user = document.createElement('div');
+        user.dataset.messageAuthorRole = 'user';
+        user.style.whiteSpace = 'pre-wrap';
+        const echo = draft.length > 10240 ? draft.slice(0, 10240) : draft.replace(/[\x60*]/g, '').replace('[guide](https://example.org)', 'guide');
+        if (draft === ${JSON.stringify(mixedPrompt)}) {
+          user.dataset.testid = 'user-message';
+          user.innerHTML = '<span></span><div><p>' + ${JSON.stringify(mixedHTML)} + '</p></div>';
+        } else if (draft === ${JSON.stringify(linkPrompt)}) {
+          if (isChatGPT) user.textContent = ${JSON.stringify(linkedURLPrompt)};
+          else user.innerHTML = ${JSON.stringify(linkHTML)};
+        } else if (${String(provider === CLAUDE_ID)} && echo.includes('\\n\\n')) {
+          user.dataset.testid = 'user-message';
+          for (const paragraph of echo.split('\\n\\n')) {
+            const block = document.createElement('p');
+            block.className = 'whitespace-pre-wrap';
+            block.textContent = paragraph;
+            user.append(block);
+          }
+          const hidden = user.lastElementChild.cloneNode(true);
+          hidden.style.display = 'none';
+          user.append(hidden);
+        } else {
+          user.textContent = echo;
+        }
+        window.finishSend = () => {
+          if (window.replaceTurns) {
+            root.replaceChildren();
+            user.dataset.isStreaming = 'true';
+          }
+          const answer = document.createElement('div');
+          answer.dataset.messageAuthorRole = 'assistant';
+          answer.textContent = ${JSON.stringify(provider === CLAUDE_ID ? 'DONE' : 'Done')};
+          root.append(user, answer);
+        };
+        if (!window.holdSend) window.finishSend();
+      };
+    })()`,
+  );
+  const expected: string[] = [];
+  const send = async (text: string): Promise<void> => {
+    await assert.doesNotReject(
+      dispatch('send', { id: record.id, text }),
+      `${provider} accepts the formatted draft`,
+    );
+    assert.equal(await evalString(contents, 'window.sentText'), text);
+    expected.push(text, provider === CLAUDE_ID ? 'DONE' : 'Done');
+  };
+  const check = async (): Promise<void> => {
+    await until(
+      () => session.record.messages.length === expected.length,
+      `${provider} receives the reply`,
+    );
+    assert.deepEqual(
+      session.record.messages.map(m => m.content),
+      expected,
+    );
+    assert.equal(state().current?.missingMessage, '');
+    assert.equal(state().current?.deliveryIssue, '');
+    assert.equal(session.delivery, null);
+    if (expected.at(-2) === mixedPrompt) {
+      assert.equal(
+        await evalString(
+          contents,
+          "[...document.querySelectorAll('#messages [data-testid=user-message]')].at(-1).innerText",
+        ),
+        mixedEcho,
+      );
+    }
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `
+      document.querySelector('#edit-missing').hidden &&
+      !document.querySelector('#chat-status').textContent &&
+      [...document.querySelectorAll('.chat-turn.user')].at(-1)?.textContent === ${JSON.stringify(expected.at(-2))}`,
+        ),
+      `${provider} shows the submitted text without a resend prompt`,
+    );
+    await session.pending;
+    assert.deepEqual(
+      (await archive.get(record.id)).messages.map(m => m.content),
+      expected,
+    );
+  };
+  const blockChatGPTRequest = async (): Promise<void> => {
+    assert.ok(
+      await evalBool(
+        contents,
+        `fetch('/backend-api/conversation', { method: 'POST', body: '{}' }).then(() => false, () => true)`,
+      ),
+    );
+  };
+  const switchAndReturn = async (awayDraft: string): Promise<void> => {
+    const hadMessages = session.record.messages.length > 0;
+    await evalVoid(
+      contents,
+      `
+    window.firstChat = document.querySelector('#messages').innerHTML;
+    history.pushState({}, '', '/chat/22222222-3333-4444-8555-666666666666');
+    document.querySelector('#messages').replaceChildren();`,
+    );
+    await until(
+      () => session.record.id !== record.id && state().current?.missingMessage === awayDraft,
+      'the other chat opens with the expected recovery draft',
+    );
+    await evalVoid(
+      contents,
+      `
+    history.pushState({}, '', '/chat/${first}');
+    document.querySelector('#messages').innerHTML = window.firstChat;`,
+    );
+    await until(
+      () =>
+        session.record.id === record.id &&
+        (!hadMessages || session.lastRawSnapshotTranscript !== null),
+      'the original chat returns before the delayed delivery',
+    );
+  };
+  const delayed = async (text: string): Promise<void> => {
+    await evalVoid(contents, 'window.holdSend = true');
+    await send(text);
+    if (provider === CLAUDE_ID && expected.length > 2) {
+      await until(
+        () => state().current?.missingMessage === text,
+        'the follow-up times out before leaving the chat',
+        16000,
+      );
+    }
+    await switchAndReturn(text);
+    assert.equal(state().current?.missingMessage, text);
+    assert.deepEqual(
+      session.record.messages.map(m => m.content),
+      expected.slice(0, -2),
+    );
+    const recoveryWarning = state().current?.deliveryIssue;
+    assert.ok(recoveryWarning);
+    if (provider === CHATGPT_ID && expected.length === 2) {
+      // A blocked request after returning is separate from the pending delivery.
+      await blockChatGPTRequest();
+      assert.match(state().notice, /Sending was blocked/);
+      assert.equal(state().current?.deliveryIssue, recoveryWarning);
+    }
+    await evalVoid(contents, 'window.holdSend = false; window.finishSend()');
+    await check();
+    if (provider === CHATGPT_ID && expected.length === 2) {
+      assert.match(state().notice, /Sending was blocked/);
+    }
+  };
+  if (scenario === 'delivery') {
+    const formatted = 'Run `npm test`.\n\nRead the [guide](https://example.org).';
+    if (provider === MISTRAL_ID) {
+      await send(formatted);
+      await check();
+    } else {
+      await delayed(formatted);
+    }
+    if (provider === CHATGPT_ID) {
+      await send('Keep every line.\n' + 'item 123\n'.repeat(2892) + 'End');
+      await check();
+    }
+    // Mistral only verifies private mode on its temporary page, which has no chat ID.
+    if (provider !== MISTRAL_ID) await delayed(formatted);
+    if (provider === CLAUDE_ID) return;
+  }
+  const sample =
+    provider === CLAUDE_ID ? mixedPrompt : 'Run **`npm test`** now. Keep **bold**text.';
+  await send(sample);
+  await check();
+  if (provider === CHATGPT_ID) {
+    await send(linkPrompt);
+    await check();
+    await send(sample);
+    await check();
+    const showPrompt = async (
+      prompt: string,
+      leave?: 'before echo' | 'after echo',
+    ): Promise<void> => {
+      await evalVoid(contents, 'window.holdSend = true');
+      await dispatch('send', { id: record.id, text: prompt });
+      if (leave) {
+        await blockChatGPTRequest();
+        assert.match(state().current?.deliveryIssue ?? '', /Sending was blocked/);
+        if (leave === 'before echo') {
+          await switchAndReturn(prompt);
+          assert.match(state().current?.deliveryIssue ?? '', /Sending was blocked/);
+        }
+      }
+      await evalVoid(
+        contents,
+        `window.finishSend();
+         window.lateReply = document.querySelector('#messages').lastElementChild;
+         window.lateReply.remove()`,
+      );
+      await until(
+        () => !session.delivery && session.record.messages.at(-1)?.content === prompt,
+        'ChatGPT echoes the original prompt',
+      );
+    };
+    const retry = async (prompt: string): Promise<void> => {
+      await showPrompt(prompt);
+      await evalVoid(contents, "fetch('/messages/offline', { method: 'POST' }).catch(() => {})");
+      await until(
+        () => session.requestIssue === 'connection',
+        'the original request loses its connection',
+      );
+      await dispatch('send', { id: record.id, text: prompt });
+      assert.equal(session.delivery?.retry?.index, expected.length);
+    };
+    const away = 'Retry before leaving.';
+    await retry(away);
+    await switchAndReturn(away);
+    assert.equal(state().current?.missingMessage, away);
+    await evalVoid(contents, "document.querySelector('#messages').append(window.lateReply)");
+    expected.push(away, 'Done');
+    await check();
+
+    for (const leave of ['after echo', 'before echo'] as const) {
+      const blocked = `A blocked message (${leave}).`;
+      await showPrompt(blocked, leave);
+      const warning = state().current?.deliveryIssue;
+      assert.match(warning ?? '', /Sending was blocked/, leave);
+      if (leave === 'after echo') await switchAndReturn('');
+      assert.equal(state().current?.deliveryIssue, warning);
+      assert.equal(state().current?.missingMessage, blocked);
+      await evalVoid(contents, "document.querySelector('#messages').append(window.lateReply)");
+      expected.push(blocked, 'Done');
+      await check();
+    }
+
+    // The original answer can arrive after a retry was blocked and echoed locally.
+    const prompt = 'Check the request.';
+    await retry(prompt);
+    await blockChatGPTRequest();
+    const reason = state().current?.deliveryIssue;
+    assert.ok(reason?.includes('Sending was blocked'));
+    await evalVoid(
+      contents,
+      "window.finishSend(); document.querySelector('#messages').lastElementChild.remove()",
+    );
+    await until(
+      () => !session.delivery && session.record.messages.at(-1)?.content === prompt,
+      'ChatGPT replaces the failed prompt with the local copy',
+    );
+    assert.equal(session.delivery, null);
+    assert.equal(state().current?.deliveryIssue, reason);
+    assert.equal(state().current?.missingMessage, prompt);
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `document.querySelector('#chat-status').textContent === ${JSON.stringify(reason)} &&
+         !document.querySelector('#edit-missing').hidden`,
+        ),
+      'the blocked retry stays editable until the original reply arrives',
+    );
+    await evalVoid(contents, "document.querySelector('#messages').append(window.lateReply)");
+    expected.push(prompt, 'Done');
+    await check();
+  }
+  if (provider === CLAUDE_ID) {
+    await send(linkPrompt);
+    await check();
+    await evalVoid(contents, 'window.replaceTurns = true');
+    await send(sample);
+    await until(() => session.generating, 'Claude starts answering the repeated question');
+    await evalVoid(
+      contents,
+      "document.querySelector('[data-is-streaming]').removeAttribute('data-is-streaming')",
+    );
+    await check();
+
+    const checkHistory = async (rows: string[]): Promise<void> => {
+      await openSavedChat({ shellContents, historyView }, record);
+      assert.deepEqual(
+        await evalUnknown(
+          shellContents,
+          "[...document.querySelectorAll('.transcript-turn .transcript-text')].map(row => row.textContent)",
+        ),
+        rows,
+      );
+    };
+    const continueChat = async (rows: string[]): Promise<LiveSession> => {
+      await checkHistory(rows);
+      await evalVoid(shellContents, "document.querySelector('[data-action=resume]').click()");
+      await until(
+        () => current()?.baseline.length === rows.length,
+        'Claude reopens the saved conversation',
+      );
+      const opened = current();
+      assert.ok(opened);
+      await until(
+        () =>
+          opened.verified &&
+          opened.composerReady &&
+          evalBool(shellContents, 'document.querySelector("#context-count")?.options.length > 1'),
+        'Claude offers saved messages',
+      );
+      return opened;
+    };
+    const sendWithContext = (text: string, count: number): Promise<void> =>
+      evalVoid(
+        shellContents,
+        `(() => {
+      const choice = document.querySelector('#context-count');
+      choice.value = '${String(count)}';
+      choice.dispatchEvent(new Event('change'));
+      const input = document.querySelector('#chat-draft');
+      input.value = ${JSON.stringify(text)};
+      input.dispatchEvent(new Event('input'));
+      input.form.requestSubmit();
+    })()`,
+      );
+
+    const resumed = await continueChat(expected);
+    const question = 'Keep **`my_var_name`**next. Reply only DONE.';
+    await useClaudeParagraphs(resumed.contents, 1);
+    await evalVoid(
+      resumed.contents,
+      `void (document.querySelector('[aria-label="Send message"]').onclick = () => {
+        const box = document.querySelector('textarea,[contenteditable]');
+        window.sentContext = [...box.querySelectorAll('p[data-line]')].map(p => p.textContent).join('\\n');
+        window.quotedLines = box.querySelectorAll('p > span[data-quote-mark]').length;
+        const user = document.createElement('div');
+        user.dataset.testid = 'user-message';
+        const mixed = ${JSON.stringify(mixedHTML)};
+        const link = ${JSON.stringify(linkHTML)};
+        user.innerHTML = '<span></span><div><p>Earlier conversation (quoted for context)</p>' +
+          '<blockquote><p>You: ' + mixed + '<br>Assistant: DONE<br>You: ' + link +
+          '<br>Assistant: DONE<br>You: ' + mixed + '<br>Assistant: DONE</p></blockquote>' +
+          '<p>My new message<br>Keep **<code>my_var_name</code>**next. Reply only DONE.</p></div>';
+        const answer = document.createElement('div');
+        answer.dataset.messageAuthorRole = 'assistant';
+        answer.textContent = 'DONE';
+        document.querySelector('#messages').append(user, answer);
+      })`,
+    );
+    await sendWithContext(question, expected.length);
+    await until(
+      () => resumed.record.messages.length === expected.length + 2,
+      'Claude answers the continuation',
+    );
+    assert.equal(resumed.delivery, null);
+    assert.equal(await evalNumber(resumed.contents, 'window.quotedLines'), 6);
+    assert.equal(
+      await evalString(resumed.contents, 'window.sentContext'),
+      savedContext(resumed.baseline, 6) + question,
+    );
+    assert.equal(
+      await evalNumber(
+        resumed.contents,
+        'document.querySelector(\'[data-testid="user-message"]\').innerText.length',
+      ),
+      540,
+    );
+    assert.equal(state().current?.missingMessage, '');
+    assert.equal(state().current?.deliveryIssue, '');
+    await until(
+      () => evalBool(shellContents, 'document.querySelector("#edit-missing").hidden'),
+      'no retry after the reply',
+    );
+    await resumed.pending;
+    const saved = await archive.get(record.id);
+    assert.deepEqual(saved.messages.at(-2), {
+      role: 'user',
+      content: question,
+      includedMessages: expected.length,
+    });
+    const continued = [...expected, question, 'DONE'];
+    assert.deepEqual(
+      saved.messages.map(m => m.content),
+      continued,
+    );
+    // Hold a separate continuation so the reply can arrive after a chat change.
+    const late = await continueChat(continued);
+    const route = '11111111-1111-4111-8111-111111111111';
+    await evalVoid(
+      late.contents,
+      `history.pushState({}, '', '/chat/${route}');
+       window.holdSend = true; window.firstParagraphOnly = true;
+       window.fixtureReply = 'Continuing with the saved context.'`,
+    );
+    await until(() => late.nativeKey === route && late.routeVerified, 'resumed Claude chat ready');
+    await sendWithContext('Continue, please.', 2);
+    await until(() => Boolean(late.delivery?.commandDone), 'Claude holds the first resumed send');
+    await evalVoid(
+      late.contents,
+      "history.pushState({}, '', '/chat/77777777-7777-4777-8777-777777777777')",
+    );
+    await until(() => late.record.id !== record.id, 'leave the resumed chat before the echo');
+    assert.equal(state().current?.missingMessage, 'Continue, please.');
+    await evalVoid(late.contents, `history.pushState({}, '', '/chat/${route}')`);
+    await until(() => late.record.id === record.id && late.verified, 'return to the resumed chat');
+    assert.ok(state().current?.deliveryIssue);
+    await evalVoid(late.contents, 'window.resumeSend()');
+    await until(
+      () => late.record.messages.length === continued.length + 2,
+      'Claude confirms the late continuation',
+    );
+    assert.equal(late.delivery, null);
+    assert.equal(state().current?.deliveryIssue, '');
+    assert.equal(state().current?.missingMessage, '');
+    await late.pending;
+    assert.deepEqual((await archive.get(record.id)).messages.at(-2), {
+      role: 'user',
+      content: 'Continue, please.',
+      includedMessages: 2,
+    });
+  }
 }
 
 async function chooseContext(shell: WebContents, count: number): Promise<void> {
@@ -2876,7 +3487,7 @@ async function checkPasteRequests(session: LiveSession): Promise<void> {
   await evalVoid(contents, 'window.resumeSend()');
 }
 
-async function useClaudeParagraphs(contents: WebContents): Promise<void> {
+async function useClaudeParagraphs(contents: WebContents, minLines = 60): Promise<void> {
   await evalVoid(
     contents,
     `
@@ -2898,7 +3509,7 @@ async function useClaudeParagraphs(contents: WebContents): Promise<void> {
     function groupParagraphs() {
       pending = false;
       const lines = box.innerText.split('\\n');
-      if (lines.length < 60) return;
+      if (lines.length < ${String(minLines)}) return;
       box.replaceChildren();
       while (lines.length) {
         const group = document.createElement('div');
@@ -2956,28 +3567,7 @@ async function checkDrafts(
       document.querySelector('.send-chat').click();
     `);
   };
-  const openHistory = async (): Promise<void> => {
-    await ui("document.querySelector('#history-toggle').click()");
-    const selector = `.history-row[data-id="${record.id}"]`;
-    await until(async () => {
-      const view = historyView();
-      return Boolean(
-        view?.getVisible() &&
-        (await evalBool(view.webContents, `Boolean(document.querySelector('${selector}'))`)),
-      );
-    }, `${provider} finds saved conversation`);
-    const view = historyView();
-    assert.ok(view);
-    await evalVoid(view.webContents, `document.querySelector('${selector}').click()`);
-    await until(
-      () =>
-        evalBool(
-          shellContents,
-          `document.querySelector('.transcript-heading h2')?.textContent === ${JSON.stringify(record.title)}`,
-        ),
-      'opens saved conversation',
-    );
-  };
+  const openHistory = () => openSavedChat({ shellContents, historyView }, record);
   const paste = (lines: number) =>
     Array.from({ length: lines }, (_, i) => `filler line ${String(i + 1)}`).join('\n');
   await dispatch('new', { provider });
@@ -3680,6 +4270,10 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   await checkChatGPTProgress(context);
   for (const provider of PROVIDER_IDS) await checkAnswerFormat(provider, context);
   for (const provider of [CHATGPT_ID, MISTRAL_ID, GEMINI_ID, CLAUDE_ID]) {
+    if (provider === CLAUDE_ID || provider === CHATGPT_ID)
+      await checkEditorChanges(provider, context);
+    await checkFormattedDelivery(provider, context);
+    if (provider === CLAUDE_ID) await checkFormattedDelivery(provider, context, 'mixed');
     await checkReload(provider, { dispatch, current, state, archive, shellContents });
     results.push(`${provider} shows and saves repeated questions and replies once after reload.`);
   }
@@ -4672,8 +5266,16 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       `${provider} restores the same model button without moving focus after the resumed reply`,
     );
     await evalVoid(shellContents, 'delete window.focusedModel');
+    assert.equal(resumedSession.delivery, null);
+    assert.equal(state().current?.deliveryIssue, '');
+    assert.equal(state().current?.missingMessage, '');
     await current()?.pending;
-    assert.equal((await archive.get(id)).messages[2]?.content, 'Continue, please.');
+    const continued = (await archive.get(id)).messages[2];
+    assert.deepEqual(continued, {
+      role: 'user',
+      content: 'Continue, please.',
+      includedMessages: 2,
+    });
     // Starting another native conversation must create a different local record,
     // even when the provider pushes the new route before unmounting the old DOM.
     if (provider !== MISTRAL_ID) {

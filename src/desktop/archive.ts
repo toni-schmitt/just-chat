@@ -24,7 +24,11 @@ import {
   type SnapshotMessage,
 } from '../shared/models.ts';
 import { providerFor } from '../shared/providers.ts';
-import { isExactSubmittedMatch, matchesSubmittedText } from '../shared/strings.ts';
+import {
+  isExactSubmittedMatch,
+  matchesRenderedPrompt,
+  matchesSubmittedText,
+} from '../shared/strings.ts';
 
 export { isExactSubmittedMatch, matchesSubmittedText };
 
@@ -153,7 +157,7 @@ export function mergeSnapshot(
   const messages = validateMessages(snapshot, false);
   const first = messages[0];
   if (baseline.length && first?.role === 'user') {
-    if (continuation && matchesSubmittedText(first.content, continuation.text)) {
+    if (continuation && matchesRenderedPrompt(first.content, continuation.text)) {
       first.content = continuation.question;
       first.includedMessages = continuation.count;
     } else {
@@ -249,6 +253,22 @@ function distinctTurns(
   );
 }
 
+// These forms identify an already submitted turn. They are too lossy to
+// verify an editor before sending, or to identify the chat after navigation.
+function matchesUserEcho(echo: string, draft: string | undefined): draft is string {
+  if (!draft || !echo) return false;
+  if (matchesRenderedPrompt(echo, draft)) return true;
+  // ChatGPT showed only the first 10,240 characters of a 26,048-character
+  // message. Match that observed cutoff, not an arbitrary partial echo.
+  const foldedLength = 10_240;
+  if (draft.length > foldedLength && isExactSubmittedMatch(echo, draft.slice(0, foldedLength))) {
+    return true;
+  }
+  // Claude can show only the paragraph before a code block.
+  const fence = draft.indexOf('\n```');
+  return fence > 0 && isExactSubmittedMatch(echo, draft.slice(0, fence));
+}
+
 function resolveAnchorOffset(
   messages: readonly {
     readonly role: 'user' | 'assistant';
@@ -298,7 +318,7 @@ function resolveAnchorOffset(
       }
       if (prev.content === msg.content) {
         hasExactAnchor = true;
-      } else if (msg.role === 'user' && matchesSubmittedText(msg.content, prev.content)) {
+      } else if (msg.role === 'user' && matchesUserEcho(msg.content, prev.content)) {
         // Collapsed user echo compatible with prev.content.
       } else {
         compatible = false;
@@ -331,6 +351,7 @@ export function restoreSubmittedText(
   pending: { readonly text: string; readonly start?: number } | null | undefined,
   previousKeys: readonly (string | null)[],
   previous: readonly ChatMessage[] = [],
+  continuation: Continuation | null = null,
 ): RestoreSubmittedResult {
   const visibleKeys = new Set(messages.map(m => m.turnKey));
   const anchored = resolveAnchorOffset(messages, previousKeys, previous);
@@ -362,14 +383,44 @@ export function restoreSubmittedText(
   let restoredPriorOffset: number | undefined;
   for (const [index, item] of messages.entries()) {
     if (item.role !== 'user' || !item.turnKey) continue;
+    const matchesEcho = (draft: string | undefined): draft is string => {
+      // Only a known continuation can start with the saved context alone.
+      if (
+        index === 0 &&
+        continuation?.count &&
+        draft === continuation.text &&
+        item.content === draft.slice(0, draft.indexOf('\n'))
+      )
+        return true;
+      return matchesUserEcho(item.content, draft);
+    };
     let draft = submitted.get(item.turnKey);
     const priorIndex = previousKeys.indexOf(item.turnKey);
+    // An observed send can produce the same rendered prompt and reply as
+    // the exchange that just scrolled away. A text match alone cannot.
+    if (
+      !draft &&
+      priorIndex < 0 &&
+      !anchored?.byKey &&
+      pending &&
+      item.turnKey.includes('/sent/') &&
+      matchesRenderedPrompt(item.content, pending.text)
+    ) {
+      draft = pending.text;
+    }
+    // The saved question omits replayed context. A stable reply can still
+    // identify the original submission after the prompt itself is remounted.
+    if (!draft && priorIndex < 0 && anchored?.byKey) {
+      const previousKey = previousKeys[anchored.offset + index];
+      const original = previousKey ? submitted.get(previousKey) : undefined;
+      if (matchesEcho(original)) draft = original;
+    }
     if (!draft && priorIndex >= 0) {
       const anchoredPrev = previous[priorIndex];
       if (
         anchoredPrev?.role === 'user' &&
         !isExactSubmittedMatch(item.content, anchoredPrev.content) &&
-        matchesSubmittedText(item.content, anchoredPrev.content)
+        matchesEcho(anchoredPrev.content)
       ) {
         draft = anchoredPrev.content;
       }
@@ -387,7 +438,7 @@ export function restoreSubmittedText(
         pending !== undefined &&
         anchoredPrev?.role === 'user' &&
         !isExactSubmittedMatch(item.content, anchoredPrev.content) &&
-        matchesSubmittedText(item.content, anchoredPrev.content) &&
+        matchesEcho(anchoredPrev.content) &&
         isExactSubmittedMatch(item.content, pending.text) &&
         (pending.start === undefined || anchored.offset + messages.length <= pending.start);
       if (keylessPendingConflict) {
@@ -398,7 +449,7 @@ export function restoreSubmittedText(
       } else if (
         anchoredPrev?.role === 'user' &&
         !isExactSubmittedMatch(item.content, anchoredPrev.content) &&
-        matchesSubmittedText(item.content, anchoredPrev.content)
+        matchesEcho(anchoredPrev.content)
       ) {
         draft = anchoredPrev.content;
         restoredPriorOffset = anchoredOffset;
@@ -417,12 +468,8 @@ export function restoreSubmittedText(
             pending.start === undefined ||
             anchoredIndex >= pending.start ||
             isExactSubmittedMatch(item.content, pending.text));
-        const matchingDisplaced = displacedEntries.filter(entry =>
-          matchesSubmittedText(item.content, entry.content),
-        );
-        const pendingMatches = Boolean(
-          allowPending && matchesSubmittedText(item.content, pending.text),
-        );
+        const matchingDisplaced = displacedEntries.filter(entry => matchesEcho(entry.content));
+        const pendingMatches = Boolean(allowPending && matchesEcho(pending.text));
         if (matchingDisplaced.length > 0 && pendingMatches && pending) {
           const accompanyingReply =
             messages[index + 1]?.role === 'assistant' ? messages[index + 1]?.content : undefined;
@@ -461,7 +508,7 @@ export function restoreSubmittedText(
         }
       }
     }
-    if (matchesSubmittedText(item.content, draft)) {
+    if (matchesEcho(draft)) {
       submitted.set(item.turnKey, draft);
       item.content = draft;
     }

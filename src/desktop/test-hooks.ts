@@ -21,8 +21,8 @@ export interface ActiveDelivery {
   commandDone?: boolean;
   missing?: boolean;
   readonly authRecovery?: boolean;
+  readonly routeRecovery?: { readonly id: ConversationId; readonly text: string };
   readonly authContinuation?: Continuation;
-  readonly routeRecovery?: boolean;
   timer?: ReturnType<typeof setTimeout>;
   onEcho?: () => void;
 }
@@ -78,6 +78,11 @@ export interface RouteRecordState {
   readonly establishedAssistantKeys: ReadonlySet<string>;
   readonly retiredEchoKeys: ReadonlySet<string>;
   readonly submittedEchoes: ReadonlyMap<string, string>;
+  readonly blockedRequest: {
+    readonly issue: Exclude<RequestFailure, 'connection'>;
+    readonly text: string;
+    readonly start: number;
+  } | null;
   readonly continuation: Continuation | null;
   readonly savedAt: string | null;
 }
@@ -87,6 +92,8 @@ export interface UnsavedCloseGuard {
   readonly baselineSignature: string;
   readonly baselineCount: number;
 }
+
+export type RequestFailure = 'connection' | 'blocked' | { readonly reason: string };
 
 export interface LiveSession {
   readonly contents: WebContents;
@@ -118,7 +125,7 @@ export interface LiveSession {
   signInNavigation: boolean;
   crashed: boolean;
   pageIssue: PageIssue | 'load';
-  requestIssue: '' | 'connection' | 'blocked' | 'retry';
+  requestIssue: '' | 'retry' | RequestFailure;
   readonly sendRequests: Set<number>;
   evidence: string;
   loading: boolean;
