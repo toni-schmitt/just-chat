@@ -3809,6 +3809,11 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         evalBool(resumedSession.contents, "typeof window.resumeSend === 'function'"),
       `${provider} submits the question with the selected context`,
     );
+    assert.equal(
+      resumedSession.controls.find(control => control.kind === 'model')?.label,
+      changedModel,
+      `${provider} keeps the selected model when Send reports only private mode`,
+    );
     await evalVoid(shellContents, `${model}.click()`);
     assert.ok(
       await evalBool(

@@ -3668,7 +3668,12 @@ ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
   if (prevLimit && !current.usageLimit && current.deliveryIssue === prevLimit) {
     current.deliveryIssue = '';
   }
-  if (!current.overlay) current.controls = current.verified ? sanitizeControls(value.controls) : [];
+  // The send gesture reports private mode alone. An unchanged full report can
+  // be skipped, so only replace verified controls when the provider lists them.
+  if (!current.overlay) {
+    if (!current.verified) current.controls = [];
+    else if (value.controls !== undefined) current.controls = sanitizeControls(value.controls);
+  }
   if (current.usageLimit && !current.generating && current.delivery?.commandDone) {
     clearTimeout(current.delivery.timer);
     current.delivery.missing = true;
