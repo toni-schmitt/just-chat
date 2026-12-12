@@ -7431,6 +7431,29 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           () => current()?.archiveLimitReached === true,
           'oversized reply triggers archiveLimitReached without overwriting committed archive',
         );
+        await until(
+          () =>
+            evalBool(
+              shellContents,
+              `document.querySelector('#shell-notice.error:not([hidden]) #notice-text')?.textContent.includes('2,000 messages')`,
+            ),
+          'the first oversized update shows an error',
+        );
+        await click('#dismiss-notice');
+        const overflowNotice = state().noticeId;
+        const overflowId = readSwitchSession.archiveLimitOverflow?.id;
+        await evalVoid(
+          readSwitchSession.contents,
+          `document.querySelector('[data-message-id="rb-a1"]').textContent = 'y'.repeat(2_100_000); void 0`,
+        );
+        await until(
+          () =>
+            readSwitchSession.archiveLimitReached &&
+            readSwitchSession.archiveLimitOverflow?.id !== overflowId,
+          'another oversized update reaches the archive',
+        );
+        assert.equal(state().noticeId, overflowNotice, 'the same background error stays dismissed');
+        assert.ok(await evalBool(shellContents, "document.querySelector('#shell-notice').hidden"));
         const committedBeforeOverflow = await dispatch('read', { id: overflowChatId });
         assert.equal(
           committedBeforeOverflow.messages[1]?.content,

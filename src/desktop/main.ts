@@ -293,7 +293,7 @@ function requestShutdown(event: ElectronEvent): void {
     })
     .catch((error: unknown) => {
       shutdownInProgress = false;
-      fail(error);
+      notify(errorMessage(error), true);
     });
 }
 const configuredSessions = new Set<string>();
@@ -489,7 +489,10 @@ function notify(message: string, error = false): void {
 }
 
 function fail(error: unknown): void {
-  notify(errorMessage(error), true);
+  // A streaming reply can hit the same save error on every update.
+  const message = errorMessage(error);
+  if (message === lastError) publish();
+  else notify(message, true);
 }
 
 function setVisible(): void {
