@@ -4026,21 +4026,29 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       beforeOffline > 0 && elapsedSeconds((await readProgress()).elapsed) >= beforeOffline,
       `${provider} keeps the elapsed time for the same reply across reconnect`,
     );
-    await evalVoid(
-      contents,
-      'window.finishReply(); delete window.finishReply; delete window.holdReply',
-    );
-    await until(
-      () =>
-        activeSession.verified &&
-        !activeSession.generating &&
-        activeSession.reply.writing &&
-        evalBool(shellContents, focusedLock(changedModel)),
-      `${provider} keeps model choices locked while the last lines arrive`,
-    );
     await assert.rejects(
       dispatch('control-options', { id: activeSession.record.id, kind: 'model' }),
       /Controls aren’t available/,
+    );
+    // Observe the unlock itself. A round trip to the renderer can outlast the
+    // wait for the last line, and polling can miss a brief premature unlock.
+    await evalVoid(
+      shellContents,
+      `(() => {
+        const button = window.focusedModel;
+        const changes = [];
+        const observer = new MutationObserver(() => {
+          if (!button.hasAttribute('aria-disabled')) {
+            changes.push([document.querySelector('#reply-state').textContent, document.activeElement === button]);
+          }
+        });
+        observer.observe(button, { attributes: true, attributeFilter: ['aria-disabled'] });
+        window.readModelUnlocks = () => { observer.disconnect(); return changes; };
+      })()`,
+    );
+    await evalVoid(
+      contents,
+      'window.finishReply(); delete window.finishReply; delete window.holdReply',
     );
     await until(
       () => state().current?.count === 2 && Boolean(state().current?.savedAt),
@@ -4053,6 +4061,11 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           '!document.querySelector(".chat-thread.writing") && document.querySelector("#reply-state").textContent === "Reply complete" && document.querySelector(".answer-body")?.textContent.includes("Select a gesture.")',
         ),
       'finished rich answer',
+    );
+    assert.deepEqual(
+      await evalUnknown(shellContents, 'window.readModelUnlocks()'),
+      [['Reply complete', true]],
+      `${provider} unlocks the focused model only when the last line has settled`,
     );
     assert.equal(
       (await readProgress()).visible,
