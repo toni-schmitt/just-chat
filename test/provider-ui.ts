@@ -1432,6 +1432,13 @@ async function checkComposerControlsAndLimits(
           '<button role="menuitem">Reset to default</button>' +
           '<div><span role="status">Medium, 2 of 4.</span><div role="menuitem" aria-label="Power" tabindex="-1"></div></div>' +
           '<div hidden><div role="menuitemradio">Latest</div><div role="menuitemradio" data-model-selected="true">GPT-6</div></div>';
+        // Fill the provider's model list up to the per-setting limit.
+        for (let i = 0; i < 22; i++) {
+          const choice = document.createElement('div');
+          choice.setAttribute('role', 'menuitemradio');
+          choice.textContent = 'GPT-5.' + i;
+          panel.lastElementChild.append(choice);
+        }
         panel.querySelector('[aria-label="Select model"]').onclick = () => { panel.lastElementChild.hidden = false; };
         panel.querySelector('button').onclick = () => { trigger.dataset.reset = 'true'; };
         panel.querySelector('[aria-label="Power"]').onkeydown = event => {
@@ -1455,14 +1462,14 @@ async function checkComposerControlsAndLimits(
           shell,
           `document.querySelectorAll('.composer-option[data-control-kind="effort"]').length === 4`,
         ),
-      'ChatGPT shows Power levels in the model menu',
+      'ChatGPT shows Power levels even when the model list is full',
     );
     assert.ok(
       await evalBool(
         shell,
         `document.querySelector('.composer-menu').getAttribute('aria-label') === 'Choose model and thinking effort' &&
       document.getElementById(document.querySelector('.composer-menu').getAttribute('aria-describedby'))?.textContent.includes('Resetting the default in Original view can change the model for future Temporary chats') &&
-      document.querySelectorAll('.composer-option[data-control-kind="model"]').length === 2 &&
+      document.querySelectorAll('.composer-option[data-control-kind="model"]').length === 24 &&
       document.querySelector('.composer-option[data-option-label="GPT-6"]').getAttribute('aria-checked') === 'true' &&
       !document.querySelector('.composer-option[data-option-label="Reset to default"]')`,
       ),

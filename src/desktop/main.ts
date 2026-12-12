@@ -3020,14 +3020,19 @@ function sanitizeControls(list: unknown): ComposerControl[] {
 function sanitizeControlOptions(list: unknown): ComposerControlOption[] {
   const parsedList = rawRecordListSchema.safeParse(list);
   if (!parsedList.success) return [];
-  const out: ComposerControlOption[] = [];
-  for (const item of parsedList.data) {
+  const choices: ComposerControlOption[] = [];
+  const effort: ComposerControlOption[] = [];
+  const limit = 24;
+  // The provider can return rows from the main menu, More models and thinking effort.
+  for (const item of parsedList.data.slice(0, 3 * limit)) {
     const parsedRec = rawRecordSchema.safeParse(item);
     if (!parsedRec.success) continue;
     const rec = parsedRec.data;
+    const group = rec['kind'] === 'effort' ? effort : choices;
+    if (group.length >= limit) continue;
     const label = typeof rec['label'] === 'string' ? rec['label'].trim().slice(0, 64) : '';
     if (!label) continue;
-    out.push({
+    group.push({
       ...(rec['kind'] === 'effort' ? { kind: 'effort' as const } : {}),
       label,
       description:
@@ -3035,9 +3040,8 @@ function sanitizeControlOptions(list: unknown): ComposerControlOption[] {
       selected: Boolean(rec['selected']),
       disabled: Boolean(rec['disabled']),
     });
-    if (out.length >= 24) break;
   }
-  return out;
+  return [...choices, ...effort];
 }
 
 type ProviderCommandPayload<A extends ProviderCommandRequest['action']> =
