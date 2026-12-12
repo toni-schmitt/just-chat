@@ -64,7 +64,7 @@ export interface AdapterWindowLike {
   readonly Event?: typeof Event;
   readonly PointerEvent?: new (type: string, init?: PointerEventInit) => Event;
   readonly MouseEvent?: typeof MouseEvent;
-  readonly KeyboardEvent?: typeof KeyboardEvent;
+  readonly KeyboardEvent?: new (type: string, init?: KeyboardEventInit) => Event;
 }
 
 interface CapturedSnapshot {
@@ -259,13 +259,13 @@ export function createAdapter(
     }
   }
 
-  function privateState(): PrivateStateInfo {
+  function privateState(indicators = all): PrivateStateInfo {
     if (provider === MISTRAL_ID) {
       // Vibe renders a native exit link only while its Temporary Chat is active.
       const route = win.location?.pathname.replace(/\/$/, '') ?? '';
       const onTemporaryRoute = route === '/work/temporary-chat' || route === '/incognito';
       const exit = onTemporaryRoute
-        ? all('a[href][aria-label]').find(link => {
+        ? indicators('a[href][aria-label]').find(link => {
             const aria = link.getAttribute('aria-label') ?? '';
             return (
               chrome(link) &&
@@ -387,7 +387,7 @@ export function createAdapter(
     }
     const privateWord = provider === CLAUDE_ID ? 'incognito' : 'temporary';
     const exactLabel = provider === CLAUDE_ID ? /^incognito chat$/i : /^temporary chat$/i;
-    const controls = all('button, [role="switch"], [role="checkbox"]').filter(chrome);
+    const controls = indicators('button, [role="switch"], [role="checkbox"]').filter(chrome);
     for (const control of controls) {
       const label =
         `${control.getAttribute('aria-label') ?? ''} ${control.getAttribute('title') ?? ''} ${text(control)}`.trim();
@@ -409,7 +409,7 @@ export function createAdapter(
     }
     // Restrict label detection to UI landmarks, outside the conversation, so a
     // user/model message containing "Incognito chat" cannot unlock sending.
-    const labels = all(
+    const labels = indicators(
       'header *, nav *, [role="banner"] *, h1, [data-testid="incognito-chat-label"], [data-testid="temporary-chat-label"]',
     );
     for (const label of labels) {
@@ -2293,19 +2293,19 @@ export function createAdapter(
   }
 
   const unsafeMenuAction =
-    /(?:^help$|\b(?:upgrade|subscribe|subscription|billing|pricing|get (?:google ai (?:pro|ultra)|plus|pro|max|team|business)|try gemini advanced|go pro|learn more|manage|settings|account|log out|sign out|delete|remove|save(?: chat| conversation)?|keep(?: this)? chat|turn off|disable|exit|view usage|usage details|get help|help center|help & support|support|feedback|report|share|more models|legacy models)\b)/i;
+    /(?:^help$|\b(?:upgrade|subscribe|subscription|billing|pricing|get (?:google ai (?:pro|ultra)|plus|pro|max|team|business)|try gemini advanced|go pro|learn more|manage|settings|account|log out|sign out|delete|remove|save(?: chat| conversation)?|keep(?: this)? chat|turn off|disable|exit|view usage|usage details|get help|help center|help & support|support|feedback|report|share|reset|more models|legacy models|compare plans)\b)/i;
   const controlIgnore =
     /\b(?:incognito|temporary|new chat|send|stop|attach|upload|voice|dictate|microphone|record|history|sidebar|menu|profile|account|settings|sign in|log in|sign out|log out|share|copy|feedback|upgrade|subscribe)\b/i;
   const modelNamePattern =
     provider === CLAUDE_ID
-      ? /^(?:claude\s+)?(?:opus|sonnet|haiku)\b/i
+      ? /^(?:claude\s+)?(?:opus|sonnet|haiku|fable)\b/i
       : provider === CHATGPT_ID
-        ? /^(?:chatgpt|gpt-\d|o[134](?:\b|-)|instant|thinking|pro)\b/i
+        ? /^(?:chatgpt|latest|gpt-\d+|o[134](?:\b|-)|instant|thinking|pro)\b/i
         : provider === MISTRAL_ID
-          ? /^(?:mistral|magistral|devstral|codestral|ministral|pixtral|le chat|vibe)\b/i
+          ? /^(?:mistral|magistral|devstral|codestral|ministral|pixtral|le chat|vibe|fast|think)\b/i
           : /^(?:gemini\b|\d+(?:\.\d+)?\s*(?:flash|pro|ultra)\b|flash\b|pro\b|ultra\b|auto\b|fast\b|thinking\b|everyday help\b|deeper analysis\b|code\b)/i;
   const effortNamePattern =
-    /^(?:low|medium|high|max|minimal|none|off|standard|extended|light|heavy|fast|balanced|thorough|think|thinking|extended thinking|deep think|reasoning|auto|instant)\b/i;
+    /^(?:low|medium|high|extra|max|minimal|none|off|standard|extended|light|heavy|fast|balanced|thorough|think|thinking|extended thinking|deep think|reasoning|auto|instant)\b/i;
   const controlIconIgnore = 'mat-icon, svg, [aria-hidden="true"], [hidden], .cdk-visually-hidden';
 
   function extractControlText(node: Element): string {
@@ -2386,7 +2386,7 @@ export function createAdapter(
   function findModelTrigger(triggers: Element[]): Element | null {
     const directSelectors =
       provider === CLAUDE_ID
-        ? '[data-testid="model-selector-dropdown"], [data-testid*="model-selector" i], [data-testid*="model-picker" i]'
+        ? '[data-testid="model-selector-dropdown"], [data-cds="ModelSelector"], [data-testid*="model-selector" i], [data-testid*="model-picker" i]'
         : provider === CHATGPT_ID
           ? '[data-testid="model-switcher-dropdown-button"], [data-testid*="model-switcher" i], [data-testid*="model-selector" i]'
           : provider === GEMINI_ID
@@ -2415,7 +2415,13 @@ export function createAdapter(
           el.hasAttribute('aria-expanded') ||
           el.getAttribute('role') === 'combobox' ||
           Boolean(el.closest('form, fieldset, header, input-area-v2, bard-mode-switcher'));
-        return popupish && modelNamePattern.test(lbl);
+        return (
+          popupish &&
+          (modelNamePattern.test(lbl) ||
+            (provider === CHATGPT_ID &&
+              el.hasAttribute('aria-haspopup') &&
+              /^(?:\d+(?:\.\d+)?\s+)?(?:low|medium|high|max|pro)$/i.test(lbl)))
+        );
       }) ?? null
     );
   }
@@ -2474,11 +2480,18 @@ export function createAdapter(
     return kind === 'model' ? modelEl : findEffortTrigger(triggers, modelEl);
   }
 
+  function controlDisabled(el: Element): boolean {
+    return (
+      isDisabledElement(el) ||
+      el.matches('[aria-disabled="true"], [data-disabled]:not([data-disabled="false"])')
+    );
+  }
+
   function describeControl(kind: ComposerControlKind, el: Element | null): ComposerControl | null {
     if (!el) return null;
     const label = controlLabel(el);
     if (!label) return null;
-    const disabled = isDisabledElement(el) || el.getAttribute('aria-disabled') === 'true';
+    const disabled = controlDisabled(el);
     if (isToggleControl(el)) {
       return { kind, label, controlType: 'toggle', disabled, active: isControlActive(el) };
     }
@@ -2550,21 +2563,30 @@ export function createAdapter(
     clickElement(el);
   }
 
+  function menuVisible(el: Element): boolean {
+    return (
+      visible(el) &&
+      !el.closest('[inert], [data-state="closed"][role="menu"], gem-menu[data-visible="false"]')
+    );
+  }
+
   function findOpenPopups(trigger: Element, before: Set<Element>): Element[] {
     for (const attr of ['aria-controls', 'aria-owns']) {
       const id = trigger.getAttribute(attr);
       const controlled = id ? doc.getElementById(id) : null;
-      if (controlled && visible(controlled) && !controlled.contains(trigger)) return [controlled];
+      if (controlled && menuVisible(controlled) && !controlled.contains(trigger))
+        return [controlled];
     }
     const popups = queryPopups().filter(
-      el => visible(el) && !before.has(el) && !el.contains(trigger),
+      el =>
+        menuVisible(el) && !before.has(el) && !el.contains(trigger) && !el.closest(messageSelector),
     );
     if (popups.length) return popups;
     const stray = [
       ...doc.querySelectorAll(
         '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], .mat-mdc-menu-item, [mat-menu-item], mat-option, gem-menu-item',
       ),
-    ].filter(el => visible(el) && !el.contains(trigger));
+    ].filter(el => menuVisible(el) && !el.contains(trigger) && chrome(el));
     for (const item of stray) {
       const box =
         item.closest(
@@ -2579,22 +2601,23 @@ export function createAdapter(
 
   function isAllowedOption(label: string, kind: ComposerControlKind, el: Element): boolean {
     if (!label || unsafeMenuAction.test(label) || isSaveEvent({ target: el })) return false;
-    if (el.closest('a[href]')) return false;
     if (
-      el.getAttribute('aria-haspopup') === 'menu' &&
-      !modelNamePattern.test(label) &&
-      !effortNamePattern.test(label)
-    ) {
+      el.closest('a[href]') ||
+      el.matches(
+        '[aria-haspopup]:not([aria-haspopup="false"]), [data-model-picker-view-toggle], [data-reasoning-slider]',
+      ) ||
+      el.querySelector('[role="slider"]') ||
+      /^(?:select model|power|thinking level|effort)\b/i.test(label) ||
+      /^(?:select model|power|reset)\b/i.test(el.getAttribute('aria-label') ?? '')
+    )
       return false;
-    }
     const hasOptionRole = el.matches(
       '[role="menuitemradio"], [role="option"], [role="radio"], option',
     );
     if (kind === 'effort') {
       return effortNamePattern.test(label) || (hasOptionRole && !controlIgnore.test(label));
     }
-    const hasMenuRole = hasOptionRole || el.matches('[role="menuitem"]');
-    return modelNamePattern.test(label) || (hasMenuRole && !controlIgnore.test(label));
+    return modelNamePattern.test(label) || (hasOptionRole && !controlIgnore.test(label));
   }
 
   interface MenuItemEntry extends ComposerControlOption {
@@ -2609,71 +2632,100 @@ export function createAdapter(
     const seen = new Set<string>();
     const items: MenuItemEntry[] = [];
     const curNorm = cleanUI(currentLabel).toLowerCase();
-    for (const popup of popups) {
-      const nodes = [...popup.querySelectorAll(menuItemSelector)].filter(
-        el =>
-          visible(el) &&
-          !el.parentElement?.closest(menuItemSelector) &&
-          !el.closest('[role="switch"]'),
-      );
-      for (const el of nodes) {
-        const raw = extractControlText(el);
-        let lines = raw
-          .split('\n')
-          .map(l => l.replace(/\s+/g, ' ').trim())
-          .filter(Boolean);
-        if (lines.length <= 1) {
-          let container: Element = el;
-          let kids = [...container.children].filter(c => !c.matches(controlIconIgnore));
-          let depth = 0;
-          while (kids.length === 1 && kids[0] && kids[0].childElementCount >= 1 && ++depth < 6) {
-            container = kids[0];
-            kids = [...container.children].filter(c => !c.matches(controlIconIgnore));
-          }
-          if (kids.length >= 2) {
-            const parts = kids.map(c => cleanUI(extractControlText(c))).filter(Boolean);
-            if (parts.length >= 2) lines = parts;
-          }
+    for (const el of menuRows(popups)) {
+      const raw = extractControlText(el);
+      let lines = raw
+        .split('\n')
+        .map(l => l.replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
+      if (lines.length <= 1) {
+        let container: Element = el;
+        const textChildren = (parent: Element): Element[] =>
+          [...parent.children].filter(
+            c => !c.matches(controlIconIgnore) && cleanUI(extractControlText(c)),
+          );
+        let kids = textChildren(container);
+        let depth = 0;
+        while (kids.length === 1 && kids[0] && kids[0].childElementCount >= 1 && ++depth < 6) {
+          container = kids[0];
+          kids = textChildren(container);
         }
-        const label = firstNonEmpty(
-          lines[0],
-          cleanUI(firstNonEmpty(el.getAttribute('aria-label'), getElementTitle(el))),
-        ).slice(0, 64);
-        if (!isAllowedOption(label, kind, el)) continue;
-        const norm = label.toLowerCase();
-        if (seen.has(norm)) continue;
-        seen.add(norm);
-        const secondLine = lines[1] ?? '';
-        const description = (secondLine.length <= 90 ? secondLine : '').slice(0, 90);
-        const selected =
-          el.getAttribute('aria-checked') === 'true' ||
-          el.getAttribute('aria-selected') === 'true' ||
-          el.getAttribute('aria-current') === 'true' ||
-          el.getAttribute('data-state') === 'checked' ||
-          el.getAttribute('data-state') === 'on' ||
-          el.classList.contains('is-selected') ||
-          el.classList.contains('mdc-list-item--selected') ||
-          Boolean(
-            el.querySelector(
-              '[data-testid*="check" i], [data-icon="check"], mat-icon[fonticon="check"], mat-icon[data-mat-icon-name="check"], mat-icon[data-mat-icon-name="check_circle"]',
-            ),
-          ) ||
-          Boolean(curNorm && norm === curNorm);
-        const disabled = isDisabledElement(el) || el.getAttribute('aria-disabled') === 'true';
-        items.push({ el, label, description, selected, disabled });
-        if (items.length >= 24) return items;
+        if (kids.length >= 2) {
+          const parts = kids.map(c => cleanUI(extractControlText(c))).filter(Boolean);
+          if (parts.length >= 2) lines = parts;
+        }
       }
+      const label = firstNonEmpty(
+        lines[0],
+        cleanUI(firstNonEmpty(el.getAttribute('aria-label'), getElementTitle(el))),
+      ).slice(0, 64);
+      if (!isAllowedOption(label, kind, el)) continue;
+      const norm = label.toLowerCase();
+      if (seen.has(norm)) continue;
+      seen.add(norm);
+      const secondLine = lines[1] ?? '';
+      const description = (secondLine.length <= 90 ? secondLine : '').slice(0, 90);
+      const selected =
+        el.getAttribute('aria-checked') === 'true' ||
+        el.getAttribute('aria-selected') === 'true' ||
+        el.getAttribute('aria-current') === 'true' ||
+        el.getAttribute('data-state') === 'checked' ||
+        el.getAttribute('data-model-selected') === 'true' ||
+        el.getAttribute('data-state') === 'on' ||
+        el.classList.contains('is-selected') ||
+        el.classList.contains('mdc-list-item--selected') ||
+        Boolean(
+          el.querySelector(
+            '[aria-label="Selected" i], [data-testid*="check" i], [data-icon="check"], mat-icon[fonticon="check"], mat-icon[data-mat-icon-name="check"], mat-icon[data-mat-icon-name="check_circle"]',
+          ),
+        ) ||
+        Boolean(
+          curNorm &&
+          (norm === curNorm ||
+            (provider === CLAUDE_ID &&
+              (kind === 'model' ? curNorm.startsWith(norm + ' ') : curNorm.endsWith(' ' + norm)))),
+        );
+      const disabled = controlDisabled(el);
+      items.push({ el, label, description, selected, disabled });
+      if (items.length >= 24) return items;
     }
     return items;
   }
 
+  const menuTick = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 40));
+  let dismissedMenu: WeakRef<Element>[] = [];
+  let dismissalDeadline = 0;
+
+  async function waitForMenuDismissal(): Promise<void> {
+    // Mistral can ignore a new open while the previous menu is animating out.
+    // Wait only on a popup we closed, and bound the wait for menus kept mounted.
+    if (Date.now() >= dismissalDeadline) return;
+    const closing = (): boolean =>
+      dismissedMenu.some(ref => {
+        const popup = ref.deref();
+        return popup?.isConnected && !popup.hasAttribute('hidden');
+      });
+    while (Date.now() < dismissalDeadline && closing()) await menuTick();
+  }
+
+  function menuRows(popups: Element[]): Element[] {
+    return popups.flatMap(popup =>
+      [...popup.querySelectorAll(menuItemSelector)].filter(
+        el =>
+          menuVisible(el) &&
+          !el.closest(`a[href], [role="switch"], ${messageSelector}`) &&
+          !el.parentElement?.closest(menuItemSelector),
+      ),
+    );
+  }
+
   async function openControlMenu(trigger: Element): Promise<Element[]> {
-    const before = new Set(queryPopups());
-    clickElement(trigger);
+    const before = new Set(queryPopups().filter(menuVisible));
+    if (trigger.getAttribute('aria-expanded') !== 'true') clickElement(trigger);
     for (let attempt = 0; attempt < 15; attempt++) {
-      await new Promise(resolve => setTimeout(resolve, 40));
+      await menuTick();
       const popups = findOpenPopups(trigger, before);
-      if (popups.length) return popups;
+      if (menuRows(popups).length) return popups;
       if (attempt === 2 && trigger.getAttribute('aria-expanded') !== 'true') {
         pointerOpenTrigger(trigger);
       }
@@ -2681,37 +2733,206 @@ export function createAdapter(
     return [];
   }
 
-  async function closeControlMenu(trigger: Element, popups: Element[]): Promise<void> {
-    try {
-      if (typeof win.KeyboardEvent === 'function') {
-        const esc = new win.KeyboardEvent('keydown', {
-          key: 'Escape',
-          bubbles: true,
-          cancelable: true,
-        });
-        (popups[0] ?? doc).dispatchEvent(esc);
-        doc.dispatchEvent(
-          new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
-        );
-      }
-    } catch {
-      // ignore synthetic keyboard dispatch failures
-    }
-    await new Promise(resolve => setTimeout(resolve, 50));
-    if (trigger.isConnected && trigger.getAttribute('aria-expanded') === 'true') {
-      clickElement(trigger);
-      await new Promise(resolve => setTimeout(resolve, 40));
+  function menuKey(el: Element, key: string): void {
+    if (win.KeyboardEvent) {
+      el.dispatchEvent(new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
     }
   }
 
+  async function closeControlMenu(trigger: Element, popups: Element[]): Promise<void> {
+    const open = (): boolean =>
+      trigger.isConnected && trigger.getAttribute('aria-expanded') === 'true';
+    if (provider === MISTRAL_ID && popups.length) {
+      dismissedMenu = popups.map(popup => new WeakRef(popup));
+      dismissalDeadline = Date.now() + 1200;
+    }
+    for (const popup of [...popups].reverse()) {
+      if (popup.isConnected && menuVisible(popup)) menuKey(popup, 'Escape');
+    }
+    await menuTick();
+    if (open()) {
+      clickElement(trigger);
+      await menuTick();
+      if (open()) pointerOpenTrigger(trigger);
+    }
+    for (let i = 0; i < 6 && popups.some(p => p.isConnected && menuVisible(p)); i++) {
+      await menuTick();
+    }
+  }
+
+  function submenuRow(popups: Element[], kind: ComposerControlKind): Element | undefined {
+    return menuRows(popups).find(el => {
+      if (controlDisabled(el) || isSaveEvent({ target: el })) return false;
+      const label = cleanUI(extractControlText(el));
+      if (/\breset\b/i.test(label + ' ' + (el.getAttribute('aria-label') ?? ''))) return false;
+      if (kind === 'model') {
+        if (provider === CLAUDE_ID) return /^more models$/i.test(label);
+        return (
+          provider === CHATGPT_ID &&
+          el.matches('[data-model-picker-view-toggle="true"], [aria-label="Select model" i]')
+        );
+      }
+      return (
+        (provider === CLAUDE_ID && /^effort(?:\s|$)/i.test(label)) ||
+        (provider === GEMINI_ID && /^thinking level(?:\s|$)/i.test(label))
+      );
+    });
+  }
+
+  // A submenu can replace its parent's rows, open in a portal or reveal a hidden child.
+  async function submenuItems(
+    popups: Element[],
+    row: Element,
+    label: string,
+    kind: ComposerControlKind,
+  ): Promise<MenuItemEntry[]> {
+    const before = new Set(queryPopups().filter(menuVisible));
+    const previous = new Set(menuRows(popups));
+    tryFocusElement(row, { preventScroll: true });
+    if (provider === CHATGPT_ID) clickElement(row);
+    else {
+      if (win.PointerEvent)
+        row.dispatchEvent(
+          new win.PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }),
+        );
+      menuKey(row, 'ArrowRight');
+    }
+    for (let attempt = 0; attempt < 14; attempt++) {
+      await menuTick();
+      const panels = findOpenPopups(row, before);
+      const current = [...panels, ...popups.filter(p => p.isConnected && menuVisible(p))];
+      const choices = extractMenuItems(current, label, kind).filter(item => !previous.has(item.el));
+      if (choices.length) {
+        popups.push(...panels.filter(p => !popups.includes(p)));
+        return choices;
+      }
+      if (
+        attempt === 1 &&
+        provider !== CHATGPT_ID &&
+        row.isConnected &&
+        menuVisible(row) &&
+        row.getAttribute('aria-expanded') !== 'true'
+      ) {
+        pointerOpenTrigger(row);
+      }
+    }
+    return [];
+  }
+
+  // The Power slider exposes one name at a time. Never move it to discover other names.
+  function powerSlider(popups: Element[]) {
+    if (provider !== CHATGPT_ID) return;
+    const row = menuRows(popups).find(el =>
+      el.matches('[data-reasoning-slider="true"], [aria-label="Power" i]'),
+    );
+    if (!row) return;
+    const status = row.parentElement?.querySelector('[role="status"]');
+    const match = status && /^(.+?),\s*(\d+) of (\d+)\.?$/i.exec(cleanUI(text(status)));
+    if (!match) return;
+    const index = Number(match[2]);
+    const count = Number(match[3]);
+    if (index < 1 || index > count || count > 12) return;
+    const disabled = controlDisabled(row) || Boolean(row.querySelector('[data-locked="true"]'));
+    const items = Array.from({ length: count }, (_, i) => ({
+      label: 'Level ' + String(i + 1) + ' of ' + String(count),
+      description: i + 1 === index ? (match[1] ?? '') : '',
+      selected: i + 1 === index,
+      disabled,
+    }));
+    return { row, index, items };
+  }
+
+  function canUseMenu(trigger: Element): boolean {
+    if (!trigger.isConnected || controlDisabled(trigger) || generating()) return false;
+    const state = privateState();
+    if (state.overlay) return false;
+    if (state.verified) return true;
+    // A modal Radix menu hides the rest of the page from assistive technology.
+    // Recheck the rendered privacy marker under that same mask for menu actions only.
+    const mask = trigger.closest('[aria-hidden="true"][data-aria-hidden="true"]');
+    if (!mask || !doc.querySelector('[data-radix-menu-content][data-state="open"]')) return false;
+    return privateState(selector =>
+      [...mask.querySelectorAll(selector)].filter(
+        el =>
+          el.closest('[hidden], [aria-hidden="true"]') === mask &&
+          hasCheckVisibility(el) &&
+          el.checkVisibility({ visibilityProperty: true }),
+      ),
+    ).verified;
+  }
+
+  async function choosePower(
+    trigger: Element,
+    popups: Element[],
+    wanted: string,
+  ): Promise<boolean> {
+    let slider = powerSlider(popups);
+    if (!slider) return false;
+    const target =
+      slider.items.findIndex(item => !item.disabled && item.label.toLowerCase() === wanted) + 1;
+    if (!target || target === slider.index) return false;
+    while (slider.index !== target) {
+      if (!canUseMenu(trigger)) return false;
+      const step = target > slider.index ? 1 : -1;
+      const expected: number = slider.index + step;
+      tryFocusElement(slider.row, { preventScroll: true });
+      menuKey(slider.row, step > 0 ? 'ArrowRight' : 'ArrowLeft');
+      for (let i = 0; i < 8; i++) {
+        await menuTick();
+        slider = powerSlider(popups);
+        if (!slider || slider.index === expected) break;
+      }
+      if (slider?.index !== expected) return false;
+    }
+    return true;
+  }
+
+  async function withControlMenu<T>(
+    trigger: Element,
+    visit: (popups: Element[]) => Promise<T>,
+  ): Promise<T> {
+    let popups = await openControlMenu(trigger);
+    if (!popups.length) {
+      await closeControlMenu(trigger, popups);
+      // Some providers remove the popup before the trigger accepts another click.
+      while (Date.now() < dismissalDeadline) await menuTick();
+      if (canUseMenu(trigger)) popups = await openControlMenu(trigger);
+    }
+    try {
+      return await visit(popups);
+    } finally {
+      await closeControlMenu(trigger, popups);
+    }
+  }
+
+  async function menuItems(
+    trigger: Element,
+    popups: Element[],
+    kind: ComposerControlKind,
+    nested: boolean,
+    wanted?: string,
+  ): Promise<MenuItemEntry[]> {
+    const label = controlLabel(trigger);
+    const items = nested ? [] : extractMenuItems(popups, label, kind);
+    if (wanted && items.some(item => item.label.toLowerCase() === wanted)) return items;
+    const row = submenuRow(popups, kind);
+    if (row && canUseMenu(trigger)) {
+      const extra = await submenuItems(popups, row, label, kind);
+      items.push(...extra.filter(item => !items.some(existing => existing.label === item.label)));
+    }
+    return items;
+  }
+
   async function readControlOptions(kind: ComposerControlKind): Promise<ComposerControlOption[]> {
+    if (provider === MISTRAL_ID) await waitForMenuDismissal();
     if (!privateState().verified) throw new Error('Private mode is not verified.');
-    const trigger = findControlTrigger(kind);
-    if (!trigger) return [];
-    if (isToggleControl(trigger)) return [];
+    if (generating()) throw new Error('Wait for the current reply to finish.');
+    const direct = findControlTrigger(kind);
+    const trigger = direct ?? findControlTrigger('model');
+    if (!trigger || controlDisabled(trigger) || isToggleControl(trigger)) return [];
     if (isHTMLSelectElement(trigger)) {
-      const opts = selectOptions(trigger);
-      return opts
+      if (!direct) return [];
+      return selectOptions(trigger)
         .map(opt => ({
           opt,
           label: cleanUI(opt.textContent || opt.label || opt.value).slice(0, 64),
@@ -2728,41 +2949,49 @@ export function createAdapter(
         }))
         .slice(0, 24);
     }
-    const currentLabel = controlLabel(trigger);
-    const popups = await openControlMenu(trigger);
-    try {
-      return extractMenuItems(popups, currentLabel, kind).map(
-        ({ label, description, selected, disabled }) => ({
-          label,
-          description,
-          selected,
-          disabled,
-        }),
-      );
-    } finally {
-      await closeControlMenu(trigger, popups);
-    }
+    const { choices, effort, nested } = await withControlMenu(trigger, async popups => {
+      const power = powerSlider(popups);
+      if (kind === 'effort' && power) return { choices: power.items, effort: [], nested: false };
+      const nested = kind === 'model' && Boolean(submenuRow(popups, 'effort'));
+      const items = await menuItems(trigger, popups, kind, !direct);
+      const choices = items.map(({ label, description, selected, disabled }) => ({
+        label,
+        description,
+        selected,
+        disabled,
+      }));
+      return { choices, effort: power?.items ?? [], nested };
+    });
+    if ((!nested && !effort.length) || findControlTrigger('effort')) return choices;
+    const levels = nested ? await readControlOptions('effort') : effort;
+    return [...choices, ...levels.map(item => ({ ...item, kind: 'effort' as const }))];
   }
 
   async function selectControl(kind: ComposerControlKind, targetLabel: string): Promise<boolean> {
+    if (provider === MISTRAL_ID) await waitForMenuDismissal();
     if (!privateState().verified) throw new Error('Private mode is not verified.');
     if (generating()) throw new Error('Wait for the current reply to finish.');
-    const trigger = findControlTrigger(kind);
-    if (
-      !trigger ||
-      isDisabledElement(trigger) ||
-      trigger.getAttribute('aria-disabled') === 'true'
-    ) {
-      throw new Error('That option isn’t available right now.');
-    }
-    if (isToggleControl(trigger)) {
-      clickElement(trigger);
-      await new Promise(resolve => setTimeout(resolve, 80));
-      return true;
-    }
+    const direct = findControlTrigger(kind);
+    const trigger = direct ?? findControlTrigger('model');
     const wanted = cleanUI(targetLabel).toLowerCase();
-    if (!wanted || unsafeMenuAction.test(wanted)) {
-      throw new Error('That option isn’t available right now.');
+    const unavailable = new Error(
+      `“${targetLabel}” isn’t available. Try again or choose it in Original view.`,
+    );
+    const unchanged = new Error(
+      `Couldn’t switch to “${targetLabel}”. Try again or check Original view.`,
+    );
+    if (!trigger || controlDisabled(trigger) || !wanted || unsafeMenuAction.test(wanted))
+      throw unavailable;
+    if (isToggleControl(trigger)) {
+      if (!direct || controlLabel(trigger).toLowerCase() !== wanted) throw unavailable;
+      const active = isControlActive(trigger);
+      clickElement(trigger);
+      for (let i = 0; i < 12; i++) {
+        await menuTick();
+        const next = findControlTrigger(kind);
+        if (next && isControlActive(next) !== active) return true;
+      }
+      throw unchanged;
     }
     if (isHTMLSelectElement(trigger)) {
       const opts = selectOptions(trigger);
@@ -2770,7 +2999,8 @@ export function createAdapter(
         const lbl = cleanUI(o.textContent || o.label || o.value);
         return lbl.toLowerCase() === wanted && isAllowedOption(lbl, kind, o);
       });
-      if (!opt || opt.disabled) throw new Error('That option isn’t available right now.');
+      if (!direct || !opt || opt.disabled) throw unavailable;
+      if (opt.selected) return false;
       for (const o of opts) o.selected = o === opt;
       try {
         trigger.value = opt.value;
@@ -2780,41 +3010,53 @@ export function createAdapter(
       const EventCtor = win.Event ?? Event;
       trigger.dispatchEvent(new EventCtor('input', { bubbles: true }));
       trigger.dispatchEvent(new EventCtor('change', { bubbles: true }));
+      if (controlLabel(trigger).toLowerCase() !== wanted) throw unchanged;
       return true;
     }
-    const currentLabel = controlLabel(trigger);
-    const popups = await openControlMenu(trigger);
-    try {
-      if (!privateState().verified || generating() || !trigger.isConnected) {
-        throw new Error('That option isn’t available right now.');
+    const previous = controlLabel(trigger);
+    const result = await withControlMenu(trigger, async popups => {
+      if (!canUseMenu(trigger)) throw unavailable;
+      if (kind === 'effort' && powerSlider(popups)) {
+        if (!(await choosePower(trigger, popups, wanted))) throw unchanged;
+        return 'confirmed';
       }
-      const items = extractMenuItems(popups, currentLabel, kind);
+      const items = await menuItems(trigger, popups, kind, !direct, wanted);
       const match = items.find(item => item.label.toLowerCase() === wanted);
-      if (!match || match.disabled || !isAllowedOption(match.label, kind, match.el)) {
-        throw new Error('That option isn’t available right now.');
+      if (
+        !match ||
+        match.disabled ||
+        !match.el.isConnected ||
+        !menuVisible(match.el) ||
+        !isAllowedOption(match.label, kind, match.el) ||
+        !canUseMenu(trigger)
+      )
+        throw unavailable;
+      if (match.selected) return 'selected';
+      pointerOpenTrigger(match.el);
+      return 'clicked';
+    });
+    if (result !== 'clicked') return result === 'confirmed';
+    for (let i = 0; i < 12; i++) {
+      const next = findControlTrigger(direct ? kind : 'model');
+      const current = next && controlLabel(next);
+      if (current && previous !== current) {
+        const actual = current.toLowerCase();
+        if (actual === wanted || actual.startsWith(wanted + ' ') || actual.endsWith(' ' + wanted))
+          return true;
+        break;
       }
-      clickElement(match.el);
-      for (let attempt = 0; attempt < 12; attempt++) {
-        await new Promise(resolve => setTimeout(resolve, 40));
-        if (
-          attempt === 2 &&
-          match.el.isConnected &&
-          popups.some(p => p.isConnected && visible(p))
-        ) {
-          pointerOpenTrigger(match.el);
-        }
-        const next = findControlTrigger(kind);
-        if (
-          !next ||
-          cleanUI(controlLabel(next)).toLowerCase() !== cleanUI(currentLabel).toLowerCase()
-        ) {
-          break;
-        }
-      }
-      return true;
-    } finally {
-      await closeControlMenu(trigger, popups);
+      await menuTick();
     }
+    // Some triggers abbreviate the model or omit the lowest thinking level.
+    const options = await readControlOptions(kind);
+    if (
+      options.some(
+        item =>
+          (item.kind ?? kind) === kind && item.selected && item.label.toLowerCase() === wanted,
+      )
+    )
+      return true;
+    throw unchanged;
   }
 
   function generating(status: Element | null | undefined = claudeStatus()): boolean {
