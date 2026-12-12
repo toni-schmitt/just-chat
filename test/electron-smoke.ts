@@ -4740,7 +4740,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       assert.deepEqual(
         await evalSchema(
           shellContents,
-          `[...document.querySelectorAll('.chat-turn .transcript-text')].map(el => el.textContent)`,
+          `[...document.querySelectorAll('.chat-turn :is(.transcript-text,.answer-body)')].map(el => el.innerText)`,
           stringArraySchema,
         ),
         expected,
