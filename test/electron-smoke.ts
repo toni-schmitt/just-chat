@@ -438,6 +438,7 @@ async function checkInterruptedReplies(
       document.querySelector('.reply-timer').textContent === '' &&
       document.querySelector('#stop-reply').hidden`;
   const interrupted = 'Reply interrupted. Check the chat before sending again.';
+  const restarted = 'Reply interrupted. You can edit your message and send it again.';
   const crashed = 'The provider page stopped. Reload it to continue.';
   const problem = async (message: string, prompt: string): Promise<void> => {
     await until(
@@ -701,7 +702,7 @@ async function checkInterruptedReplies(
   await problem(crashed, streaming);
   await click('#recover-chat');
   await until(ready, `${provider} reloads after a partial answer`);
-  await problem(interrupted, streaming);
+  await problem(restarted, streaming);
   assert.equal(
     await evalNumber(contents, "document.querySelector('#messages').children.length"),
     0,
@@ -736,7 +737,7 @@ async function checkInterruptedReplies(
     await click('#recover-chat');
     await until(loaded, `${provider} reloads without sending`);
     await problem(
-      'Your message may not have arrived. Check the chat before sending again.',
+      'Your message may not have arrived. You can edit it before sending again.',
       prompt,
     );
     assert.equal(await draft(), '');
@@ -788,7 +789,9 @@ async function checkInterruptedReplies(
     () => loaded() && !fresh.generating && fresh.sessionMessages.length === 0,
     `${provider} reloads without starting another generation`,
   );
-  await problem(interrupted, noStop);
+  await problem(restarted, noStop);
+  await click('#edit-missing');
+  assert.equal(await draft(), noStop);
   assert.equal(await evalNumber(page, "document.querySelector('#messages').children.length"), 0);
 }
 

@@ -29,13 +29,17 @@ function replyIssue(chat: CurrentSessionState): string {
     case 'empty':
       return 'No reply arrived.';
     case 'unconfirmed':
-      return 'Your message may not have arrived. Check the chat before sending again.';
+      return chat.count === 0
+        ? 'Your message may not have arrived. You can edit it before sending again.'
+        : 'Your message may not have arrived. Check the chat before sending again.';
     case 'interrupted':
       if (chat.generating)
         return chat.stopKey
           ? 'Reply interrupted. You can wait or stop the reply.'
           : 'Reply interrupted. You can wait or reload the provider.';
-      return 'Reply interrupted. Check the chat before sending again.';
+      return chat.count === 0
+        ? 'Reply interrupted. You can edit your message and send it again.'
+        : 'Reply interrupted. Check the chat before sending again.';
     case '':
     case 'complete':
       return '';
