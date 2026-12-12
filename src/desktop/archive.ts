@@ -151,6 +151,35 @@ export interface Continuation {
   readonly count: number;
 }
 
+// Claude can keep a bullet in a paragraph or render the list as its own block.
+// Keep the quote depth and every item, including the original list numbers.
+function claudeNestedQuote(prefix: string, renderLists: boolean): string | undefined {
+  const lines = prefix.split('\n');
+  const body: string[] = [];
+  let previousQuote = '';
+  let previousList = false;
+  let hasList = false;
+  for (const raw of lines.slice(1, -2)) {
+    if (!raw.startsWith('> ')) return undefined;
+    const line = raw.slice(2);
+    const marks = /^(?:> ?)+/.exec(line)?.[0] ?? '';
+    const quote = marks.replaceAll(' ', '').replaceAll('>', '> ');
+    let value = line.slice(marks.length);
+    const marker = quote && /^([-*+]|\d+[.)]) /.exec(value)?.[1];
+    if (marker) hasList = true;
+    const list = renderLists && Boolean(marker);
+    if ((quote !== previousQuote || list !== previousList) && body.at(-1)) body.push('');
+    if (list && marker) {
+      const bullet = marker.length === 1 ? '-' : marker.slice(0, -1) + '.';
+      value = bullet + value.slice(marker.length);
+    }
+    body.push(quote + value);
+    previousQuote = quote;
+    previousList = list;
+  }
+  return hasList ? [lines[0], '', ...body, '', lines.at(-2), ''].join('\n') : undefined;
+}
+
 // These layouts only identify the quoted part of a known continuation.
 // Check the new question separately from any changes to the quoted history.
 function matchesReflowedContext(echo: string, { text, question }: Continuation): boolean {
@@ -167,31 +196,11 @@ function matchesReflowedContext(echo: string, { text, question }: Continuation):
     const tail = echo.slice(quote.length);
     return tail === question || tail === mistralEcho(question);
   }
-  // Claude puts a list inside a nested blockquote in a separate block.
-  // Compare every item with its rendered marker, quote depth and number intact.
   if (prefix.includes('\n> >') && !prefix.includes('`') && !prefix.includes('~~~')) {
-    const lines = prefix.split('\n');
-    const body: string[] = [];
-    let lastDepth = 0;
-    let hasList = false;
-    for (const raw of lines.slice(1, -2)) {
-      if (!raw.startsWith('> ')) return false;
-      const line = raw.slice(2);
-      const item = /^((?:> ?)+)([-*+]|\d+[.)]) /.exec(line);
-      if (!item) {
-        body.push(line);
-        lastDepth = 0;
-        continue;
-      }
-      hasList = true;
-      const [, quotes = '', marker = ''] = item;
-      const depth = quotes.replaceAll(' ', '').length;
-      if (lastDepth !== depth && body.at(-1)) body.push('');
-      const bullet = marker.length === 1 ? '-' : marker.slice(0, -1) + '.';
-      body.push('> '.repeat(depth) + bullet + ' ' + line.slice(item[0].length));
-      lastDepth = depth;
+    for (const renderLists of [false, true]) {
+      const quote = claudeNestedQuote(prefix, renderLists);
+      if (quote && matches(quote)) return true;
     }
-    if (hasList && matches([lines[0], '', ...body, '', lines.at(-2), ''].join('\n'))) return true;
   }
   // Inline code in the question also disables whitespace folding for the full prompt.
   if (!text.includes('`')) return false;

@@ -1,4 +1,5 @@
 import { answerTags } from '../shared/answer-format.ts';
+import { CONTINUATION_HEADER } from '../shared/continuation.ts';
 import { CHATGPT_ID, CLAUDE_ID, GEMINI_ID, MISTRAL_ID, type ProviderId } from '../shared/ids.ts';
 import { type ProviderStatePayload } from '../shared/ipc.ts';
 import { listText } from '../shared/message-text.ts';
@@ -1758,22 +1759,25 @@ export function createAdapter(
     }
   }
 
-  function claudeUserBlock(block: Element): string {
-    if (!block.matches('blockquote > ol, blockquote > ul')) return text(block);
-    // Claude renders a quoted list beside the paragraph. innerText alone
-    // loses its start number and the nesting of the items.
-    const hidden = new Set([...block.querySelectorAll('*')].filter(child => !visible(child)));
-    const list = readAnswer({ childNodes: [block] }, answerTags, hidden, new Map())?.[0];
-    if (!list || typeof list === 'string') return text(block);
-    // The outer blockquote belongs to the continuation. Keep any inner quotes.
-    let prefix = '';
-    let parent = block.parentElement?.parentElement;
-    while (parent?.localName === 'blockquote') {
-      prefix += '> ';
-      parent = parent.parentElement;
+  function claudeUserBlock(block: Element, context: Element | null): string {
+    let value = text(block);
+    if (block.matches('blockquote > ol, blockquote > ul')) {
+      // innerText loses the list's start number and the nesting of the items.
+      const hidden = new Set([...block.querySelectorAll('*')].filter(child => !visible(child)));
+      const list = readAnswer({ childNodes: [block] }, answerTags, hidden, new Map())?.[0];
+      if (list && typeof list !== 'string') value = listText(list);
     }
-    const value = listText(list);
-    return prefix && value ? prefix + value.replaceAll('\n', '\n' + prefix) : value;
+    if (!value || !context?.contains(block)) return value;
+    // The continuation adds the outer quote. Keep the saved inner quotes.
+    let prefix = '';
+    for (
+      let parent = block.parentElement;
+      parent && parent !== context;
+      parent = parent.parentElement
+    ) {
+      if (parent.localName === 'blockquote') prefix += '> ';
+    }
+    return prefix ? prefix + value.replaceAll('\n', '\n' + prefix) : value;
   }
 
   function geminiQueryLine(line: Element): string {
@@ -1887,13 +1891,16 @@ export function createAdapter(
             contentNode !== node &&
             contentNode.matches('.whitespace-pre-wrap')
           ) {
+            const next = contentNode.nextElementSibling;
+            const context =
+              content === CONTINUATION_HEADER && next?.localName === 'blockquote' ? next : null;
             const blocks = '.whitespace-pre-wrap, pre, blockquote > ol, blockquote > ul';
             content = [...node.querySelectorAll(blocks)]
               .filter(block => {
                 const parent = block.parentElement?.closest(blocks);
                 return visible(block) && (!parent || parent === node || !node.contains(parent));
               })
-              .map(claudeUserBlock)
+              .map(block => claudeUserBlock(block, context))
               .join('\n\n');
           }
         }

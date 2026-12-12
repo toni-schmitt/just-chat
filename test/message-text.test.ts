@@ -321,7 +321,9 @@ void test('Claude must show the list at the same quote depth before restoring th
         { role: 'assistant' as const, turnKey: 'reply', content: 'DONE' },
       ];
       const verified = markup === list;
-      restoreSubmittedText(pair, new Map(), continuation, [], [], continuation);
+      const submitted = new Map<string, string>();
+      restoreSubmittedText(pair, submitted, continuation, [], [], continuation);
+      assert.equal(submitted.get('first'), verified ? continuation.text : undefined, markup);
       assert.deepEqual(
         mergeSnapshot(saved, pair, continuation).at(-2),
         {
@@ -333,6 +335,61 @@ void test('Claude must show the list at the same quote depth before restoring th
       );
     }
   }
+});
+
+void test('Claude keeps prose and list items together inside a nested quote', () => {
+  const saved = [
+    { role: 'user', content: 'Give a short greeting.' },
+    { role: 'assistant', content: 'Answer:\n> Keep this sentence.\n> * Banana' },
+  ] as const;
+  const question = 'Keep `x` intact. Reply only DONE.';
+  const continuation = { text: savedContext(saved, 2) + question, count: 2, question };
+  const literal = '<p class="whitespace-pre-wrap">Keep this sentence.<br>* Banana</p>';
+  const list = '<p class="whitespace-pre-wrap">Keep this sentence.</p><ul><li>Banana</li></ul>';
+  for (const inner of [
+    literal,
+    list,
+    literal.replace('Banana', 'Pear'),
+    literal.replace('<br>* Banana', ''),
+    list.replace('Keep', 'Change'),
+    list.replace('<li>', '<li hidden>'),
+    '<blockquote>' + literal + '</blockquote>',
+  ]) {
+    const [row] = answerPage(
+      CLAUDE_ID,
+      `<div data-testid="user-message">
+      <p class="whitespace-pre-wrap">Earlier conversation (quoted for context)</p>
+      <blockquote><p class="whitespace-pre-wrap">You: Give a short greeting.<br>Assistant: Answer:</p><blockquote>${inner}</blockquote></blockquote>
+      <p class="whitespace-pre-wrap">My new message<br>Keep <code>x</code> intact. Reply only DONE.</p>
+    </div>`,
+    ).messages();
+    assert.ok(row?.role === 'user');
+    const rows = [{ ...row, turnKey: 'first' }];
+    const submitted = new Map<string, string>();
+    const verified = inner === literal || inner === list;
+    restoreSubmittedText(rows, submitted, continuation, [], [], continuation);
+    assert.equal(submitted.get('first'), verified ? continuation.text : undefined, inner);
+    assert.deepEqual(
+      mergeSnapshot(saved, rows, continuation).at(-1),
+      {
+        role: 'user',
+        content: verified ? question : row.content,
+        includedMessages: verified ? 2 : 0,
+      },
+      inner,
+    );
+  }
+});
+
+void test('ordinary Claude prompts keep their original list capture outside continuations', () => {
+  const [row] = answerPage(
+    CLAUDE_ID,
+    `<div data-testid="user-message">
+    <p class="whitespace-pre-wrap">Keep <code>x</code>.</p>
+    <blockquote><blockquote><ul><li>Banana</li></ul></blockquote></blockquote>
+  </div>`,
+  ).messages();
+  assert.equal(row?.content, 'Keep x.\n\n- Banana');
 });
 
 void test('Claude must show every item in the numbered list inside the quoted history', () => {
