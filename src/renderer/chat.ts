@@ -634,12 +634,13 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       return;
     }
 
+    // A late restore can reconnect this composer to its saved record while the user types.
+    currentId = chat.id;
     if (sessionId !== chat.sessionId) {
       thread.replaceChildren();
       rendered = [];
       scroll.scrollTop = 0;
       sessionId = chat.sessionId;
-      currentId = chat.id;
       draft = '';
       pending = false;
       prepared = false;

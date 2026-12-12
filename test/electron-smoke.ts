@@ -177,7 +177,9 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         user.dataset.messageAuthorRole = 'user';
         user.textContent = userText;
       }
-      if (window.redrawOnSend) {
+      if (window.holdSend) {
+        window.resumeSend = deliver;
+      } else if (window.redrawOnSend) {
         // Keep the new elements in place when the pending question arrives.
         delete window.redrawOnSend;
         root.replaceChildren(root.lastElementChild.cloneNode(true));
@@ -242,6 +244,15 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         if (window.fixtureReply) {
           answer.dataset.messageAuthorRole = 'assistant';
           answer.textContent = window.fixtureReply;
+          if (window.claudeTurn) {
+            for (const row of [user, answer]) {
+              const turn = document.createElement('div');
+              turn.dataset.turnKey = window.claudeTurn + '-' + row.dataset.messageAuthorRole;
+              root.append(turn);
+              turn.append(row);
+            }
+            return;
+          }
           if (window.fixtureSplit) {
             user.dataset.isStreaming = 'true';
             window.finishReply = () => {
@@ -1094,6 +1105,164 @@ async function checkReload(
   }
 }
 
+async function checkLateClaudeReload({
+  dispatch,
+  current,
+  archive,
+  shellContents,
+}: SmokeContext): Promise<void> {
+  const question = 'Name the first month.';
+  const exchange = [question, 'January'];
+  const reload = async () => {
+    const before = (await archive.list()).length;
+    await dispatch('new', { provider: CLAUDE_ID });
+    const session = current();
+    assert.ok(session);
+    const { contents } = session;
+    const { id } = session.record;
+    const ready = () =>
+      session.verified && session.composerReady && !session.loading && !session.generating;
+    await until(ready, 'Claude opens a private chat');
+    await evalVoid(contents, "window.claudeTurn = 'first'; window.fixtureReply = 'January'");
+    await dispatch('send', { id, text: question });
+    await until(
+      () => !session.delivery && session.record.messages.length === 2,
+      'Claude finishes the first reply',
+    );
+    const markup = await evalString(contents, 'document.querySelector("#messages").innerHTML');
+    const keys = session.turnKeys;
+    assert.ok(
+      keys[0]?.endsWith('/user/turn/first-user') &&
+        keys[1]?.endsWith('/assistant/turn/first-assistant'),
+    );
+    await dispatch('reload');
+    await until(
+      () => ready() && session.record.id !== id,
+      'Claude is ready before the saved exchange appears',
+    );
+    assert.equal(session.nativeKey, 'new');
+    assert.deepEqual(session.record.messages, []);
+    const saved = await archive.get(id);
+    assert.deepEqual(
+      saved.messages.map(m => m.content),
+      exchange,
+    );
+    // The composer stays ready through several empty snapshots.
+    for (let i = 0; i < 3; i++) await dispatch('check');
+    await until(
+      () => evalBool(shellContents, "!document.querySelector('.chat-turn')"),
+      'Unified view clears while the reloaded chat is empty',
+    );
+    const show = async (rows = markup): Promise<void> => {
+      const stale = session.staleTurnKeys.size;
+      await evalVoid(
+        contents,
+        `document.querySelector('#messages').innerHTML = ${JSON.stringify(rows)}`,
+      );
+      await until(
+        () => session.staleTurnKeys.size > stale || session.record.messages.length > 0,
+        'Claude reports the exchange in the new document',
+      );
+    };
+    return { before, session, contents, id, saved, keys, markup, show };
+  };
+
+  for (const action of ['resume', 'switch', 'follow-up']) {
+    const { before, session, contents, id, saved, keys, show } = await reload();
+    if (action === 'follow-up') {
+      await evalVoid(
+        shellContents,
+        `(() => {
+        const input = document.querySelector('#chat-draft');
+        input.value = 'And the last?';
+        input.dispatchEvent(new Event('input'));
+      })()`,
+      );
+    }
+    await show();
+    assert.equal(session.record.id, id, 'the restored exchange belongs to the original record');
+    assert.deepEqual(session.record.messages, saved.messages);
+    assert.notEqual(session.turnKeys[0], keys[0]);
+    assert.notEqual(session.turnKeys[1], keys[1]);
+    await until(
+      () => evalBool(shellContents, "document.querySelectorAll('.chat-turn').length === 2"),
+      'the restored exchange appears once in Unified view',
+    );
+    if (action === 'resume') {
+      assert.deepEqual((await dispatch('read', { id })).messages, saved.messages);
+      await dispatch('resume', { id });
+      assert.equal(current()?.record.id, id);
+      assert.deepEqual(current()?.baseline, saved.messages);
+    } else {
+      if (action === 'follow-up') {
+        await evalVoid(contents, "window.claudeTurn = 'next'; window.fixtureReply = 'December'");
+        await evalVoid(shellContents, "document.querySelector('#chat-draft').form.requestSubmit()");
+        await until(
+          () => !session.delivery && session.record.messages.length === 4,
+          'the draft sends to the restored chat',
+        );
+      }
+      await dispatch('new', { provider: GEMINI_ID });
+      assert.equal(current()?.record.provider, GEMINI_ID);
+      assert.deepEqual(
+        (await archive.get(id)).messages.map(m => m.content),
+        action === 'switch' ? exchange : [...exchange, 'And the last?', 'December'],
+      );
+    }
+    assert.equal((await archive.list()).length, before + 1);
+  }
+
+  // The final save can be the first time the app sees the restored exchange.
+  {
+    const { contents, id, markup, saved } = await reload();
+    await evalVoid(
+      contents,
+      `document.querySelector('#messages').innerHTML = ${JSON.stringify(markup)}`,
+    );
+    await dispatch('resume', { id });
+    assert.deepEqual(current()?.baseline, saved.messages);
+  }
+
+  for (const [from, to] of [
+    ['first-assistant', 'other-assistant'],
+    ['January', 'February'],
+  ] as const) {
+    const { session, contents, id, saved, markup, show } = await reload();
+    const freshId = session.record.id;
+    await show(markup.replace(from, to));
+    assert.equal(session.record.id, freshId);
+    assert.deepEqual(session.record.messages, []);
+    await assert.rejects(dispatch('resume', { id }), /still updating/);
+    assert.deepEqual((await archive.get(id)).messages, saved.messages);
+    await evalVoid(contents, "document.querySelector('#messages').replaceChildren()");
+  }
+
+  // The exact old pair cannot acknowledge a repeat sent in the empty chat.
+  const { before, session, contents, id, saved, show } = await reload();
+  const freshId = session.record.id;
+  await evalVoid(
+    contents,
+    "window.claudeTurn = 'repeat'; window.fixtureReply = 'January'; window.holdSend = true",
+  );
+  await dispatch('send', { id: freshId, text: question });
+  await show();
+  assert.ok(session.delivery);
+  assert.equal(session.record.id, freshId);
+  assert.deepEqual(session.record.messages, []);
+  await evalVoid(
+    contents,
+    "document.querySelector('#messages').replaceChildren(); window.resumeSend()",
+  );
+  await until(
+    () => !session.delivery && session.record.messages.length === 2,
+    'Claude acknowledges the repeat with new turn IDs',
+  );
+  await session.pending;
+  assert.deepEqual((await archive.get(id)).messages, saved.messages);
+  assert.deepEqual((await archive.get(freshId)).messages, saved.messages);
+  assert.equal((await archive.list()).length, before + 2);
+}
+
 async function appendTurns(
   page: WebContents,
   turns: readonly (readonly ['user' | 'assistant', string])[],
@@ -1548,6 +1717,8 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     );
   }
 
+  await checkLateClaudeReload(context);
+  results.push('Claude restores a saved exchange after the empty composer appears.');
   await checkRepeatedReplyControls({ dispatch, current, archive });
   await checkSavedRepeat({ dispatch, current });
   results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');

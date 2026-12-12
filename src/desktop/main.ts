@@ -1316,6 +1316,48 @@ function matchingStaleRouteTurns(
   };
 }
 
+// Claude can show an empty, ready composer before restoring the saved exchange.
+// Only the first populated snapshot in this document can reclaim its record.
+function takeClaudeReload(
+  target: LiveSession,
+  incoming: readonly RawSnapshotMessage[],
+  truncated: boolean,
+): ConversationRecord | null {
+  const candidate = target.claudeReload;
+  if (!candidate) return null;
+  target.claudeReload = null;
+  const documentKey = incoming[0]?.turnKey?.split('/')[0];
+  if (!documentKey) return null;
+  const { record, turnKeys } = candidate;
+  const keys = record.messages.map((message, index) => {
+    const key = turnKeys[index];
+    if (!key || key.startsWith(`${documentKey}/`)) return null;
+    const suffix = key.slice(key.indexOf('/'));
+    return suffix.startsWith(`/${message.role}/turn/`) ? documentKey + suffix : null;
+  });
+  if (
+    !truncated &&
+    !target.generating &&
+    !target.accountChanged &&
+    target.sentDocumentVersion !== target.documentVersion &&
+    !isDeletionBlocked(record.id) &&
+    incoming.length === record.messages.length &&
+    record.messages.every((message, index) => {
+      const row = incoming[index];
+      return (
+        row?.role === message.role && row.content === message.content && row.turnKey === keys[index]
+      );
+    })
+  )
+    return record;
+
+  // An old turn cannot acknowledge a new send, even if the question is repeated.
+  for (const key of keys) {
+    if (key) setStaleTurnKey(target, key, { originRouteKey: null, contentOnly: false });
+  }
+  return null;
+}
+
 function syncConversationRoute(target: LiveSession, url: string, emptyReload = false): void {
   let parsed: URL;
   try {
@@ -1358,6 +1400,19 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
     target.nativeKey === nativeKey &&
     (nativeKey === 'new' || nativeKey === 'temporary');
   if (restarted || leavingActiveRoute || leavingToSignIn || returningFromNewToCached) {
+    if (
+      restarted &&
+      target.record.provider === CLAUDE_ID &&
+      nativeKey === 'new' &&
+      !target.delivery &&
+      !target.baseline.length &&
+      target.savedAt === target.record.updatedAt &&
+      target.sessionMessages.length === 2 &&
+      target.sessionMessages[0]?.role === 'user' &&
+      target.sessionMessages[1]?.role === 'assistant'
+    ) {
+      target.claudeReload = { record: target.record, turnKeys: target.turnKeys };
+    }
     // Retain persistent route associations in this guest so returning to A through an empty B
     // or /new reattaches to A's existing local archive instead of creating a duplicate copy.
     if (
@@ -1953,6 +2008,11 @@ async function runFlush(
   }
   const initialRecord = target.record;
   const initialRecordId = initialRecord.id;
+  // The final capture may be the first to see Claude's restored rows. If the
+  // empty record is replaced, run the full save checks again for the saved chat.
+  const pendingRestore = target.claudeReload?.record;
+  const restoredWhileSaving = (): boolean =>
+    target.record === pendingRestore && isProviderDocument(target);
   const initialHadVerified = target.verified || target.everVerified || target.routeVerified;
   const initialWasCommittedProviderDoc = isCommittedProviderDocument(target);
   const initialActiveDelivery = hasActiveDelivery(target);
@@ -2040,6 +2100,7 @@ async function runFlush(
     !target.contents.isDestroyed() &&
     isCommittedProviderDocument(target)
   ) {
+    if (restoredWhileSaving()) return runFlush(target, mode);
     flushError = 'The conversation was still updating and could not be saved.';
   } else if (
     (scopedRecordId === undefined || target.record.id === scopedRecordId) &&
@@ -2108,6 +2169,7 @@ async function runFlush(
         (unsavedOriginGuard !== null && target.record.id !== unsavedOriginGuard.recordId) ||
         (allowPendingCheck && initialHadVerified && target.record.id !== initialRecordId)
       ) {
+        if (!unsavedOriginGuard && restoredWhileSaving()) return runFlush(target, mode);
         flushError = 'The conversation was still updating and could not be saved.';
         break;
       }
@@ -2675,6 +2737,7 @@ async function openProvider(
     everVerified: false,
     routeVerified: false,
     reloadPending: false,
+    claudeReload: null,
     pendingNavigation: false,
     signInNavigation: false,
     crashed: false,
@@ -2750,6 +2813,7 @@ async function openProvider(
   });
   contents.on('did-start-navigation', (_event, url, inPlace, isMainFrame) => {
     if (current !== target || !isMainFrame) return;
+    target.claudeReload = null;
     if (isSignInURL(provider, url) || isProviderAuthStepURL(provider, url)) {
       target.signInNavigation = true;
     } else if (!inPlace) {
@@ -3538,6 +3602,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       target.reloadPending && last?.length !== target.sessionMessages.length
         ? target.sessionMessages.map(m => [m.role, m.content] as const)
         : last;
+    const lateRestore = takeClaudeReload(target, rawMessages, assembled.truncated);
     const restoredCount =
       target.reloadPending &&
       previous?.every(([role, content], i) => {
@@ -3575,7 +3640,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
     for (const [idx, raw] of rawMessages.entries()) {
       const key = raw.turnKey;
       if (typeof key !== 'string' || !key.length) continue;
-      if (idx < restoredCount || idx < remountedCount) {
+      if (lateRestore || idx < restoredCount || idx < remountedCount) {
         ownedIndices.add(idx);
         if (raw.role === 'assistant') {
           establishedOwnedAssistantIndices.add(idx);
@@ -3901,6 +3966,11 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         if (delivery.retry)
           delivery.retry = { ...delivery.retry, index: shift(delivery.retry.index) };
       }
+    }
+    if (lateRestore) {
+      target.record = lateRestore;
+      target.record.title = committedTitles.get(lateRestore.id) ?? lateRestore.title;
+      target.savedAt = lateRestore.updatedAt;
     }
     target.sessionMessages = nextSessionMessages;
     target.record.messages = merged;
