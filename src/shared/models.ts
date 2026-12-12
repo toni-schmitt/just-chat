@@ -178,6 +178,7 @@ export interface PublicState {
   providers: ProviderConfig[];
   records: RecordSummary[];
   screen: AppScreen;
+  noticeId: number;
   notice: string;
   error: string;
   archivePath: string;
@@ -398,6 +399,7 @@ export const publicStateSchema: z.ZodType<PublicState> = z.object({
   providers: z.array(providerConfigSchema),
   records: z.array(recordSummarySchema),
   screen: z.enum(['setup', 'home', 'provider', 'archive', 'privacy']),
+  noticeId: z.number().int().nonnegative(),
   notice: z.string(),
   error: z.string(),
   archivePath: z.string(),

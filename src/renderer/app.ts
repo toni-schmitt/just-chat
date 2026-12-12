@@ -87,7 +87,7 @@ function errorText(error: unknown): string {
 let state: PublicState | null = null;
 let selectedRecord: ConversationRecord | null = null;
 let lastScreenKey = '';
-let shownNotice = '';
+let shownNoticeId = 0;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let renameId: ConversationId | null = null;
 let busy = false;
@@ -846,9 +846,9 @@ function render(next: PublicState): void {
       : 'Text is saved on this computer as you chat.';
   }
   const message = next.error || next.notice;
-  if (!message) shownNotice = '';
-  if (message && message !== shownNotice) {
-    shownNotice = message;
+  // The same notice can arrive in both a state update and the action result.
+  if (message && next.noticeId > shownNoticeId) {
+    shownNoticeId = next.noticeId;
     toast(message, Boolean(next.error));
   }
   measureProvider();
@@ -1121,15 +1121,19 @@ renameForm.addEventListener('submit', event => {
   if (!id) return;
   void (async () => {
     try {
-      await invoke('rename', { id, title: renameInput.value });
-      selectedRecord = await invoke('read', { id });
-      render(await invoke('state'));
+      await window.justChat.invoke('rename', { id, title: renameInput.value });
+      selectedRecord = await window.justChat.invoke('read', { id });
+      render(await window.justChat.invoke('state'));
       const heading = document.querySelector('.transcript-heading h2');
       if (heading) heading.textContent = selectedRecord.title;
       renameDialog.close();
     } catch (error: unknown) {
-      renameError.textContent = errorText(error);
-      renameInput.focus();
+      if (renameDialog.open) {
+        renameError.textContent = errorText(error);
+        renameInput.focus();
+      } else {
+        toast(errorText(error), true);
+      }
     }
   })();
 });
@@ -1143,8 +1147,17 @@ requireHTMLElement('#dismiss-notice').addEventListener('click', () => {
   if (focusTarget instanceof HTMLElement) focusTarget.focus();
 });
 
+function hasModalDialog(): boolean {
+  if (document.querySelector('dialog:modal')) return true;
+  // Enlarged diagrams live inside their inline result's shadow root.
+  for (const host of chatScroll.querySelectorAll('.widget-content')) {
+    if (host.shadowRoot?.querySelector('dialog:modal')) return true;
+  }
+  return false;
+}
+
 function shortcut(command: ShortcutCommand): void {
-  if (document.querySelector('dialog:modal')) return;
+  if (hasModalDialog()) return;
   if (state?.screen === 'setup' || state?.auth) {
     if (command === 'toolbar') {
       const target =
@@ -1167,20 +1180,16 @@ function shortcut(command: ShortcutCommand): void {
 }
 
 document.addEventListener('keydown', event => {
-  if (event.defaultPrevented || document.querySelector('dialog:modal')) return;
+  if (event.defaultPrevented || (event.key !== 'F6' && event.key !== 'Escape')) return;
+  if (hasModalDialog()) return;
   if (event.key === 'F6' && (state?.screen === 'provider' || state?.auth)) {
     event.preventDefault();
-    const draftEl = document.querySelector('#chat-draft');
-    if (
-      state.auth ||
-      (state.current?.panel &&
-        (state.current.panel !== 'inline' || document.activeElement !== draftEl))
-    ) {
+    if (!chatOptions.hidden) setOptions(false);
+    if (!state.auth && state.current && !isSeparatePanel(state.current.panel)) {
+      if (document.activeElement?.id === 'chat-draft') historyToggle.focus();
+      else focusDraft();
+    } else if (state.auth || state.current?.filePreviewId || (guest && !guest.inert)) {
       window.justChat.focusProvider();
-    } else if (document.activeElement === draftEl) {
-      historyToggle.focus();
-    } else if (draftEl instanceof HTMLElement) {
-      draftEl.focus();
     }
   } else if (event.key === 'Escape' && (state?.screen === 'setup' || state?.auth)) {
     const back = workspace.querySelector('.setup-back');
