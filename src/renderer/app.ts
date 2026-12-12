@@ -1143,8 +1143,17 @@ requireHTMLElement('#dismiss-notice').addEventListener('click', () => {
   if (focusTarget instanceof HTMLElement) focusTarget.focus();
 });
 
+function hasModalDialog(): boolean {
+  if (document.querySelector('dialog:modal')) return true;
+  // Enlarged diagrams live inside their inline result's shadow root.
+  for (const host of chatScroll.querySelectorAll('.widget-content')) {
+    if (host.shadowRoot?.querySelector('dialog:modal')) return true;
+  }
+  return false;
+}
+
 function shortcut(command: ShortcutCommand): void {
-  if (document.querySelector('dialog:modal')) return;
+  if (hasModalDialog()) return;
   if (state?.screen === 'setup' || state?.auth) {
     if (command === 'toolbar') {
       const target =
@@ -1167,20 +1176,16 @@ function shortcut(command: ShortcutCommand): void {
 }
 
 document.addEventListener('keydown', event => {
-  if (event.defaultPrevented || document.querySelector('dialog:modal')) return;
+  if (event.defaultPrevented || (event.key !== 'F6' && event.key !== 'Escape')) return;
+  if (hasModalDialog()) return;
   if (event.key === 'F6' && (state?.screen === 'provider' || state?.auth)) {
     event.preventDefault();
-    const draftEl = document.querySelector('#chat-draft');
-    if (
-      state.auth ||
-      (state.current?.panel &&
-        (state.current.panel !== 'inline' || document.activeElement !== draftEl))
-    ) {
+    if (!chatOptions.hidden) setOptions(false);
+    if (!state.auth && state.current && !isSeparatePanel(state.current.panel)) {
+      if (document.activeElement?.id === 'chat-draft') historyToggle.focus();
+      else focusDraft();
+    } else if (state.auth || state.current?.filePreviewId || (guest && !guest.inert)) {
       window.justChat.focusProvider();
-    } else if (document.activeElement === draftEl) {
-      historyToggle.focus();
-    } else if (draftEl instanceof HTMLElement) {
-      draftEl.focus();
     }
   } else if (event.key === 'Escape' && (state?.screen === 'setup' || state?.auth)) {
     const back = workspace.querySelector('.setup-back');
