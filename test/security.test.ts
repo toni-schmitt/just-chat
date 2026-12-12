@@ -115,6 +115,14 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
     }).success,
     false,
   );
+  assert.equal(
+    providerStatePayloadSchema.safeParse({
+      verified: true,
+      evidence: 'Temporary',
+      offline: 'yes',
+    }).success,
+    false,
+  );
   assert.throws(
     () => parseActionRequest('panel', { id: '00000000-0000-4000-8000-000000000000', mode: 'file' }),
     /Invalid panel/,

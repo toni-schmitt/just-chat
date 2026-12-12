@@ -535,7 +535,13 @@ async function checkInterruptedReplies(
         /can’t be stopped/,
       );
       await evalVoid(contents, "document.querySelector('#native-stop').remove()");
-    } else await evalVoid(contents, 'window.disconnect()');
+    } else {
+      await evalVoid(contents, "document.querySelector('#native-stop').remove()");
+      await until(() => !session.generating, 'provider drops its generation indicator');
+      await new Promise(resolve => setTimeout(resolve, 1150));
+      assert.ok((await progress()).visible, `${provider} waits for a delayed interruption notice`);
+      await evalVoid(contents, 'window.disconnect()');
+    }
     await problem(interrupted, prompt);
     await evalVoid(contents, "window.chunk('Buffered line')");
     await until(
@@ -559,6 +565,22 @@ async function checkInterruptedReplies(
     }
     await evalVoid(contents, "window.chunk('Last line')");
     await complete('Last line');
+    if (prompt === 'Follow-up question') {
+      await evalVoid(contents, 'window.disconnect()');
+      await problem(interrupted, prompt);
+      if (provider === CLAUDE_ID) {
+        assert.ok(
+          await shell(
+            "Array.from(document.querySelectorAll('.current-task')).at(-1)?.textContent === 'Reply interrupted'",
+          ),
+        );
+      }
+      await evalVoid(
+        contents,
+        "document.querySelector('#notice').remove(); window.chunk('Restored answer')",
+      );
+      await complete('Restored answer');
+    }
     assert.equal(session.sessionMessages.filter(m => m.content === prompt).length, 1);
   }
   for (const mode of ['unified', 'original', 'interrupted']) {

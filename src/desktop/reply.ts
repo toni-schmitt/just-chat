@@ -19,8 +19,8 @@ export class Reply {
   private readonly changed: (notify: boolean) => void;
 
   constructor(provider: ProviderId, changed: (notify: boolean) => void) {
-    // Gemini can drop its busy indicator while it is still rendering lines.
-    this.delay = provider === GEMINI_ID ? 2000 : 1000;
+    // Providers can drop the busy indicator before a notice or the last lines arrive.
+    this.delay = provider === GEMINI_ID ? 2000 : 1800;
     this.changed = changed;
   }
 
@@ -70,7 +70,7 @@ export class Reply {
     if (state.stopped) this.stopRequested = true;
     if (state.generating === undefined) return;
     this.stopKey = state.verified ? (state.stopKey ?? '') : '';
-    this.interrupted = Boolean(state.interrupted);
+    this.interrupted = state.interrupted === true || state.offline === true;
     const wasActive = this.active;
     this.active = state.generating;
     this.sawGeneration ||= this.active;
@@ -78,7 +78,12 @@ export class Reply {
       this.cancel();
       this.status = 'stopped';
       this.stopRequested = false;
-    } else if (this.interrupted && (this.writing || wasActive || (this.prompt && !this.status))) {
+    } else if (
+      // Only a provider notice can correct a settled answer. Going offline later
+      // says nothing about a reply that was already received.
+      (state.interrupted && this.status === 'complete') ||
+      (this.interrupted && (this.writing || wasActive || (this.prompt && !this.status)))
+    ) {
       this.cancel();
       this.status = 'interrupted';
     } else if (this.active && !wasActive && !this.interrupted) {

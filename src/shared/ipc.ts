@@ -375,6 +375,7 @@ export const providerStatePayloadSchema = z.object({
   stopKey: z.string().max(240).optional(),
   stopped: z.boolean().optional(),
   interrupted: z.boolean().optional(),
+  offline: z.boolean().optional(),
   emptyReply: z.boolean().optional(),
   activity: z.string().optional(),
   usageLimit: z.string().optional(),

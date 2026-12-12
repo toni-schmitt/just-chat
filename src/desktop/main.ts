@@ -3406,7 +3406,7 @@ ipcMain.on(IPC_CHANNELS.providerResultHeight, (event, rawKey: unknown, rawHeight
 });
 
 // Held at module scope so the click handler survives garbage collection.
-let replyNotification: Notification | null = null;
+let replyNotification: { popup: Notification; sessionId: string; count: number } | null = null;
 
 function showReplyNotification(target: LiveSession): void {
   // Automated checks run with a hidden window and must not post to the user's desktop.
@@ -3420,14 +3420,15 @@ function showReplyNotification(target: LiveSession): void {
   const reply = target.record.messages.at(-1);
   if (reply?.role !== 'assistant') return;
   const replyText = reply.content.replace(/\s+/g, ' ').trim();
-  replyNotification?.close();
-  replyNotification = new Notification({
+  replyNotification?.popup.close();
+  const popup = new Notification({
     title: named ? target.record.title : provider,
     ...(named ? { subtitle: provider } : {}),
     body: replyText.slice(0, 200) || `${provider} finished replying.`,
   });
-  replyNotification.on('click', revealWindow);
-  replyNotification.show();
+  replyNotification = { popup, sessionId: target.sessionId, count: target.record.messages.length };
+  popup.on('click', revealWindow);
+  popup.show();
 }
 
 ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
@@ -3475,6 +3476,14 @@ ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
   if (typeof value.accountChanged === 'boolean') current.accountChanged = value.accountChanged;
   if (typeof value.composerReady === 'boolean') current.composerReady = value.composerReady;
   current.reply.observe(value);
+  if (
+    current.reply.status === 'interrupted' &&
+    replyNotification?.sessionId === current.sessionId &&
+    replyNotification.count === current.record.messages.length
+  ) {
+    replyNotification.popup.close();
+    replyNotification = null;
+  }
   if (typeof value.generating === 'boolean') current.generating = value.generating;
   current.activity = typeof value.activity === 'string' ? value.activity.slice(0, 180) : '';
   const prevLimit = current.usageLimit;

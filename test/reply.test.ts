@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Reply } from '../src/desktop/reply.ts';
-import { CLAUDE_ID, GEMINI_ID, MISTRAL_ID, PROVIDER_IDS } from '../src/shared/ids.ts';
+import { CHATGPT_ID, CLAUDE_ID, GEMINI_ID, MISTRAL_ID, PROVIDER_IDS } from '../src/shared/ids.ts';
 import { type ChatMessage } from '../src/shared/models.ts';
 
 const idle = { verified: true, evidence: 'Private chat', generating: false };
@@ -37,14 +37,54 @@ void test('a late line and then a disconnect delay completion on every provider'
     reply.observe(writing);
     reply.snapshot([], partial, false);
     reply.observe(idle);
-    t.mock.timers.tick(800);
+    t.mock.timers.tick(1150);
     reply.snapshot(partial, [question, answer('First and second')], false);
-    t.mock.timers.tick(800);
+    t.mock.timers.tick(1150);
     assert.ok(reply.writing, provider);
     reply.observe({ ...idle, interrupted: true });
     t.mock.timers.tick(5000);
     assert.equal(reply.status, 'interrupted', provider);
   }
+});
+
+void test('late provider notices correct completion while a later offline event leaves it alone', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const provider of PROVIDER_IDS) {
+    const notifications: boolean[] = [];
+    const reply = new Reply(provider, notify => {
+      notifications.push(notify);
+    });
+    const partial = [question, answer('Partial')];
+    reply.begin(question.content);
+    reply.observe(writing);
+    reply.snapshot([], partial, false);
+    reply.observe(idle);
+    t.mock.timers.tick(5000);
+    assert.equal(reply.status, 'complete', provider);
+    reply.observe({ ...idle, offline: true });
+    assert.equal(reply.status, 'complete', provider);
+    reply.observe({ ...idle, interrupted: true });
+    reply.observe(idle);
+    t.mock.timers.tick(5000);
+    assert.equal(reply.status, 'interrupted', provider);
+    assert.equal(reply.recovery, question.content, provider);
+    assert.equal(reply.writing, false, provider);
+    assert.deepEqual(notifications, [true], provider);
+    reply.snapshot(partial, [question, answer('Restored answer')], false);
+    t.mock.timers.tick(3000);
+    assert.equal(reply.status, 'complete', provider);
+    assert.equal(reply.recovery, '', provider);
+    assert.deepEqual(notifications, [true, false], provider);
+  }
+});
+
+void test('going offline still interrupts an active reply', () => {
+  const reply = new Reply(CHATGPT_ID, () => assert.fail('Unexpected completion'));
+  reply.begin(question.content);
+  reply.observe(writing);
+  reply.observe({ ...idle, offline: true });
+  assert.equal(reply.status, 'interrupted');
+  assert.equal(reply.recovery, question.content);
 });
 
 void test('an interruption cancels completion even if the banner fades or text arrives late', t => {

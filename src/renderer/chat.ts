@@ -368,6 +368,10 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     if (activeActivity && (activeActivity.promptIndex !== promptIndex || !busy)) {
       stopActivity(displayed[activeActivity.promptIndex + 1]?.role === 'assistant');
     }
+    // A provider can report an interruption after the activity row has closed.
+    const latest = activities.get(promptIndex);
+    if (latest && chat.replyStatus === 'interrupted')
+      latest.label.textContent = 'Reply interrupted';
     const wantsRow =
       provider.id === CLAUDE_ID ? promptIndex >= 0 || chat.generating : Boolean(chat.activity);
     if (busy && !activeActivity && wantsRow) {
