@@ -1239,28 +1239,27 @@ export function createChat(
     if (editMissingEl instanceof HTMLElement)
       editMissingEl.hidden = interruptedWhileActive || (!missing && !failedText);
     const statusText =
-      (chat.crashed && issue) ||
-      problem?.message ||
-      chat.deliveryIssue ||
-      restored ||
-      issue ||
-      (chat.usageLimit
-        ? chat.usageLimit
-        : missing && !stalled
-          ? 'Your message hasn’t appeared in this chat yet.'
-          : chat.loading
-            ? 'Opening private chat…'
-            : !chat.verified && !checkingSend
-              ? 'Open provider setup to check private mode.'
-              : composerLost
-                ? 'Just Chat couldn’t find the message box. Open provider setup to check.'
-                : chat.needsContext
-                  ? 'Add your saved messages to continue.'
-                  : !busy && !chat.composerReady && !displayed.length
-                    ? 'Opening the message box…'
-                    : stalled
-                      ? 'No reply yet.'
-                      : '');
+      (chat.crashed ? issue : problem?.message) ??
+      (chat.deliveryIssue ||
+        restored ||
+        issue ||
+        (chat.usageLimit
+          ? chat.usageLimit
+          : missing && !stalled
+            ? 'Your message hasn’t appeared in this chat yet.'
+            : chat.loading
+              ? 'Opening private chat…'
+              : !chat.verified && !checkingSend
+                ? 'Open provider setup to check private mode.'
+                : composerLost
+                  ? 'Just Chat couldn’t find the message box. Open provider setup to check.'
+                  : chat.needsContext
+                    ? 'Add your saved messages to continue.'
+                    : !busy && !chat.composerReady && !displayed.length
+                      ? 'Opening the message box…'
+                      : stalled
+                        ? 'No reply yet.'
+                        : ''));
     const statusEl = root.querySelector('#chat-status');
     if (statusEl instanceof HTMLElement) {
       statusEl.textContent = statusText;
