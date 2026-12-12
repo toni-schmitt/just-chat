@@ -55,10 +55,13 @@ function createColorSampler(root: Element): (value: string) => SampledColor | nu
     if (match) {
       channels = match.split(',').map(Number);
     } else {
-      sampler ??= root.ownerDocument
-        .createElement('canvas')
-        .getContext('2d', { willReadFrequently: true });
-      if (!sampler) return null;
+      if (!sampler) {
+        const pixel = root.ownerDocument.createElement('canvas');
+        pixel.width = 1;
+        pixel.height = 1;
+        sampler = pixel.getContext('2d', { willReadFrequently: true });
+        if (!sampler) return null;
+      }
       sampler.clearRect(0, 0, 1, 1);
       sampler.fillStyle = value;
       sampler.fillRect(0, 0, 1, 1);
