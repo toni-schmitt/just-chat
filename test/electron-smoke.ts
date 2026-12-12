@@ -2944,6 +2944,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
             state().current?.missingMessage === resumedPayload,
           'returning from sign-in keeps the question without reattaching saved messages',
         );
+        assert.match(state().current?.deliveryIssue ?? '', /select them again/);
         await dispatch('send', { id: resumedArchiveId, text: resumedPayload });
         await until(
           () =>

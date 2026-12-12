@@ -1501,9 +1501,11 @@ function syncConversationRoute(target: LiveSession, url: string, emptyReload = f
     target.deliveryIssue = preservedPrompt
       ? onSignInRoute
         ? 'Sign in first, then send your message again.'
-        : authPromptRecovery
-          ? 'Your message wasn’t sent before sign-in. Choose Edit message to send it again.'
-          : 'Your message wasn’t confirmed before the chat changed. Choose Edit message to send it again.'
+        : authPromptRecovery && target.baseline.length && !target.sessionMessages.length
+          ? 'Choose Edit message to try again. To include saved messages, select them again.'
+          : authPromptRecovery
+            ? 'Your message wasn’t sent before sign-in. Choose Edit message to send it again.'
+            : 'Your message wasn’t confirmed before the chat changed. Choose Edit message to send it again.'
       : '';
     target.delivery = preservedPrompt
       ? {
