@@ -2000,7 +2000,11 @@ export function createAdapter(
     return snapshot(withKeys).messages;
   }
 
-  let opened: { readonly node: Element; readonly popover: string | null } | null = null;
+  let opened: {
+    readonly key: string;
+    readonly node: Element;
+    readonly popover: string | null;
+  } | null = null;
   function isPopoverOpen(node: Element): boolean {
     try {
       return node.matches(':popover-open');
@@ -2027,7 +2031,7 @@ export function createAdapter(
       throw new Error('This live answer is no longer available.');
     }
     dismissSidebar(true);
-    opened = { node, popover: node.getAttribute('popover') };
+    opened = { key, node, popover: node.getAttribute('popover') };
     node.setAttribute('data-just-chat-result', inline ? 'inline' : 'original');
     node.setAttribute('popover', 'manual');
     try {
@@ -2040,7 +2044,11 @@ export function createAdapter(
   }
 
   function resultOpen(): boolean {
-    return Boolean(opened?.node.isConnected && isPopoverOpen(opened.node));
+    if (!opened?.node.isConnected || !isPopoverOpen(opened.node)) return false;
+    // ChatGPT can keep the streaming markdown mounted inside a finished
+    // response that adds file cards beside it. Rebind to that wider reply.
+    const root = liveNodes.get(opened.key);
+    return !(provider === CHATGPT_ID && root && root !== opened.node && root.contains(opened.node));
   }
 
   function accountChanged(): boolean {

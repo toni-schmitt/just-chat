@@ -87,55 +87,8 @@ export async function checkAttachments(
     () => evalBool(guest, 'Boolean(window.streamReply)'),
     'ChatGPT starts the attachment reply',
   );
-  await evalVoid(guest, "window.streamReply('Creating the files')");
-  await until(() => session.generating, 'attachment reply is generating');
-  await evalVoid(
-    guest,
-    `(() => {
-    window.finishReply();
-    const response = document.querySelector('[data-response-body]');
-    response.innerHTML = '<div data-markdown-text-style>Download guide.csv</div><table><tr><td>Left</td></tr></table>';
-    const viewer = document.createElement('aside');
-    viewer.innerHTML = '<header data-viewer-density><button aria-label="Close viewer">Close</button></header>';
-    document.body.append(viewer);
-    viewer.querySelector('button').onclick = () => {
-      viewer.remove();
-      response.innerHTML = ${JSON.stringify(attachmentMarkup('html') + attachmentMarkup('csv'))};
-      const ready = document.createElement('button');
-      ready.id = 'ready-file'; ready.setAttribute('aria-label', 'Download guide.html');
-      ready.innerHTML = 'guide.html<br>HTML file · Ready to open';
-      response.append(ready);
-      const download = (type, body) => {
-        const link = document.createElement('a');
-        link.download = 'guide.' + type;
-        link.href = URL.createObjectURL(new Blob([body], {type:'text/' + type}));
-        link.click();
-      };
-      const html = '<h1>Guide</h1><button onclick="this.textContent=&quot;Selected&quot;">Left</button>';
-      response.querySelector('#card-html [aria-label="Download file"]').onclick = () => download('html', html);
-      response.querySelector('#card-csv [aria-label="Download file"]').onclick = () => download('csv', 'Side,Action\\nLeft,Back\\nRight,Next');
-      ready.onclick = () => download('html', html);
-      const save = document.createElement('button');
-      save.id = 'save-file'; save.textContent = 'Download file';
-      save.onclick = () => download('csv', 'Side,Action');
-      response.append(save);
-    };
-  })()`,
-  );
-  await until(() => !session.generating, 'attachment reply finishes');
-  await evalVoid(shell, `document.querySelector('[data-mode="original"]').click()`);
-  await until(() => session.panel === 'original', 'Original view shows the open viewer');
-  await clickElement(guest, `document.querySelector('[aria-label="Close viewer"]')`);
-  await evalVoid(shell, `document.querySelector('[data-mode="unified"]').click()`);
   const root = "document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot";
-  const ready = () =>
-    evalBool(
-      shell,
-      `${root}?.querySelectorAll('button.answer-file').length === 5 &&
-    ${root}.querySelectorAll('.answer-file-link').length === 2`,
-    );
-  await until(ready, 'both links, both cards and the ready button are actionable');
-  for (const id of ['link-html', 'card-html', 'link-csv', 'card-csv', 'ready-file']) {
+  const checkPreview = async (id: string): Promise<void> => {
     await clickElement(shell, `${root}.querySelector('#${id}')`);
     await until(
       () => session.panel === 'file' && Boolean(session.filePreview?.view.getVisible()),
@@ -176,10 +129,90 @@ export async function checkAttachments(
     );
     await clickElement(shell, "document.querySelector('#close-panel')");
     await until(
-      async () => preview.isDestroyed() && (await ready()),
+      async () =>
+        preview.isDestroyed() &&
+        (await evalBool(shell, `Boolean(${root}?.querySelector('#${id}'))`)),
       `${id} returns to the same reply`,
     );
-  }
+  };
+  await evalVoid(
+    guest,
+    `(() => {
+    window.streamReply('Creating the files');
+    const parent = document.querySelector('[data-markdown-text-style]').parentElement;
+    parent.innerHTML = ${JSON.stringify(attachmentMarkup('html'))};
+    const annotation = parent.firstElementChild;
+    window.lateCard = annotation.lastElementChild;
+    window.lateCard.remove();
+  })()`,
+  );
+  await until(
+    () => session.generating && evalBool(shell, `Boolean(${root}?.querySelector('#link-html'))`),
+    'the HTML link arrives while the file is being created',
+  );
+  await evalVoid(
+    guest,
+    `(() => {
+    const annotation = document.querySelector('[data-response-annotation-target]');
+    annotation.parentElement.dataset.responseBody = '';
+    annotation.append(window.lateCard);
+    document.querySelector('[aria-label="Stop generating"]').remove();
+    window.downloadAttachment = (type, body) => {
+      const link = document.createElement('a');
+      link.download = 'guide.' + type;
+      link.href = URL.createObjectURL(new Blob([body], {type:'text/' + type}));
+      link.click();
+    };
+    window.htmlAttachment = '<h1>Guide</h1><button onclick="this.textContent=&quot;Selected&quot;">Left</button>';
+    annotation.querySelector('[aria-label="Download file"]').onclick = () => window.downloadAttachment('html', window.htmlAttachment);
+  })()`,
+  );
+  await until(
+    () =>
+      !session.generating &&
+      evalBool(shell, `Boolean(${root}?.querySelector('#card-html.answer-file'))`),
+    'the file card appears next to the streaming link',
+  );
+  await checkPreview('link-html');
+  await checkPreview('card-html');
+  await evalVoid(
+    guest,
+    `(() => {
+    const response = document.querySelector('[data-response-body]');
+    const sheet = document.createElement('div');
+    sheet.innerHTML = '<div data-markdown-text-style>Download guide.csv</div><table><tr><td>Left</td></tr></table>';
+    response.append(sheet);
+    const viewer = document.createElement('aside');
+    viewer.innerHTML = '<header data-viewer-density><button aria-label="Close viewer">Close</button></header>';
+    document.body.append(viewer);
+    viewer.querySelector('button').onclick = () => {
+      viewer.remove();
+      sheet.innerHTML = ${JSON.stringify(attachmentMarkup('csv'))};
+      const ready = document.createElement('button');
+      ready.id = 'ready-file'; ready.setAttribute('aria-label', 'Download guide.html');
+      ready.innerHTML = 'guide.html<br>HTML file · Ready to open';
+      response.append(ready);
+      response.querySelector('#card-csv [aria-label="Download file"]').onclick = () => window.downloadAttachment('csv', 'Side,Action\\nLeft,Back\\nRight,Next');
+      ready.onclick = () => window.downloadAttachment('html', window.htmlAttachment);
+      const save = document.createElement('button');
+      save.id = 'save-file'; save.textContent = 'Download file';
+      save.onclick = () => window.downloadAttachment('csv', 'Side,Action');
+      response.append(save);
+    };
+  })()`,
+  );
+  await evalVoid(shell, `document.querySelector('[data-mode="original"]').click()`);
+  await until(() => session.panel === 'original', 'Original view shows the open viewer');
+  await clickElement(guest, `document.querySelector('[aria-label="Close viewer"]')`);
+  await evalVoid(shell, `document.querySelector('[data-mode="unified"]').click()`);
+  const ready = () =>
+    evalBool(
+      shell,
+      `${root}?.querySelectorAll('button.answer-file').length === 5 &&
+    ${root}.querySelectorAll('.answer-file-link').length === 2`,
+    );
+  await until(ready, 'both links, both cards and the ready button are actionable');
+  for (const id of ['link-csv', 'card-csv', 'ready-file']) await checkPreview(id);
 
   await clickElement(shell, `${root}.querySelector('#save-file')`);
   await until(
