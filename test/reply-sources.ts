@@ -123,19 +123,19 @@ export async function checkReplySources(
         opened.length = 0;
         await evalVoid(contents, "window.open('https://example.org/blocked'); void 0");
         await until(
-          () => state().notice.includes('Original view'),
-          'blocked popups explain where to check the reply',
+          () => state().notice === 'This link was blocked.',
+          'Unified view explains why the popup did not open',
         );
-        assert.doesNotMatch(state().notice, /provider view|copy/i);
         await evalVoid(
           shellContents,
           "document.querySelector('#view-toggle [data-mode=original]').click()",
         );
         await until(() => session.panel === 'original', 'check the same link in Original view');
+        assert.equal(state().notice, '');
         await evalVoid(contents, "window.open('https://example.org/blocked'); void 0");
         await until(
-          () => state().notice === 'External links are blocked here.',
-          'Original view does not promise a copy action',
+          () => state().notice === 'This link was blocked.',
+          'Original view also reports the blocked popup',
         );
         assert.deepEqual(opened, []);
         await evalVoid(shellContents, unified);

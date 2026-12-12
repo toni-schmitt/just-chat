@@ -2831,11 +2831,7 @@ function configureNavigation(
         },
       };
     }
-    notify(
-      current?.contents === contents && current.panel === 'inline'
-        ? 'This link was blocked. You can check the reply in Original view.'
-        : 'External links are blocked here.',
-    );
+    notify('This link was blocked.');
     return { action: 'deny' };
   });
   contents.on('did-create-window', popup => {
