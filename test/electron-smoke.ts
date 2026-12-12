@@ -601,38 +601,35 @@ async function checkAnswerFormat(
   } finally {
     dialog.showSaveDialog = save;
   }
-  if (provider === CHATGPT_ID) {
-    // A real control in the same response switches the whole reply to the
-    // inline view. Its projected code must still use the same lines.
-    await evalVoid(
-      contents,
-      `(() => {
+  // A real control in the same response switches the whole reply to the
+  // inline view. Its projected code must still use the same lines.
+  await evalVoid(
+    contents,
+    `(() => {
       const button = document.createElement('button');
       button.id = 'show-example';
       button.textContent = 'Show example';
       button.onclick = () => { button.textContent = 'Example shown'; };
-      document.querySelector('[data-response-body]').append(button);
+      document.querySelector('#messages').lastElementChild.append(button);
     })()`,
-    );
-    const root = "document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot";
-    await until(
-      () =>
-        evalBool(
-          shellContents,
-          `${root}?.querySelector('.jc-code pre')?.innerText === ${JSON.stringify(program)} && ${root}.querySelector('.jc-code-lang').textContent === 'python'`,
-        ),
-      'ChatGPT keeps the program alongside the inline control',
-    );
-    await evalVoid(shellContents, `${root}.querySelector('#show-example').click()`);
-    await until(
-      () =>
-        evalBool(
-          contents,
-          "document.querySelector('#show-example').textContent === 'Example shown'",
-        ),
-      'the inline control still works',
-    );
-  }
+  );
+  const root = "document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot";
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        `${root}?.querySelector('.jc-code pre')?.innerText === ${JSON.stringify(program)}
+            && ${root}.querySelector('.jc-code-lang')?.textContent.toLowerCase() === 'python'
+            && ${root}.textContent.match(/python/gi)?.length === 1`,
+      ),
+    `${provider} keeps the program and one language label alongside the inline control`,
+  );
+  await evalVoid(shellContents, `${root}.querySelector('#show-example').click()`);
+  await until(
+    () =>
+      evalBool(contents, "document.querySelector('#show-example').textContent === 'Example shown'"),
+    `${provider} inline control still works`,
+  );
   await evalVoid(shellContents, "document.querySelector('#history-toggle').click()");
   const row = `.history-row[data-id="${id}"]`;
   await until(() => {

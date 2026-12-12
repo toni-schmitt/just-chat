@@ -32,7 +32,7 @@ export function codeLanguage(code: Element): string {
   ).trim();
 }
 
-// A provider toolbar can sit beside the pre or beside its scroll container.
+// Mistral wraps the pre in two scroll containers below the toolbar.
 // Leave headings, diagram controls and ordinary prose in place.
 export function codeHeader(
   pre: Element,
@@ -40,12 +40,13 @@ export function codeHeader(
 ): { header: Element | null; language: string } {
   const code = pre.querySelector('code');
   const language = firstNonEmpty(code && codeLanguage(code), codeLanguage(pre));
-  const parent = pre.parentElement;
-  const header =
-    pre.previousElementSibling ??
-    (parent && parent !== root && parent.children.length === 1
-      ? parent.previousElementSibling
-      : null);
+  let wrapper = pre;
+  for (let depth = 0; depth < 2 && !wrapper.previousElementSibling; depth++) {
+    const parent = wrapper.parentElement;
+    if (!parent || parent === root || parent.children.length !== 1) break;
+    wrapper = parent;
+  }
+  const header = wrapper.previousElementSibling;
   if (
     !header ||
     header.matches('pre,table,svg,p,ul,ol,h1,h2,h3,h4,h5,h6,blockquote') ||
@@ -54,8 +55,17 @@ export function codeHeader(
     return { header: null, language };
   }
   const buttons = [...header.querySelectorAll('button,[role="button"]')];
+  if (!buttons.length) {
+    // Claude puts the buttons outside the language heading. Only omit a
+    // plain label in a named group when the code confirms its language.
+    const label =
+      language &&
+      header.matches('div[role][aria-label] > div') &&
+      !header.childElementCount &&
+      header.textContent.trim().toLowerCase() === language.toLowerCase();
+    return { header: label ? header : null, language };
+  }
   if (
-    !buttons.length ||
     !buttons.every(button =>
       /^(?:copy|download)(?:\s+code)?$/i.test(
         firstNonEmpty(

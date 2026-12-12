@@ -633,7 +633,7 @@ void test('paragraph lines and labeled code survive without provider controls', 
           children: [
             {
               tag: 'code',
-              language: provider === GEMINI_ID || provider === MISTRAL_ID ? 'Python' : 'python',
+              language: provider === GEMINI_ID ? 'Python' : 'python',
               children: [program],
             },
           ],
@@ -646,6 +646,21 @@ void test('paragraph lines and labeled code survive without provider controls', 
     assert.doesNotMatch(format, /Run|Edit code|Copy/);
     if (provider === CHATGPT_ID) assert.match(format, /"tag":"table"/);
   }
+});
+
+void test('prose and headings before code stay in the answer', () => {
+  const [reply] = adapter(
+    CLAUDE_ID,
+    `<div class="font-claude-message"><div class="standard-markdown">
+      <div>Python</div><div><pre><code class="language-python">one()</code></pre></div>
+      <div role="group" aria-label="Example">
+        <div>Run this first</div><div><pre><code class="language-python">two()</code></pre></div>
+        <h3>Python</h3><div><pre><code class="language-python">three()</code></pre></div>
+      </div>
+    </div></div>`,
+  ).messages();
+  assert.ok(reply?.role === 'assistant' && reply.format);
+  assert.match(reply.content, /Python\s*one\(\)\s*Run this first\s*two\(\)\s*Python\s*three\(\)/);
 });
 
 void test('unrelated preformatted output beside a reply stays out of the transcript', () => {

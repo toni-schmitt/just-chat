@@ -29,7 +29,18 @@ export function formattedReply(provider: ProviderId): string {
     return `<model-response><message-content><div class="markdown markdown-main-panel">${verse}<code-block>${header}<pre><code>${program}</code></pre></code-block></div></message-content></model-response>`;
   }
   if (provider === CLAUDE_ID) {
-    return `<div class="font-claude-message"><div class="standard-markdown">${verse}<div>${header}<div><pre><code class="language-python">${program}</code></pre></div></div></div></div>`;
+    return `<div class="font-claude-message"><div class="standard-markdown">${verse}
+      <div role="group" aria-label="Code">
+        <div>python</div>
+        <div><pre><code class="language-python">${program}</code></pre></div>
+        <div><button aria-label="Copy code"></button></div>
+      </div>
+    </div></div>`;
   }
-  return `<div data-message-author-role="assistant"><div class="prose">${verse}<div>${header}<pre><code>${program}</code></pre></div></div></div>`;
+  return `<div data-message-author-role="assistant"><div class="prose">${verse}
+    <div data-testid="code-block"><div>
+      <div><div><span>python</span></div><button aria-label="Copy">Copy</button></div>
+      <div><div><pre><code>${program}</code></pre></div></div>
+    </div></div>
+  </div></div>`;
 }
