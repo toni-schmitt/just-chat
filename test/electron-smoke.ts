@@ -363,6 +363,7 @@ async function checkRepeatedReplyControls({
     const root = document.querySelector('#messages');
     const exchange = '<user-query>Same</user-query><model-response><message-content>OK</message-content></model-response>';
     root.innerHTML = exchange.repeat(2);
+    sessionStorage.setItem('restoreTurns', root.innerHTML);
   })()`,
   );
   await until(
@@ -412,6 +413,17 @@ async function checkRepeatedReplyControls({
   );
   assert.deepEqual((await dispatch('read', { id })).messages, saved);
   assert.deepEqual(Object.keys(session.liveKeys), []);
+  assert.equal(session.lastRawSnapshotTranscript?.length, 2);
+  await dispatch('reload');
+  await until(
+    () => !session.loading && session.verified && session.lastRawSnapshotTranscript?.length === 4,
+    'the full conversation returns after the partial view',
+  );
+  assert.equal(session.record.id, id);
+  assert.deepEqual(session.record.messages, saved);
+  assert.ok(session.liveKeys[1] && session.liveKeys[3], 'restored replies have live controls');
+  assert.notEqual(session.liveKeys[1], session.liveKeys[3]);
+  assert.notEqual(session.liveKeys[3], lastKey);
 }
 
 async function checkReload(
@@ -1034,7 +1046,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   );
 
   await checkRepeatedReplyControls({ dispatch, current, archive });
-  results.push('Gemini keeps known reply controls and drops ambiguous ones.');
+  results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');
   for (const provider of [CHATGPT_ID, MISTRAL_ID, GEMINI_ID, CLAUDE_ID]) {
     await checkReload(provider, { dispatch, current, state, archive, shellContents });
     results.push(`${provider} shows and saves repeated questions and replies once after reload.`);

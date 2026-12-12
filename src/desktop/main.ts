@@ -3470,11 +3470,16 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
     const firstRawKey = rawMessages[0]?.turnKey;
     // A provider can render the saved turns and a repeated question together.
     // Their keys change on reload, so anchor the restored prefix before matching the send.
-    const previous = target.lastRawSnapshotTranscript;
+    const last = target.lastRawSnapshotTranscript;
+    // A partial viewport can omit identical exchanges. Compare the full session
+    // in that case, keeping the provider's original text when it was complete.
+    const previous =
+      target.reloadPending && last?.length !== target.sessionMessages.length
+        ? target.sessionMessages.map(m => [m.role, m.content] as const)
+        : last;
     const restoredCount =
       target.reloadPending &&
-      previous?.length === target.sessionMessages.length &&
-      previous.every(([role, content], i) => {
+      previous?.every(([role, content], i) => {
         const turn = validatedMessages[i];
         if (turn?.role !== role) return false;
         // The last reply may have continued streaming during reload.
