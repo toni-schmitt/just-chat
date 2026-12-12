@@ -2509,16 +2509,18 @@ export function createAdapter(
   }
 
   const menuTick = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 40));
-  let dismissedMenu = new WeakSet<Element>();
+  let dismissedMenu: WeakRef<Element>[] = [];
   let dismissalDeadline = 0;
 
   async function waitForMenuDismissal(): Promise<void> {
     // Mistral can ignore a new open while the previous menu is animating out.
     // Wait only on a popup we closed, and bound the wait for menus kept mounted.
     if (Date.now() >= dismissalDeadline) return;
-    const previous = queryPopups().filter(popup => dismissedMenu.has(popup));
     const closing = (): boolean =>
-      previous.some(popup => popup.isConnected && !popup.hasAttribute('hidden'));
+      dismissedMenu.some(ref => {
+        const popup = ref.deref();
+        return popup?.isConnected && !popup.hasAttribute('hidden');
+      });
     while (Date.now() < dismissalDeadline && closing()) await menuTick();
   }
 
@@ -2557,7 +2559,7 @@ export function createAdapter(
     const open = (): boolean =>
       trigger.isConnected && trigger.getAttribute('aria-expanded') === 'true';
     if (provider === MISTRAL_ID && popups.length) {
-      dismissedMenu = new WeakSet(popups);
+      dismissedMenu = popups.map(popup => new WeakRef(popup));
       dismissalDeadline = Date.now() + 1200;
     }
     for (const popup of [...popups].reverse()) {
