@@ -759,6 +759,38 @@ void test('a different literal or identifier cannot confirm a formatted prompt',
   }
 });
 
+void test('a continued chat matches the question independently of rendered saved messages', () => {
+  const record = newConversation(CLAUDE_ID);
+  const first = 'Run **`npm test`** now. Keep **bold**text.';
+  const second = 'Rename `my_var_name`. Read the [guide](https://example.org).';
+  for (const content of [first, second, first]) {
+    record.messages.push({ role: 'user', content }, { role: 'assistant', content: 'Done' });
+  }
+  const prefix = resumePrefix(record);
+  const rendered = prefix
+    .replaceAll('`', '')
+    .replaceAll('**', '')
+    .replace('[guide](https://example.org)', 'guide');
+  const question = 'Keep **`my_var_name`**next.';
+  const echo = rendered + question.replaceAll('`', '');
+  const prompt = { role: 'user', turnKey: 'prompt', content: echo } as const;
+  const reply = { role: 'assistant', turnKey: 'reply', content: 'Done' } as const;
+  const submitted = new Map<string, string>();
+  const pending = { text: prefix + question, start: 0 };
+  const pair = [{ ...prompt }, reply];
+  restoreSubmittedText(pair, submitted, pending, [], [], prefix);
+  const saved = mergeSnapshot([], pair, prefix);
+  assert.equal(saved[0]?.content, question);
+  const redraw = [{ ...prompt, turnKey: 'replacement' }, reply];
+  restoreSubmittedText(redraw, submitted, null, ['prompt', 'reply'], saved, prefix);
+  assert.equal(mergeSnapshot([], redraw, prefix)[0]?.content, question);
+  for (const content of [echo.replace(record.id, 'other'), rendered + 'Keep **myvarname**next.']) {
+    const different = { ...prompt, content };
+    restoreSubmittedText([different], new Map(), pending, [], [], prefix);
+    assert.equal(different.content, content);
+  }
+});
+
 void test('a continued chat keeps the question when the provider shows only the opening paragraph', () => {
   const prefix = resumePrefix(newConversation(CLAUDE_ID));
   const question = 'What does `npm test` run?';

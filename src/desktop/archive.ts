@@ -379,6 +379,7 @@ export function restoreSubmittedText(
   pending: { readonly text: string; readonly start?: number } | null | undefined,
   previousKeys: readonly (string | null)[],
   previous: readonly ChatMessage[] = [],
+  prefix = '',
 ): RestoreSubmittedResult {
   const visibleKeys = new Set(messages.map(m => m.turnKey));
   const anchored = resolveAnchorOffset(messages, previousKeys, previous);
@@ -410,6 +411,15 @@ export function restoreSubmittedText(
   let restoredPriorOffset: number | undefined;
   for (const [index, item] of messages.entries()) {
     if (item.role !== 'user' || !item.turnKey) continue;
+    // A replay can render links and emphasis differently from the new
+    // question. Only split them at this conversation's saved marker.
+    const question = index === 0 && prefix ? stripResumePrefix(item.content, prefix) : item.content;
+    const matchesEcho = (draft: string | undefined): draft is string => {
+      if (question !== item.content && draft?.startsWith(prefix)) {
+        return matchesUserEcho(question, stripResumePrefix(draft, prefix));
+      }
+      return matchesUserEcho(item.content, draft);
+    };
     let draft = submitted.get(item.turnKey);
     const priorIndex = previousKeys.indexOf(item.turnKey);
     // An observed send can produce the same rendered prompt and reply as
@@ -429,14 +439,14 @@ export function restoreSubmittedText(
     if (!draft && priorIndex < 0 && anchored?.byKey) {
       const previousKey = previousKeys[anchored.offset + index];
       const original = previousKey ? submitted.get(previousKey) : undefined;
-      if (matchesUserEcho(item.content, original)) draft = original;
+      if (matchesEcho(original)) draft = original;
     }
     if (!draft && priorIndex >= 0) {
       const anchoredPrev = previous[priorIndex];
       if (
         anchoredPrev?.role === 'user' &&
         !isExactSubmittedMatch(item.content, anchoredPrev.content) &&
-        matchesUserEcho(item.content, anchoredPrev.content)
+        matchesEcho(anchoredPrev.content)
       ) {
         draft = anchoredPrev.content;
       }
@@ -454,7 +464,7 @@ export function restoreSubmittedText(
         pending !== undefined &&
         anchoredPrev?.role === 'user' &&
         !isExactSubmittedMatch(item.content, anchoredPrev.content) &&
-        matchesUserEcho(item.content, anchoredPrev.content) &&
+        matchesEcho(anchoredPrev.content) &&
         isExactSubmittedMatch(item.content, pending.text) &&
         (pending.start === undefined || anchored.offset + messages.length <= pending.start);
       if (keylessPendingConflict) {
@@ -465,7 +475,7 @@ export function restoreSubmittedText(
       } else if (
         anchoredPrev?.role === 'user' &&
         !isExactSubmittedMatch(item.content, anchoredPrev.content) &&
-        matchesUserEcho(item.content, anchoredPrev.content)
+        matchesEcho(anchoredPrev.content)
       ) {
         draft = anchoredPrev.content;
         restoredPriorOffset = anchoredOffset;
@@ -484,10 +494,8 @@ export function restoreSubmittedText(
             pending.start === undefined ||
             anchoredIndex >= pending.start ||
             isExactSubmittedMatch(item.content, pending.text));
-        const matchingDisplaced = displacedEntries.filter(entry =>
-          matchesUserEcho(item.content, entry.content),
-        );
-        const pendingMatches = Boolean(allowPending && matchesUserEcho(item.content, pending.text));
+        const matchingDisplaced = displacedEntries.filter(entry => matchesEcho(entry.content));
+        const pendingMatches = Boolean(allowPending && matchesEcho(pending.text));
         if (matchingDisplaced.length > 0 && pendingMatches && pending) {
           const accompanyingReply =
             messages[index + 1]?.role === 'assistant' ? messages[index + 1]?.content : undefined;
@@ -526,7 +534,7 @@ export function restoreSubmittedText(
         }
       }
     }
-    if (matchesUserEcho(item.content, draft)) {
+    if (matchesEcho(draft)) {
       submitted.set(item.turnKey, draft);
       item.content = draft;
     }

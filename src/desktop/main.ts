@@ -3800,6 +3800,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
         : delivery,
       oldKeys,
       target.sessionMessages,
+      target.prefix,
     );
     const { messages: source, replacementOffset } = reconcileUserEchoes(
       snapshotItems,

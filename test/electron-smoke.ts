@@ -1045,20 +1045,76 @@ async function checkFormattedDelivery(
   }
   // Mistral only verifies private mode on its temporary page, which has no chat ID.
   if (provider !== MISTRAL_ID) await delayed(formatted);
-  await send('Run **`npm test`** now. Keep **bold**text.');
+  const sample = 'Run **`npm test`** now. Keep **bold**text.';
+  await send(sample);
   await check();
   if (provider === CLAUDE_ID) {
-    const code = 'Rename `my_var_name`';
-    await send(code);
+    await send('Rename `my_var_name`. Read the [guide](https://example.org).');
     await check();
     await evalVoid(contents, 'window.replaceTurns = true');
-    await send(code);
+    await send(sample);
     await until(() => session.generating, 'Claude starts answering the repeated question');
     await evalVoid(
       contents,
       "document.querySelector('[data-is-streaming]').removeAttribute('data-is-streaming')",
     );
     await check();
+
+    await dispatch('resume', { id: record.id });
+    const resumed = current();
+    assert.ok(resumed);
+    await until(() => resumed.verified && resumed.composerReady, 'Claude opens the saved chat');
+    await dispatch('prepare');
+    const question = 'Keep **`my_var_name`**next.';
+    await evalVoid(
+      resumed.contents,
+      `document.querySelector('[aria-label="Send message"]').onclick = () => {
+        const box = document.querySelector('textarea,[contenteditable]');
+        const draft = box.value ?? box.innerText;
+        const user = document.createElement('div');
+        user.dataset.testid = 'user-message';
+        const link = '[guide](https://example.org)';
+        const lines = draft.split('\\n');
+        lines.forEach((line, index) => {
+          if (index) user.append(document.createElement('br'));
+          if (index < lines.length - 1) line = line.replaceAll('**', '');
+          for (const [part, text] of line.split('\\x60').entries()) {
+            if (part % 2) {
+              const code = document.createElement('code');
+              code.textContent = text;
+              user.append(code);
+            } else if (text.includes(link)) {
+              const anchor = document.createElement('a');
+              anchor.href = 'https://example.org';
+              anchor.textContent = 'guide';
+              const [before, after] = text.split(link);
+              user.append(before, anchor, after);
+            } else user.append(text);
+          }
+        });
+        const answer = document.createElement('div');
+        answer.dataset.messageAuthorRole = 'assistant';
+        answer.textContent = 'Done';
+        document.querySelector('#messages').append(user, answer);
+      }`,
+    );
+    await dispatch('send', { id: record.id, text: resumed.prefix + question });
+    await until(
+      () => resumed.record.messages.length === expected.length + 2,
+      'Claude answers the continuation',
+    );
+    assert.equal(resumed.delivery, null);
+    assert.equal(state().current?.missingMessage, '');
+    assert.equal(state().current?.deliveryIssue, '');
+    await until(
+      () => evalBool(shellContents, 'document.querySelector("#edit-missing").hidden'),
+      'no retry after the reply',
+    );
+    await resumed.pending;
+    assert.deepEqual(
+      (await archive.get(record.id)).messages.map(m => m.content),
+      [...expected, question, 'Done'],
+    );
   }
 }
 
