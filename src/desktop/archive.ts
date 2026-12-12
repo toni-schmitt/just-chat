@@ -849,7 +849,30 @@ export function alignSessionMessages(
     const saved = previous[at];
     if (!saved || saved.role !== snapshot[i]?.role) continue;
     // A repeated prompt on a reused node may have been matched by text on an earlier scroll.
-    if (saved.role === 'user' && key?.includes('/node/') && repeated(saved)) continue;
+    if (saved.role === 'user' && key?.includes('/node/')) {
+      if (repeated(saved)) continue;
+      // The repeat may have been the only visible prompt. If the saved
+      // exchange returns just before it, match that pair by text instead
+      // of carrying the old reply over to the repeat.
+      const savedReply = previous[at + 1];
+      const precedingPrompt = snapshot[i - 2];
+      const precedingReply = snapshot[i - 1];
+      if (
+        i === snapshot.length - 1 &&
+        i - 2 >= source &&
+        snapshot[i].content === saved.content &&
+        precedingPrompt?.role === 'user' &&
+        precedingPrompt.content === saved.content &&
+        savedReply?.role === 'assistant' &&
+        precedingReply?.role === 'assistant' &&
+        precedingReply.content === savedReply.content &&
+        !distinctTurns(key, keys[i - 2]) &&
+        !distinctTurns(previousKeys[at + 1], keys[i - 1])
+      ) {
+        mergeUntil(i - 2, at);
+        continue;
+      }
+    }
     mergeUntil(i, at);
     rows.push(sourceRow(i, saved));
     source = i + 1;
