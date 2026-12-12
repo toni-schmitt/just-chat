@@ -588,6 +588,22 @@ async function checkInterruptedReplies(
   await session.pending;
   assert.equal((await archive.get(session.record.id)).messages.at(-1)?.role, 'user');
 
+  await evalVoid(
+    contents,
+    `document.body.insertAdjacentHTML('beforeend',
+    '<div id="limit" role="alert">You’ve hit your limit for ${provider} messages. Resets Nov 25 at 5:00 AM.</div>')`,
+  );
+  await until(() => Boolean(session.usageLimit), 'provider reports a usage limit');
+  await send('Try once more');
+  await until(
+    async () =>
+      (await draft()) === 'Try once more' &&
+      shell("document.querySelector('#chat-status').dataset.tone === 'limit'"),
+    `${provider} shows the reason the new send failed`,
+  );
+  await evalVoid(contents, "document.querySelector('#limit').remove()");
+  await until(() => !session.usageLimit, 'provider lifts the usage limit');
+
   await dispatch('new', { provider });
   const fresh = current();
   assert.ok(fresh);

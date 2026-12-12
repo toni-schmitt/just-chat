@@ -1111,9 +1111,10 @@ export function createChat(invoke: JustChatInvoke): ChatController {
     if (editMissingEl instanceof HTMLElement)
       editMissingEl.hidden = interruptedWhileActive || (!missing && !failedText);
     const statusText =
-      issue ||
+      (chat.crashed && issue) ||
       chat.deliveryIssue ||
       restored ||
+      issue ||
       (chat.usageLimit
         ? chat.usageLimit
         : missing && !stalled
