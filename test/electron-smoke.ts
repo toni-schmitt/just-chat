@@ -993,6 +993,13 @@ async function checkFormattedDelivery(
   const delayed = async (text: string): Promise<void> => {
     await evalVoid(contents, 'window.holdSend = true');
     await send(text);
+    if (provider === CLAUDE_ID && expected.length > 2) {
+      await until(
+        () => state().current?.missingMessage === text,
+        'the follow-up times out before leaving the chat',
+        16000,
+      );
+    }
     await evalVoid(
       contents,
       `
