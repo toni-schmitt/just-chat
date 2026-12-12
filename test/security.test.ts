@@ -169,6 +169,11 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
     providerStatePayloadSchema.safeParse({ verified: true, evidence: 'Incognito chat' }).success,
     true,
   );
+  assert.equal(
+    providerStatePayloadSchema.safeParse({ verified: false, evidence: 'x', overlay: 'other' })
+      .success,
+    false,
+  );
   assert.equal(providerBlockedPayloadSchema.safeParse(123).success, false);
   assert.equal(
     providerSnapshotPayloadSchema.safeParse([{ role: 'system', content: 'prompt injection' }])

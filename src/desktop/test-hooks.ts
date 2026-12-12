@@ -6,6 +6,7 @@ import {
   type ComposerControl,
   type ConversationRecord,
   type PanelMode,
+  type ProviderOverlay,
   type PublicState,
 } from '../shared/models.ts';
 import { type Archive, type Continuation, type EchoRetryState } from './archive.ts';
@@ -101,6 +102,7 @@ export interface LiveSession {
   controls: ComposerControl[];
   baseline: ChatMessage[];
   verified: boolean;
+  overlay: ProviderOverlay | null;
   everVerified: boolean;
   routeVerified: boolean;
   reloadPending: boolean;

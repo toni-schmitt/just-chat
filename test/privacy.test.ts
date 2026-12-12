@@ -225,6 +225,67 @@ void test('turning private mode off re-locks immediately', () => {
   assert.equal(instance.privateState().verified, false);
 });
 
+void test('a viewer or download prompt explains a hidden private control without replacing it', () => {
+  const viewer = '<aside><button aria-label="Close viewer">×</button></aside>';
+  const header =
+    '<header data-viewer-density="compact" data-testid="viewer"><span>Temporary Chat</span></header>';
+  const download =
+    '<div role="dialog"><h2>Download file</h2><button>Cancel</button><button>Download</button></div>';
+  for (const [provider, indicator, markup, overlay] of [
+    [CHATGPT_ID, '<span>Temporary Chat</span>', viewer, 'file-viewer'],
+    [CHATGPT_ID, '<span>Temporary Chat</span>', header, 'file-viewer'],
+    [CLAUDE_ID, '<button aria-label="Exit incognito"></button>', download, 'download-confirmation'],
+  ] as const) {
+    const mode = provider === CLAUDE_ID ? 'Incognito chat' : 'Temporary chat';
+    const { document, window } = parseHTML(
+      `<html><body><header aria-hidden="true">${indicator}</header>
+        <nav><button aria-pressed="false">${mode}</button></nav>${markup}</body></html>`,
+    );
+    const page = createAdapter(provider, document, adapterWindow(window));
+    let clicks = 0;
+    document.addEventListener('click', () => {
+      clicks++;
+    });
+    assert.equal(page.privateState().overlay, overlay);
+    assert.equal(page.privateState().verified, false);
+    assert.equal(page.enablePrivate(), false);
+    assert.equal(clicks, 0);
+    document.body.lastElementChild?.remove();
+    assert.equal(page.privateState().overlay, undefined);
+    assert.equal(page.privateState().verified, false);
+    assert.equal(page.enablePrivate(), true);
+    assert.equal(clicks, 1);
+    assert.equal(page.privateState().verified, false);
+    document.querySelector('header')?.removeAttribute('aria-hidden');
+    assert.equal(page.privateState().verified, true);
+
+    for (const wrapper of [
+      'hidden',
+      'aria-hidden="true"',
+      'data-message-author-role="assistant"',
+      'data-just-chat-result="inline"',
+    ]) {
+      assert.equal(
+        adapter(provider, `<div ${wrapper}>${markup}</div>`).privateState().overlay,
+        undefined,
+      );
+    }
+    assert.equal(
+      adapter(provider, provider === CLAUDE_ID ? viewer : download).privateState().overlay,
+      undefined,
+    );
+  }
+  assert.equal(
+    adapter(CLAUDE_ID, download.replace('Download file', 'Share file')).privateState().overlay,
+    undefined,
+  );
+  assert.equal(
+    adapter(CLAUDE_ID, download.replace('<button>Cancel', '<button hidden>Cancel')).privateState()
+      .overlay,
+    undefined,
+  );
+});
+
 void test('extracts ordered messages once, without nested duplicate text', () => {
   const instance = adapter(
     CHATGPT_ID,
