@@ -1150,7 +1150,7 @@ async function checkComposerControlsAndLimits(
           const leaving = openPop;
           leaving.dataset.state = 'closed';
           leaving.inert = true;
-          setTimeout(() => leaving.remove(), 1150);
+          setTimeout(() => leaving.remove(), 950);
         } else openPop?.remove();
         openPop = null;
         mBtn.setAttribute('aria-expanded', 'false');
