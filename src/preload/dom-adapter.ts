@@ -1792,7 +1792,7 @@ export function createAdapter(
       const rawCandidates = parts.length
         ? [
             ...liveRoot.querySelectorAll(`${proseSelector},iframe[title],pre,[data-code-block]`),
-          ].filter(visible)
+          ].filter(el => (!el.matches('pre,[data-code-block]') || blocks.has(el)) && visible(el))
         : [liveRoot];
       const inOmit = omit.size ? makeAncestorChecker(omit, liveRoot, true) : null;
       const candidates = inOmit ? rawCandidates.filter(el => !inOmit(el)) : rawCandidates;

@@ -625,6 +625,24 @@ void test('paragraph lines and labeled code survive without provider controls', 
   }
 });
 
+void test('unrelated preformatted output beside a reply stays out of the transcript', () => {
+  const [reply] = adapter(
+    CHATGPT_ID,
+    `<div data-response-body>
+    <pre>Tool log</pre><div data-code-block>Editor placeholder</div>
+    <div class="markdown"><p>Example</p><pre>Plain text</pre></div>
+    <div><span>Python</span><button>Copy code</button></div><pre><code>done()</code></pre>
+  </div>`,
+  ).messages();
+  assert.ok(reply?.role === 'assistant' && reply.format);
+  assert.doesNotMatch(JSON.stringify(reply), /Tool log|Editor placeholder/);
+  assert.match(reply.content, /Example\s*Plain text\n\ndone\(\)/);
+  assert.equal(
+    reply.format.filter(node => typeof node !== 'string' && node.tag === 'pre').length,
+    2,
+  );
+});
+
 void test('ChatGPT keeps blank lines, inline code and multiple fences without editor labels', () => {
   const [reply] = adapter(
     CHATGPT_ID,
