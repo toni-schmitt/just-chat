@@ -81,7 +81,7 @@ export function recordSummary(record: ConversationRecord): RecordSummary {
     createdAt,
     updatedAt,
     count: messages.length,
-    preview: preview?.content.slice(0, 120).replace(/\s+/gu, ' ').trim() ?? '',
+    preview: preview?.content.replace(/\s+/gu, ' ').trim().slice(0, 120) ?? '',
   };
 }
 
