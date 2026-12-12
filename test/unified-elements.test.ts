@@ -976,6 +976,19 @@ void test('reply notices come from the provider, outside prompts and answer text
     assert.equal(adapter.interrupted(), false, provider);
     document.body.insertAdjacentHTML('beforeend', notice);
     assert.equal(adapter.interrupted(), true, provider);
+    const inline = create(
+      provider,
+      `<div data-message-author-role="assistant">
+        <div class="markdown">Partial reply</div>
+        <section role="alert">${notice}</section>
+      </div>`,
+    );
+    assert.equal(inline.adapter.interrupted(), true, provider);
+    inline.document.body.insertAdjacentHTML(
+      'beforeend',
+      '<div data-message-author-role="user">Next question</div>',
+    );
+    assert.equal(inline.adapter.interrupted(), false, provider);
   }
   const { adapter } = create(
     MISTRAL_ID,
