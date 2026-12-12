@@ -192,6 +192,29 @@ export async function checkChatLayout(
       );
       show([prompt]);
       await until(() => check(`!${toggle}`), 'short prompt loses its disclosure');
+      const eight = { role: 'user', content: 'Line\n'.repeat(7) + 'Eight' } as const;
+      const noSteps = { sessionId: id + '-no-steps' };
+      show([eight], { ...noSteps, generating: true });
+      await until(() => check(`${body}.textContent.endsWith('Eight')`), 'eight lines arrive');
+      show([eight, { role: 'assistant', content: 'Done' }], {
+        ...noSteps,
+        replyStatus: 'complete',
+      });
+      await until(
+        () => check("document.querySelector('#reply-state').textContent === 'Reply complete'"),
+        'reply without steps',
+      );
+      assert.ok(
+        await check(
+          `!${toggle} && !document.querySelector('.activity-indicator')?.checkVisibility()`,
+        ),
+        'eight lines need no disclosure and a reply without steps has no steps control',
+      );
+      show([{ role: 'user', content: eight.content + '\nNine' }], noSteps);
+      await until(
+        () => check(`${toggle}?.getAttribute('aria-expanded') === 'false'`),
+        'ninth line folds',
+      );
     }
   } finally {
     shell.send(IPC_CHANNELS.appState, initial);
@@ -214,23 +237,26 @@ export async function checkReadingPosition(
   const scroll = "document.querySelector('.chat-scroll')";
   await until(() => visible('.chat-turn.user button'), 'long paste can expand');
   await click('.chat-turn.user button');
-  for (const settings of [false, true]) {
-    const top = settings ? 1430 : 680;
+  for (const [route, top] of [
+    ['answer', 680],
+    ['answer-settings', 1430],
+    ['settings', 2120],
+  ] as const) {
     await evalVoid(shell, `${scroll}.scrollTop = ${String(top)}`);
     assert.equal(await evalNumber(shell, `${scroll}.scrollTop`), top);
-    await click('.answer-actions button:not(.chat-copy)');
-    await until(() => visible('#close-panel'), 'original answer opens');
-    if (settings) {
+    if (route !== 'settings') {
+      await click('.answer-actions button:not(.chat-copy)');
+      await until(() => visible('#close-panel'), 'original answer opens');
+    }
+    if (route === 'answer') {
+      await click('#close-panel');
+    } else {
       await click('[data-action=privacy]');
       await until(() => visible('[data-action=return]'), 'settings opens');
       await click('[data-action=return]');
-      await until(
-        async () => (await visible('#chat-draft')) || (await visible('#close-panel')),
-        'return from settings',
-      );
     }
-    if (await visible('#close-panel')) await click('#close-panel');
     await until(() => visible('#chat-draft'), 'back to conversation');
+    assert.equal(await visible('#close-panel'), false);
     assert.equal(await evalNumber(shell, `${scroll}.scrollTop`), top);
   }
 }
