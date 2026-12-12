@@ -246,6 +246,13 @@ interface ChatProblem {
   action: 'reload' | 'original' | 'recovery' | null;
 }
 
+// The last request can fail while the current page is still ready for a retry.
+export function providerReady(chat: CurrentSessionState): boolean {
+  return (
+    chat.verified && !chat.loading && (!chat.providerIssue || chat.providerIssue === 'connection')
+  );
+}
+
 function chatProblem(chat: CurrentSessionState, name: string): ChatProblem | null {
   if (chat.overlay) {
     return {
@@ -269,8 +276,8 @@ function chatProblem(chat: CurrentSessionState, name: string): ChatProblem | nul
         badge: 'Request failed',
         message:
           chat.count > 0
-            ? `Couldn’t reach ${name}. Check your connection. Reloading may open a new chat.`
-            : `Couldn’t reach ${name}. Check your connection, then reload.`,
+            ? `Couldn’t reach ${name}. Check your connection and try again. Reloading may open a new chat.`
+            : `Couldn’t reach ${name}. Check your connection and try again.`,
         action: 'reload',
       };
     case 'offline':
@@ -638,8 +645,7 @@ export function createChat(
       writing ||
       chat.sending ||
       chat.generating ||
-      !chat.verified ||
-      Boolean(chat.providerIssue) ||
+      !providerReady(chat) ||
       controlBusy ||
       separate;
     if (locked || !list.some(item => item.kind === openMenu?.kind)) closeControlMenu();
@@ -1235,9 +1241,7 @@ export function createChat(
         writing ||
         chat.sending ||
         chat.generating ||
-        !chat.verified ||
-        Boolean(chat.providerIssue) ||
-        chat.loading ||
+        !providerReady(chat) ||
         !chat.composerReady ||
         chat.needsContext ||
         !draft.trim() ||

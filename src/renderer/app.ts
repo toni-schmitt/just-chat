@@ -8,7 +8,7 @@ import {
 } from '../shared/models.ts';
 import { type ProviderConfig } from '../shared/providers.ts';
 import { parseWidgetPayload } from '../shared/widget-constants.ts';
-import { answerBody, chatPage, createChat } from './chat.ts';
+import { answerBody, chatPage, createChat, providerReady } from './chat.ts';
 import { renderHome } from './home.ts';
 import { renderOnboarding, renderProviderList, updateAuthStatus } from './onboarding.ts';
 import { paintWidget, type WidgetHostElement, type WidgetPacket } from './widget.ts';
@@ -807,7 +807,7 @@ function render(next: PublicState): void {
   const prepareBtn = toolbarActions.querySelector('[data-action="prepare"]');
   if (prepareBtn instanceof HTMLButtonElement) {
     prepareBtn.hidden = !active?.needsContext;
-    prepareBtn.disabled = !active?.verified || Boolean(active.providerIssue) || active.loading;
+    prepareBtn.disabled = !active || !providerReady(active);
   }
   viewToggle.hidden = !active;
   if (active) {

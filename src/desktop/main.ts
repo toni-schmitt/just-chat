@@ -72,7 +72,6 @@ import {
   type ComposerControl,
   type ComposerControlOption,
   type ConversationRecord,
-  type CurrentSessionState,
   type PublicState,
   type RecordSummary,
   type SetupState,
@@ -307,8 +306,8 @@ function requireShellContents(): WebContents {
   return shellContents;
 }
 
-function providerIssue(target: LiveSession): CurrentSessionState['providerIssue'] {
-  return target.pageIssue || (target.requestIssue === 'connection' ? 'connection' : '');
+function providerReady(target: LiveSession | null): target is LiveSession {
+  return Boolean(target?.verified && !target.crashed && !target.pageIssue);
 }
 
 function publicState(): PublicState {
@@ -327,7 +326,7 @@ function publicState(): PublicState {
     lastMsg?.role === 'user' &&
     lastMsg.content === current.submittedText,
   );
-  const currentState = current
+  const currentState: PublicState['current'] = current
     ? {
         id: current.record.id,
         sessionId: current.sessionId,
@@ -358,7 +357,8 @@ function publicState(): PublicState {
         activity: current.verified && current.generating ? current.activity : '',
         usageLimit: current.verified ? current.usageLimit : '',
         controls: current.verified || current.overlay ? current.controls : [],
-        providerIssue: providerIssue(current),
+        providerIssue:
+          current.pageIssue || (current.requestIssue === 'connection' ? 'connection' : ''),
         missingMessage:
           needsResend || limitUnanswered || current.requestIssue
             ? current.submittedText
@@ -4426,8 +4426,7 @@ const actionHandlers: ActionHandlers = {
     }
     if (
       screen !== 'provider' ||
-      !target?.verified ||
-      providerIssue(target) ||
+      !providerReady(target) ||
       target.record.id !== payload.id ||
       target.sending ||
       target.generating ||
@@ -4440,7 +4439,7 @@ const actionHandlers: ActionHandlers = {
     const failed = target.sessionMessages[last];
     const failedTurnKey = target.turnKeys[last];
     const retry =
-      target.accountChanged &&
+      (target.accountChanged || target.requestIssue) &&
       target.submittedText === payload.text &&
       target.lastSubmittedStart === last &&
       failed?.role === 'user' &&
@@ -4562,8 +4561,7 @@ const actionHandlers: ActionHandlers = {
     const target = current;
     if (
       screen !== 'provider' ||
-      !target?.verified ||
-      providerIssue(target) ||
+      !providerReady(target) ||
       target.record.id !== payload.id ||
       target.generating ||
       target.sending
@@ -4577,8 +4575,7 @@ const actionHandlers: ActionHandlers = {
     const target = current;
     if (
       screen !== 'provider' ||
-      !target?.verified ||
-      providerIssue(target) ||
+      !providerReady(target) ||
       target.record.id !== payload.id ||
       target.generating ||
       target.sending
@@ -4719,7 +4716,7 @@ const actionHandlers: ActionHandlers = {
     return publicState();
   },
   prepare: () => {
-    if (!current?.verified || providerIssue(current) || !current.prefix) {
+    if (!providerReady(current) || !current.prefix) {
       throw new Error('Wait for the private chat to open before adding your saved messages.');
     }
     if (current.contextReady) throw new Error('Your saved messages are already in the draft.');

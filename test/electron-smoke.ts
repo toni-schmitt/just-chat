@@ -879,16 +879,67 @@ async function checkReadiness(
     () => evalBool(shell, "document.querySelector('.typing-row').hidden"),
     `${provider} finishes the retry`,
   );
-  await failMessage();
-  await evalVoid(
-    shell,
-    `(() => {
+  const sendFollowUp = (text: string) =>
+    evalVoid(
+      shell,
+      `(() => {
     const draft = document.querySelector('#chat-draft');
-    draft.value = 'Follow-up';
+    draft.value = ${JSON.stringify(text)};
     draft.dispatchEvent(new Event('input'));
     draft.form.requestSubmit();
   })()`,
+    );
+  const id = session.record.id;
+  const beforeRetry = session.documentVersion;
+  await evalVoid(contents, 'window.fixtureEchoOnly = true');
+  await sendFollowUp('Retry in place');
+  await until(
+    () => !session.delivery && session.record.messages[2]?.content === 'Retry in place',
+    `${provider} displays a follow-up before the connection fails`,
   );
+  await evalVoid(contents, "fetch('/messages/offline', { method: 'POST' }).catch(() => {})");
+  await until(
+    () => status('try again', 'Reload provider'),
+    `${provider} offers another attempt in the same chat`,
+  );
+  await evalVoid(shell, "document.querySelector('#edit-missing').click()");
+  await evalVoid(
+    contents,
+    `document.body.insertAdjacentHTML('beforeend', '<div id="offline" role="alert">You’re offline.</div>')`,
+  );
+  await until(() => status('offline', null), `${provider} keeps retry locked while offline`);
+  await assert.rejects(dispatch('send', { id, text: 'Retry in place' }));
+  await evalVoid(
+    contents,
+    `document.querySelector('#offline').remove();
+    window.fixtureEchoOnly = false; window.legacyTurns = true; window.fixtureReply = 'Second answer';`,
+  );
+  await until(
+    () =>
+      evalBool(
+        shell,
+        `document.querySelector('#chat-draft').value === 'Retry in place' &&
+         !document.querySelector('.send-chat').disabled`,
+      ),
+    `${provider} can retry after reconnecting without reloading`,
+  );
+  await evalVoid(shell, "document.querySelector('.send-chat').click()");
+  await until(
+    () => ready() && session.record.messages[3]?.content === 'Second answer',
+    `${provider} receives the follow-up in the same conversation`,
+  );
+  assert.equal(session.record.id, id);
+  assert.equal(session.documentVersion, beforeRetry);
+  assert.deepEqual(
+    session.record.messages.slice(2).map(message => message.content),
+    ['Retry in place', 'Second answer'],
+  );
+  await until(
+    () => evalBool(shell, "document.querySelector('.typing-row').hidden"),
+    `${provider} finishes the follow-up`,
+  );
+  await failMessage();
+  await sendFollowUp('Follow-up');
   await until(
     () => status('Reloading may open a new chat', 'Reload provider'),
     `${provider} loses connection after an exchange`,
