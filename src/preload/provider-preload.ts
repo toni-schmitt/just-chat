@@ -797,8 +797,7 @@ if (
       const activityLabel =
         baseState.verified && (activity ?? isGenerating) ? adapter.currentActivity(activity) : '';
       const state: ProviderStatePayload = {
-        verified: baseState.verified,
-        evidence: baseState.evidence,
+        ...baseState,
         pageIssue: navigator.onLine ? adapter.pageIssue() : 'offline',
         generating: isGenerating,
         ...(activityLabel ? { activity: activityLabel } : {}),

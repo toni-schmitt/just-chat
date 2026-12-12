@@ -25,6 +25,9 @@ export type AppScreen = 'setup' | 'home' | 'provider' | 'archive' | 'privacy';
 
 export type PanelMode = '' | 'inline' | 'result' | 'recovery' | 'file' | 'original';
 
+export const providerOverlaySchema = z.enum(['file-viewer', 'download-confirmation']);
+export type ProviderOverlay = z.infer<typeof providerOverlaySchema>;
+
 export const composerControlKindSchema = z.enum(['model', 'effort']);
 export type ComposerControlKind = z.infer<typeof composerControlKindSchema>;
 
@@ -122,6 +125,7 @@ export interface CurrentSessionState {
   provider: ProviderId;
   title: string;
   verified: boolean;
+  overlay: ProviderOverlay | null;
   evidence: string;
   loading: boolean;
   preparedPrefix: string;
@@ -279,6 +283,7 @@ const rawCurrentSessionStateSchema = z.object({
   provider: providerIdSchema,
   title: z.string(),
   verified: z.boolean(),
+  overlay: providerOverlaySchema.nullable(),
   evidence: z.string(),
   loading: z.boolean(),
   preparedPrefix: z.string(),
@@ -321,6 +326,7 @@ const currentSessionStateSchema: z.ZodType<CurrentSessionState> =
       provider: raw.provider,
       title: raw.title,
       verified: raw.verified,
+      overlay: raw.overlay,
       evidence: raw.evidence,
       loading: raw.loading,
       preparedPrefix: raw.preparedPrefix,

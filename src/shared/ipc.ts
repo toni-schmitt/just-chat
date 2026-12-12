@@ -8,6 +8,7 @@ import {
   conversationRecordSchema,
   MAX_CONVERSATION_MESSAGES,
   pageIssueSchema,
+  providerOverlaySchema,
   publicStateSchema,
   type Bounds,
   type ComposerControlOption,
@@ -360,6 +361,7 @@ export const historyActionArgsSchema = z.tuple([
 
 export const providerStatePayloadSchema = z.object({
   verified: z.boolean(),
+  overlay: providerOverlaySchema.optional(),
   evidence: z.string(),
   pageIssue: pageIssueSchema.optional(),
   accountChanged: z.boolean().optional(),

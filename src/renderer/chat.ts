@@ -243,48 +243,55 @@ export interface ChatController {
 interface ChatProblem {
   badge: string;
   message: string;
-  reload: boolean;
+  action: 'reload' | 'original' | 'recovery' | null;
 }
 
-function chatProblem(
-  issue: CurrentSessionState['providerIssue'],
-  name: string,
-  hasMessages: boolean,
-): ChatProblem | null {
-  switch (issue) {
+function chatProblem(chat: CurrentSessionState, name: string): ChatProblem | null {
+  if (chat.overlay) {
+    return {
+      badge: chat.evidence,
+      message:
+        chat.overlay === 'file-viewer'
+          ? 'Open Original view and close the file viewer to keep chatting.'
+          : 'Open Original view and choose Cancel or Download to keep chatting.',
+      action: 'original',
+    };
+  }
+  switch (chat.providerIssue) {
     case 'load':
       return {
         badge: 'Couldn’t load',
         message: `Couldn’t load ${name}. Check your connection, then reload.`,
-        reload: true,
+        action: 'reload',
       };
     case 'connection':
       return {
         badge: 'Request failed',
-        message: hasMessages
-          ? `Couldn’t reach ${name}. Check your connection. Reloading may open a new chat.`
-          : `Couldn’t reach ${name}. Check your connection, then reload.`,
-        reload: true,
+        message:
+          chat.count > 0
+            ? `Couldn’t reach ${name}. Check your connection. Reloading may open a new chat.`
+            : `Couldn’t reach ${name}. Check your connection, then reload.`,
+        action: 'reload',
       };
     case 'offline':
       return {
         badge: 'Offline',
         message: 'You’re offline. Reconnect to keep chatting.',
-        reload: false,
+        action: null,
       };
     case 'stopped':
       return {
         badge: 'Page stopped',
         message: `The ${name} page stopped. Reload it to continue.`,
-        reload: true,
+        action: 'reload',
       };
     case 'sign-in':
-      return { badge: 'Sign in', message: `Sign in to ${name} to continue.`, reload: false };
+      return { badge: 'Sign in', message: `Sign in to ${name} to continue.`, action: 'recovery' };
     case 'consent':
       return {
         badge: 'Review choices',
         message: `Review the terms or privacy choices on ${name} to continue.`,
-        reload: false,
+        action: 'recovery',
       };
     case '':
       return null;
@@ -451,7 +458,7 @@ export function createChat(
     }
   }
 
-  async function panel(mode: '' | 'result' | 'recovery', key?: string): Promise<void> {
+  async function panel(mode: '' | 'result' | 'recovery' | 'original', key?: string): Promise<void> {
     if (!currentId) return;
     closeControlMenu();
     try {
@@ -459,7 +466,10 @@ export function createChat(
         'panel',
         key !== undefined ? { id: currentId, mode, key } : { id: currentId, mode },
       );
-      if (mode) {
+      if (mode === 'original') {
+        const view = document.querySelector('webview[data-mounted="original"]');
+        if (view instanceof HTMLElement) view.focus();
+      } else if (mode) {
         const closeBtn = mounted?.querySelector('#close-panel');
         if (closeBtn instanceof HTMLElement) closeBtn.focus();
       } else {
@@ -626,7 +636,7 @@ export function createChat(
     // Keep the labels in place only while the whole row is locked for this reply.
     // A cached control is never passed back to the provider.
     if (!writing || chat.controls.some(item => item.kind === 'model')) {
-      displayedControls = chat.verified ? chat.controls : [];
+      displayedControls = chat.controls;
     }
     const list = separate ? [] : displayedControls;
     const locked =
@@ -1043,7 +1053,7 @@ export function createChat(
             ? `${provider.name} webpage`
             : chat.fileTitle || 'Original answer';
     }
-    const problem = chatProblem(chat.providerIssue, provider.name, chat.count > 0);
+    const problem = chatProblem(chat, provider.name);
     const emptyEl = thread.querySelector('.chat-empty');
     if (emptyEl instanceof HTMLElement) {
       emptyEl.hidden = Boolean(pending || chat.sending || chat.missingMessage);
@@ -1107,21 +1117,22 @@ export function createChat(
     const composerLost = Boolean(composerMissingAt && now >= composerMissingAt + 1500);
     const recoverEl = root.querySelector('#recover-chat');
     if (recoverEl instanceof HTMLButtonElement) {
-      recoverEl.textContent = problem?.reload
-        ? 'Reload provider'
-        : (problem?.badge ?? 'Open provider setup');
-      if (problem?.reload) {
+      if (problem?.action === 'reload') {
+        recoverEl.textContent = 'Reload provider';
         recoverEl.dataset['action'] = 'reload';
         recoverEl.onclick = null;
       } else {
+        const mode = problem?.action ?? 'recovery';
+        recoverEl.textContent =
+          mode === 'original' ? 'Open Original view' : (problem?.badge ?? 'Open provider setup');
         delete recoverEl.dataset['action'];
         recoverEl.onclick = () => {
-          void panel('recovery');
+          void panel(mode);
         };
       }
       recoverEl.hidden =
         separate ||
-        chat.providerIssue === 'offline' ||
+        problem?.action === null ||
         (!problem && (chat.loading || checkingSend || (chat.verified && !composerLost)));
     }
     const typing = !separate && busy;

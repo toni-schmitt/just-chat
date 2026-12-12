@@ -276,6 +276,7 @@ const chatUI = createChat(invoke, (active, provider, replying, problem) => {
       active.verified ||
       active.loading ||
       replying ||
+      Boolean(active.overlay) ||
       Boolean(problem && active.providerIssue !== 'sign-in'),
     toolbarActions,
   );
@@ -339,6 +340,11 @@ function updateWidget(slot: HTMLElement, view: CurrentSessionState): boolean {
   if (!key) return false;
   const packet = widgetLayouts.get(key);
   let host = findWidgetHost(slot);
+  // Keep the last rendered result in place while the provider waits for a decision.
+  if (host) {
+    host.inert = Boolean(view.overlay);
+    if (view.overlay) return true;
+  }
   // A provider rebind can report its parked viewport before the chat column
   // has a size. Never replace a correctly wrapped card with that first layout.
   if (
