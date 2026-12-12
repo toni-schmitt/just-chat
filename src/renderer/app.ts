@@ -194,7 +194,7 @@ function privacy(currentState: PublicState): string {
             `<label><input type="radio" name="appearance" value="${mode}" ${currentState.appearance === mode ? 'checked' : ''}><span>${label}</span></label>`,
         )
         .join('')}</div>
-      <p id="appearance-help">Live results and sign-in pages may use the provider’s theme.</p>
+      <p id="appearance-help">Live results and sign-in pages may use the website’s theme.</p>
     </fieldset></div>
     <section id="settings-providers" aria-labelledby="settings-providers-title">
       <h3 class="settings-group-title" id="settings-providers-title" tabindex="-1">Accounts</h3>
@@ -204,12 +204,12 @@ function privacy(currentState: PublicState): string {
     <h3 class="settings-group-title">Privacy and storage</h3>
     <div class="privacy-details">
       <details><summary>Private chats and what each service keeps</summary>
-        <p>Just Chat checks the provider’s Incognito or Temporary indicator before sending. If the indicator is missing, open provider setup to check the session.</p>
+        <p>Just Chat checks for Incognito or Temporary mode before you send a message.</p>
         <p>Your messages go directly to the service you choose. Just Chat saves your history on this computer and uses no analytics or cloud sync.</p>
         ${currentState.providers
           .map(
             p =>
-              `<div class="provider-retention"><strong>${escapeHtml(p.name)}</strong><p>${escapeHtml(p.retention)}</p><button class="text-button" data-action="policy" data-provider="${escapeHtml(p.id)}">Read ${escapeHtml(p.name)} policy ↗</button></div>`,
+              `<div class="provider-retention"><strong>${escapeHtml(p.name)}</strong><p>${escapeHtml(p.retention)}</p><button class="text-button" data-action="policy" data-provider="${escapeHtml(p.id)}">How ${escapeHtml(p.name)} handles ${escapeHtml(p.privateName)} chats <span class="chat-sr">(opens in browser)</span><span aria-hidden="true">↗</span></button></div>`,
           )
           .join('')}
       </details>
@@ -219,7 +219,7 @@ function privacy(currentState: PublicState): string {
         <button class="text-button" data-action="folder">Open saved chats folder</button>
       </details>
       <details><summary>Continue a saved chat</summary>
-        <p>Choose <strong>Continue in new chat</strong> in History. The new chat starts empty. You can include saved messages with your first question and review the text before you send.</p>
+        <p>Open a saved chat in History and choose <strong>Continue in new chat</strong>. The new chat starts empty. You can include saved messages with your first question and review the text before you send.</p>
         <p>Only message text carries over. Attachments, generated files and work done by tools stay behind. A long chat may be too large to send in one message.</p>
       </details>
     </div>
@@ -227,7 +227,8 @@ function privacy(currentState: PublicState): string {
 }
 
 function archivePage(canContinue: boolean): string {
-  if (!selectedRecord) return '<p class="history-empty">Open history to choose a conversation.</p>';
+  if (!selectedRecord)
+    return '<p class="history-empty">Choose Search History to find a saved chat.</p>';
   const { title, messages, updatedAt } = selectedRecord;
   const p = providerOf(selectedRecord.provider);
   const saved = new Date(updatedAt).toLocaleString(undefined, {
@@ -239,7 +240,7 @@ function archivePage(canContinue: boolean): string {
     <h2>${escapeHtml(title)}</h2>
     <p>Saved locally · ${saved} · ${String(messages.length)} ${messages.length === 1 ? 'message' : 'messages'}</p>
     <div class="panel-controls" role="group" aria-label="Saved chat actions">
-      <button class="shell-tool" data-action="rename" aria-haspopup="dialog">${icon('edit')}Rename chat</button>
+      <button class="shell-tool" data-action="rename" aria-haspopup="dialog">${icon('edit')}Rename</button>
       <button class="shell-tool" data-action="export">${icon('download')}Export Markdown</button>
       <button class="shell-tool" data-action="delete" aria-haspopup="dialog">${icon('trash')}Delete saved chat</button>
     </div>
@@ -257,7 +258,7 @@ function archivePage(canContinue: boolean): string {
 const chatUI = createChat(invoke, (active, provider, replying, problem) => {
   if (state?.screen !== 'provider' || state.current !== active) return;
   const confirmed = active.verified && !replying && !problem && !active.loading;
-  const waitingFor = provider.privateName === 'Temporary' ? 'Temporary Chat' : provider.privateName;
+  const waitingFor = provider.privateName === 'Temporary' ? 'Temporary chat' : provider.privateName;
   const label =
     problem?.badge ??
     (replying
@@ -273,7 +274,7 @@ const chatUI = createChat(invoke, (active, provider, replying, problem) => {
   }
   sessionStatus.classList.toggle('verified', confirmed);
   sessionStatus.classList.toggle('replying', replying);
-  sessionStatus.title = `${problem?.message ?? (active.verified ? active.evidence : 'Private mode not confirmed')} · Session details and controls`;
+  sessionStatus.title = `${problem?.message ?? (active.verified ? active.evidence : 'Private mode not confirmed')} · Chat details and actions`;
   setHidden(
     '[data-action="paste-link"]',
     provider.id !== CLAUDE_ID ||
@@ -1199,8 +1200,8 @@ document.addEventListener('keydown', event => {
 const mac = window.justChat.platform === 'darwin';
 document.documentElement.dataset['platform'] = window.justChat.platform;
 requireHTMLElement('#search-shortcut').textContent = mac ? '⌘ K' : 'Ctrl K';
-historyToggle.title = `Search history (${mac ? '⌘' : 'Ctrl+'}K) · F6 to switch chat focus`;
-newChatBtn.title = `New conversation (${mac ? '⌘' : 'Ctrl+'}N)`;
+historyToggle.title = `Search History (${mac ? '⌘' : 'Ctrl+'}K) · F6 to switch chat focus`;
+newChatBtn.title = `New chat (${mac ? '⌘' : 'Ctrl+'}N)`;
 document.querySelectorAll('[data-icon]').forEach(node => {
   if (node instanceof HTMLElement && node.dataset['icon']) {
     node.innerHTML = icon(node.dataset['icon']);

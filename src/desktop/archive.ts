@@ -178,7 +178,7 @@ export function markdown(conversation: ConversationRecord): string {
           message.role === 'user' && message.includedMessages !== undefined
             ? `## ${continuationLabel(message.includedMessages)}\n\n`
             : '';
-        return `${boundary}## ${message.role === 'user' ? 'You' : 'Assistant'}\n\n${message.content}\n`;
+        return `${boundary}## ${message.role === 'user' ? 'You' : 'Reply'}\n\n${message.content}\n`;
       })
       .join('\n')
   );

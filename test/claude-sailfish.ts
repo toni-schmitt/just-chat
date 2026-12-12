@@ -172,7 +172,7 @@ export async function verifyClaudeSailfish(
             progress: ${COMPOSER_PROGRESS_SCRIPT},
             source: Boolean(${projected}?.querySelector('[data-cds="TurnStatus"]')),
             setup: !document.querySelector('#recover-chat').hidden,
-            stalled: document.querySelector('#chat-status').textContent === 'No reply yet.',
+            stalled: document.querySelector('#chat-status').textContent.startsWith('No reply yet.'),
             replies: document.querySelectorAll('.chat-turn.assistant').length,
             prompts: document.querySelectorAll('.chat-turn.user').length,
           };

@@ -646,6 +646,7 @@ void test('continuation quotes the chosen text, leaving the editable question an
   await archive.save({ ...record, messages: merged });
   const reopened = await archive.get(record.id);
   assert.deepEqual(reopened.messages, merged);
+  assert.match(markdown(reopened), /## Reply\n\nHi, River/);
   assert.match(
     markdown(reopened),
     /New chat · Last 2 saved messages included\n\n## You\n\nWhat is my name/,

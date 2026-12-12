@@ -56,7 +56,7 @@ export async function checkTranscriptNotices(
           evalBool(
             shell,
             `!document.querySelector('#shell-notice').hidden &&
-          document.querySelector('#notice-text').textContent === 'Transcript exported.' &&
+          document.querySelector('#notice-text').textContent === 'Chat exported as Markdown.' &&
           window.noticeCount >= ${String(attempt)}`,
           ),
         `${provider} confirms export ${String(attempt)}`,

@@ -24,13 +24,7 @@
       <img class="shell-mark" src="../../assets/icon.png" alt="" width="28" height="28" />
       <h1 id="toolbar-title">Just Chat</h1>
       <div class="shell-actions">
-        <button
-          class="shell-tool"
-          data-action="home"
-          id="new-chat"
-          aria-label="New conversation"
-          hidden
-        >
+        <button class="shell-tool" data-action="home" id="new-chat" hidden>
           <span data-icon="plus"></span>New chat
         </button>
         <button class="shell-tool" data-action="return" hidden>
@@ -43,7 +37,7 @@
             data-action="view-mode"
             data-mode="unified"
             aria-pressed="true"
-            title="Show unified view"
+            title="Show Unified view"
           >
             Unified
           </button>
@@ -53,7 +47,7 @@
             data-action="view-mode"
             data-mode="original"
             aria-pressed="false"
-            title="Show original webpage"
+            title="Show Original view"
           >
             Original
           </button>
@@ -79,25 +73,20 @@
         <button
           class="shell-tool shell-settings"
           data-action="privacy"
-          aria-label="Privacy &amp; settings"
-          title="Privacy &amp; settings"
+          aria-label="Settings"
+          title="Settings"
         >
           <span data-icon="settings"></span>
         </button>
         <button class="shell-tool" id="history-toggle" data-action="history" aria-expanded="false">
-          <span data-icon="search"></span>History
+          <span data-icon="search"></span>Search History
           <kbd id="search-shortcut" aria-hidden="true"></kbd>
         </button>
       </div>
     </header>
     <div class="shell-body">
       <div class="shell-content">
-        <section
-          id="chat-options"
-          class="shell-panel"
-          aria-label="Conversation details and actions"
-          hidden
-        >
+        <section id="chat-options" class="shell-panel" aria-label="Chat details and actions" hidden>
           <div id="session-options">
             <p id="provider-instruction"></p>
             <p id="provider-retention"></p>
@@ -107,7 +96,7 @@
                 <span data-icon="shield"></span>Check private mode
               </button>
               <button class="shell-tool" data-action="reload">
-                <span data-icon="reload"></span>Reload provider
+                <span data-icon="reload"></span>Reload website
               </button>
             </div>
           </div>
@@ -124,7 +113,7 @@
     </div>
     <dialog id="claude-link-dialog" aria-labelledby="claude-link-title">
       <form id="claude-sign-in">
-        <h2 id="claude-link-title">Open Claude email link</h2>
+        <h2 id="claude-link-title">Paste sign-in link</h2>
         <p>Copy the sign-in link from your Claude email and paste it here.</p>
         <label for="claude-link">Sign-in link</label>
         <input

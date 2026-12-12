@@ -32,9 +32,7 @@ function render({ records, selected, total, query }: HistoryRecordsPayload): voi
   if (!records.length) {
     const empty = document.createElement('p');
     empty.className = 'history-empty';
-    empty.textContent = query
-      ? 'No matching conversations.'
-      : 'Your saved conversations will appear here.';
+    empty.textContent = query ? 'No matching chats.' : 'Your saved chats will appear here.';
     list.append(empty);
   }
   for (const record of records) {

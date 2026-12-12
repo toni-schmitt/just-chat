@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { dialog } from 'electron';
+import { dialog, type MessageBoxOptions } from 'electron';
 import { newConversation } from '../src/desktop/archive.ts';
 import { type SmokeContext } from '../src/desktop/test-hooks.ts';
 import { CHATGPT_ID } from '../src/shared/ids.ts';
@@ -122,19 +122,20 @@ export async function checkSavedChats(
     await evalString(shell, "document.querySelector('#toolbar-title').textContent"),
     'Saved chat',
   );
-  for (const action of ['rename', 'export', 'delete', 'providers']) {
-    assert.ok(
-      await evalBool(
-        shell,
-        `document.querySelector('[data-action="${action}"]').checkVisibility()`,
-      ),
-      action,
-    );
+  for (const [action, label] of [
+    ['rename', 'Rename'],
+    ['export', 'Export Markdown'],
+    ['delete', 'Delete saved chat'],
+  ] as const) {
+    const button = `document.querySelector('.transcript-heading [aria-label="Saved chat actions"] [data-action="${action}"]')`;
+    assert.ok(await evalBool(shell, `${button}.checkVisibility()`), action);
+    assert.equal(await evalString(shell, `${button}.textContent.trim()`), label);
   }
   assert.ok(
     await evalBool(
       shell,
-      `document.querySelector('[data-action="resume"]').hidden && !document.querySelector('.transcript-note')`,
+      `document.querySelector('[data-action="providers"]').checkVisibility() &&
+       document.querySelector('[data-action="resume"]').hidden && !document.querySelector('.transcript-note')`,
     ),
   );
   await click('[data-action="rename"]');
@@ -152,7 +153,11 @@ export async function checkSavedChats(
       exported = true;
       return Promise.resolve({ canceled: true, filePath: '' });
     };
-    dialog.showMessageBox = () => {
+    dialog.showMessageBox = (_parent: unknown, options?: MessageBoxOptions) => {
+      assert.ok(options);
+      assert.deepEqual(options.buttons, ['Cancel', 'Delete saved chat']);
+      assert.equal(options.defaultId, 0);
+      assert.equal(options.cancelId, 0);
       asked = true;
       return Promise.resolve({ response: 0, checkboxChecked: false });
     };
