@@ -64,6 +64,7 @@ void test('History matches every saved message and keeps summaries short', async
     { role: 'assistant', content: 'How about Oslo?' },
     { role: 'user', content: 'What\n  about Stockholm?' },
     { role: 'assistant', content: 'B'.repeat(500) + ' archipelago' },
+    { role: 'user', content: 'Thanks!' },
   ];
   await archive.save(chat);
   const other = newConversation(CLAUDE_ID);

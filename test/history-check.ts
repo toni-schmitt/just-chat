@@ -23,6 +23,8 @@ export async function checkSavedChats(
         role: 'assistant',
         content: city === 'Oslo' ? 'Visit the fjord.' : 'Walk along the Seine.',
       },
+      { role: 'user', content: 'Thanks!' },
+      { role: 'assistant', content: 'Enjoy the trip.' },
     ];
     return chat;
   });
