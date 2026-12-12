@@ -15,6 +15,7 @@ import {
   CLAUDE_ID,
   GEMINI_ID,
   MISTRAL_ID,
+  PROVIDER_IDS,
   type ProviderId,
 } from '../src/shared/ids.ts';
 import { isAuthURL, isProviderURL, providerFor } from '../src/shared/providers.ts';
@@ -638,6 +639,22 @@ void test('ChatGPT keeps progress out of the reply and opens each finished body 
     assert.ok(reply.liveKey && reply.completeTurn);
     assert.equal(page.showResult(reply.liveKey, false), bodies[index]);
     page.closeResult();
+  }
+});
+
+void test('every service distinguishes Save chat from Send and unrelated controls', () => {
+  for (const id of PROVIDER_IDS) {
+    const { document, window } = parseHTML(`<html><body>
+      <button><span id="save">Save chat</span></button>
+      <button id="send" aria-label="Send message">Send</button>
+      <button id="other">New chat</button>
+    </body></html>`);
+    const page = createAdapter(id, document, adapterWindow(window));
+    for (const action of ['save', 'send', 'other']) {
+      const event = { type: 'click', target: document.getElementById(action) };
+      assert.equal(page.isSaveEvent(event), action === 'save', id);
+      assert.equal(page.isSendEvent(event), action === 'send', id);
+    }
   }
 });
 
