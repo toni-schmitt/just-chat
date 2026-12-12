@@ -2594,7 +2594,6 @@ export function createAdapter(
     return all('button,[role="button"]').filter(
       node =>
         chrome(node) &&
-        !node.closest('a, nav, [role="menu"], [role="toolbar"]') &&
         !isDisabledElement(node) &&
         node.getAttribute('aria-disabled') !== 'true' &&
         [
@@ -2618,6 +2617,7 @@ export function createAdapter(
     if (
       !button ||
       matches.length !== 1 ||
+      button.closest('a, nav, [role="menu"], [role="toolbar"]') ||
       isSendEvent({ target: button }) ||
       isSaveEvent({ target: button })
     )

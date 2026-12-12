@@ -988,6 +988,12 @@ void test('reply notices come from the provider, outside prompts and answer text
   assert.deepEqual(adapter.messages(), [{ role: 'user', content: 'Name a fruit' }]);
 });
 
+void test('a Stop button in a toolbar can signal generation without exposing a click', () => {
+  const { adapter } = create(CLAUDE_ID, '<div role="toolbar"><button>Stop response</button></div>');
+  assert.equal(adapter.generating(), true);
+  assert.equal(adapter.stopKey(), '');
+});
+
 void test('Stop only clicks the same enabled provider control on the verified route', () => {
   const { document, adapter } = create(
     CLAUDE_ID,
