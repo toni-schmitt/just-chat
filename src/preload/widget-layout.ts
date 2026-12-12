@@ -78,7 +78,6 @@ export interface WidgetIdRegistry {
   omit?: Set<Element> | null;
   watchImage?: (node: HTMLImageElement) => void;
   watchShadow?: (root: ShadowRoot) => void;
-  fileCard?: (node: Element) => string | undefined;
   fileCardInfo?: (node: Element) => FileCardInfo | null;
   standardProse?: (node: Element) => boolean;
 }
@@ -605,8 +604,9 @@ export function collectWidget(
     }
     if (name === 'svg') hasVisual = true;
     if (node.shadowRoot) ids.watchShadow?.(node.shadowRoot);
+    const fileInfo = ids.fileCardInfo?.(node);
     const contentNodes: Iterable<Node> =
-      name === 'canvas'
+      name === 'canvas' || fileInfo
         ? []
         : node.shadowRoot
           ? node.shadowRoot.childNodes
@@ -674,10 +674,6 @@ export function collectWidget(
       const attrVal = node.getAttribute(attribute);
       if (attrVal !== null) attrs[attribute] = attrVal;
     }
-    const fallbackTitle = ids.fileCard?.(node);
-    const fileInfo =
-      ids.fileCardInfo?.(node) ??
-      (fallbackTitle ? { title: fallbackTitle, subtitle: 'HTML' } : null);
     const file = fileInfo?.title;
     const fileMeta = fileInfo?.subtitle;
     const parentPointer =

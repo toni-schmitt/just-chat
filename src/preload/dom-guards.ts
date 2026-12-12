@@ -147,7 +147,7 @@ export function tryHidePopover(node: Element): void {
 }
 
 interface InsertTextCommandDocument {
-  execCommand(commandId: 'insertText', showUI: boolean, value: string): boolean;
+  execCommand(commandId: 'insertText' | 'delete', showUI: boolean, value: string): boolean;
 }
 
 function isInsertTextCommandDocument(value: unknown): value is InsertTextCommandDocument {
@@ -161,7 +161,8 @@ function isInsertTextCommandDocument(value: unknown): value is InsertTextCommand
 
 export function tryInsertTextCommand(doc: unknown, value: string): boolean {
   if (!isInsertTextCommandDocument(doc)) return false;
-  return doc.execCommand('insertText', false, value);
+  // Deleting the selection leaves the empty editor ready for the next insert.
+  return doc.execCommand(value ? 'insertText' : 'delete', false, value);
 }
 
 export function getFirstSelectedOption(selectEl: unknown): HTMLOptionElement | undefined {

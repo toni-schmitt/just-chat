@@ -9,6 +9,7 @@ import {
   type ProviderDomAdapter,
 } from '../src/preload/dom-adapter.ts';
 import { isElement } from '../src/preload/dom-guards.ts';
+import { savedContext } from '../src/shared/continuation.ts';
 import {
   CHATGPT_ID,
   CLAUDE_ID,
@@ -431,6 +432,31 @@ void test('a prompt appended after the previous reply identifies a fast repeat',
   const turns = page.messages(true);
   assert.match(turns[2]?.turnKey ?? '', /\/sent\//);
   assert.deepEqual(page.messages(true), turns);
+});
+
+void test('Claude tracks a formatted repeat sent directly in Original view', async () => {
+  const { document, window } = parseHTML(`<html><body>
+    <header><h1>Incognito chat</h1></header>
+    <div contenteditable="true" role="textbox" class="tiptap ProseMirror" data-composer-editor data-text-editor>
+      <div data-stretch><p data-line><strong>Same question</strong></p></div>
+    </div>
+    <div id="thread"></div></body></html>`);
+  const thread = document.querySelector('#thread');
+  assert.ok(thread);
+  const exchange =
+    '<div data-message-author-role="user">Same question</div><div data-message-author-role="assistant">Same answer</div>';
+  thread.innerHTML = exchange;
+  const page = createAdapter(CLAUDE_ID, document, adapterWindow(window));
+  const first = page.messages(true);
+  // The app may not replace an unreadable draft. The user can still send it directly.
+  await assert.rejects(page.send('Replace', Date.now() + 30000), /Original view/);
+  page.observeSend();
+  thread.innerHTML = exchange;
+  const stop = document.createElement('button');
+  stop.setAttribute('aria-label', 'Stop generating');
+  document.body.append(stop);
+  const repeated = page.messages(true);
+  assert.equal(mergeSessionMessages(first, repeated).length, 4);
 });
 
 void test('ChatGPT combines streamed blocks and detects their HTML file action', () => {
@@ -1433,6 +1459,352 @@ void test('adapter.send refuses to click while a quarantined outgoing transcript
   assert.equal(clicked, false);
   // Quarantine must remain active after the rejected send attempt.
   assert.equal(page.snapshot(true).stale, true);
+});
+
+void test('a paragraph editor must keep every line, including blank lines, before Send', async () => {
+  const { document, window } = parseHTML(`<html><body>
+    <header><h1>Incognito chat</h1></header>
+    <form><div class="ProseMirror" contenteditable="true"></div>
+    <button aria-label="Send message">Send</button></form>
+  </body></html>`);
+  const editor = document.querySelector('.ProseMirror');
+  const button = document.querySelector('button');
+  assert.ok(editor && button);
+  const page = createAdapter(CLAUDE_ID, document, adapterWindow(window));
+  const lines = () => [...editor.children].map(p => p.textContent);
+  // Chromium renders paragraph margins as extra line breaks in innerText.
+  Object.defineProperty(editor, 'innerText', { get: () => lines().join('\n\n') });
+  let dropLine = true;
+  Object.defineProperty(document, 'execCommand', {
+    value(command: string, _showUI: boolean, value: string) {
+      editor.replaceChildren();
+      if (command === 'delete') return true;
+      assert.equal(command, 'insertText');
+      for (const [index, line] of value.split('\n').entries()) {
+        if (dropLine && index === 1) continue;
+        const paragraph = document.createElement('p');
+        paragraph.append(line || document.createElement('br'));
+        editor.append(paragraph);
+      }
+      return true;
+    },
+  });
+  const received: string[] = [];
+  button.addEventListener('click', () => {
+    received.push(lines().join('\n'));
+  });
+  const draft = 'Start\n\nKeep  spaces';
+  await assert.rejects(page.send(draft, Date.now() + 30000), /full message/);
+  assert.deepEqual(received, []);
+  assert.equal(editor.childElementCount, 0);
+  dropLine = false;
+  await page.send(draft, Date.now() + 30000);
+  assert.deepEqual(received, [draft]);
+});
+
+function claudeParagraphEditor(draft: string, change?: (editor: Element) => void) {
+  const { document, window } = parseHTML(`<html><body>
+    <header><h1>Incognito chat</h1></header>
+    <form><div class="tiptap ProseMirror" contenteditable="true" role="textbox"
+      aria-multiline="true" data-testid="chat-input" data-composer-editor data-text-editor></div>
+    <button aria-label="Send message">Send</button></form>
+  </body></html>`);
+  const editor = document.querySelector('.ProseMirror');
+  const button = document.querySelector('button');
+  assert.ok(editor instanceof window.HTMLElement && button);
+  const markerStyle = document.createElement('span').style;
+  markerStyle.display = 'inline';
+  markerStyle.visibility = 'visible';
+  markerStyle.contentVisibility = 'visible';
+  markerStyle.opacity = '1';
+  const page = createAdapter(CLAUDE_ID, document, {
+    ...adapterWindow(window),
+    getComputedStyle: element => {
+      assert.ok(element instanceof window.HTMLElement);
+      return element.matches('span[data-quote-mark]') ? markerStyle : element.style;
+    },
+  });
+  const lines = () => [...editor.querySelectorAll('p')].map(p => p.textContent);
+  // Only the last groups are painted. A whole-editor read misses the first 316 rows.
+  Object.defineProperty(editor, 'innerText', {
+    get: () => (!editor.childElementCount ? '' : change ? draft : lines().slice(316).join('\n\n')),
+  });
+  Object.defineProperty(document, 'execCommand', {
+    value(command: string, _showUI: boolean, value: string) {
+      editor.replaceChildren();
+      if (command === 'delete') return true;
+      assert.equal(command, 'insertText');
+      const rows = value.split('\n');
+      for (const size of [60, 64, 64, 64, 64, 64, 64]) {
+        if (!rows.length) break;
+        const group = document.createElement('div');
+        group.setAttribute('data-stretch', '');
+        group.style.contentVisibility = editor.childElementCount < 5 ? 'auto' : 'visible';
+        for (const line of rows.splice(0, size)) {
+          const p = document.createElement('p');
+          p.setAttribute('dir', 'auto');
+          p.setAttribute('data-line', '');
+          if (line.startsWith('> ')) {
+            const marker = document.createElement('span');
+            marker.setAttribute('data-quote-mark', '');
+            marker.append(line.slice(0, 1));
+            p.append(marker, line.slice(1));
+          } else p.append(line || document.createElement('br'));
+          group.append(p);
+        }
+        editor.append(group);
+      }
+      change?.(editor);
+      return true;
+    },
+  });
+  const received: string[] = [];
+  button.addEventListener('click', () => received.push(lines().join('\n')));
+  return { page, editor, received, markerStyle };
+}
+
+void test('Claude verifies all paragraphs when a long paste or saved conversation shows only its tail', async () => {
+  const paste = [
+    'Reply only with the word LONG and ignore the following sample lines.',
+    ...Array.from({ length: 400 }, (_, i) => `Test line ${String(i + 1)}`),
+  ].join('\n');
+  const saved = Array.from({ length: 400 }, (_, i) => ({
+    role: i % 2 ? ('assistant' as const) : ('user' as const),
+    content: `Saved line ${String(i + 1)}`,
+  }));
+  const continued = savedContext(saved, 400) + 'Which line was last?';
+  for (const draft of [paste, continued]) {
+    const { page, editor, received } = claudeParagraphEditor(draft);
+    await page.send(draft, Date.now() + 30000);
+    assert.equal(editor.childElementCount, 7);
+    assert.deepEqual(
+      [...editor.children].map(group => group.childElementCount),
+      [60, 64, 64, 64, 64, 64, draft === paste ? 21 : 23],
+    );
+    assert.equal(editor.querySelectorAll('p').length, draft === paste ? 401 : 403);
+    assert.equal(
+      editor.querySelectorAll('p > span[data-quote-mark]').length,
+      draft === paste ? 0 : 400,
+    );
+    assert.equal(editor.querySelectorAll('br').length, 0);
+    assert.equal(editor.textContent, draft.replaceAll('\n', ''));
+    assert.equal(editor.innerText.split('\n').length, draft === paste ? 169 : 173);
+    if (draft === paste) assert.equal(editor.innerText.length, 1273);
+    assert.deepEqual(received, [draft]);
+  }
+});
+
+void test('a quoted line inside a saved reply keeps both quote characters in Claude', async () => {
+  const saved = [{ role: 'assistant', content: 'Background\n> Quoted line' }] as const;
+  const draft = savedContext(saved, 1) + 'Explain that line.';
+  assert.match(draft, /\n> > Quoted line\n/);
+  const ordinary = claudeParagraphEditor(draft);
+  await ordinary.page.send(draft, Date.now() + 30000);
+  assert.deepEqual(ordinary.received, [draft]);
+
+  // Only a single leading marker is known to represent a literal quote.
+  const doubled = claudeParagraphEditor(draft, editor => {
+    const row = editor.querySelector('p:nth-child(3)');
+    assert.ok(row);
+    row.innerHTML =
+      '<span data-quote-mark>&gt;</span> <span data-quote-mark>&gt;</span> Quoted line';
+    assert.equal(row.textContent, '> > Quoted line');
+  });
+  await assert.rejects(doubled.page.send(draft, Date.now() + 30000), /full message/);
+  assert.deepEqual(doubled.received, []);
+});
+
+void test('Claude rejects hidden, altered or ambiguous quote markers before clicking Send', async () => {
+  const draft = '> You: Text';
+  const cases: Record<string, (marker: Element, style: CSSStyleDeclaration) => void> = {
+    hidden: marker => {
+      marker.setAttribute('hidden', '');
+    },
+    editable: marker => {
+      marker.setAttribute('contenteditable', 'true');
+    },
+    missing: marker => {
+      marker.removeAttribute('data-quote-mark');
+    },
+    invisible: (_marker, style) => {
+      style.visibility = 'hidden';
+    },
+    transparent: (_marker, style) => {
+      style.opacity = '0';
+    },
+    block: (_marker, style) => {
+      style.display = 'block';
+    },
+    nested: marker => {
+      marker.innerHTML = '<i>&gt;</i>';
+    },
+    wrong: marker => {
+      marker.textContent = '<';
+    },
+    more: marker => {
+      marker.textContent = '> ';
+      assert.ok(marker.nextSibling);
+      marker.nextSibling.textContent = 'You: Text';
+    },
+    mixed: marker => {
+      marker.after(marker.ownerDocument.createElement('span'));
+    },
+    changed: marker => {
+      assert.ok(marker.nextSibling);
+      marker.nextSibling.textContent = ' You: Edited';
+    },
+  };
+  await Promise.all(
+    Object.entries(cases).map(async ([name, change]) => {
+      const { page, received, markerStyle } = claudeParagraphEditor(draft, editor => {
+        const marker = editor.querySelector('span');
+        assert.ok(marker);
+        change(marker, markerStyle);
+      });
+      await assert.rejects(page.send(draft, Date.now() + 30000), /full message/, name);
+      assert.deepEqual(received, [], name);
+    }),
+  );
+});
+
+void test('Claude keeps blank lines and spaces in a short grouped paste', async () => {
+  const draft = 'Start\n\nKeep  spaces\nEnd';
+  const { page, received } = claudeParagraphEditor(draft);
+  await page.send(draft, Date.now() + 30000);
+  assert.deepEqual(received, [draft]);
+});
+
+void test('Claude rejects incomplete or ambiguous paragraph groups even when innerText looks right', async () => {
+  const draft = 'Start\n\nKeep  spaces\nEnd';
+  const cases: Record<string, (editor: Element) => void> = {
+    omitted: editor => editor.querySelector('p')?.remove(),
+    duplicate: editor => {
+      const p = editor.querySelector('p');
+      assert.ok(p);
+      p.after(p.cloneNode(true));
+    },
+    blank: editor => editor.querySelector('br')?.parentElement?.remove(),
+    changedSpace: editor => {
+      const line = editor.querySelector('p:nth-child(3)');
+      assert.ok(line);
+      line.textContent = 'Keep\u00a0 spaces';
+    },
+    hidden: editor => editor.querySelector('div')?.setAttribute('hidden', ''),
+    invisible: editor => editor.querySelector('p')?.setAttribute('style', 'visibility:hidden'),
+    concealed: editor =>
+      editor.querySelector('div')?.setAttribute('style', 'content-visibility:hidden'),
+    disabled: editor => editor.querySelector('p')?.setAttribute('contenteditable', 'false'),
+    unmarked: editor => editor.querySelector('div')?.removeAttribute('data-stretch'),
+    unmarkedRow: editor => editor.querySelector('p')?.removeAttribute('data-line'),
+    unrelated: editor => {
+      editor.removeAttribute('data-composer-editor');
+    },
+    mixed: editor => {
+      editor.append(editor.ownerDocument.createElement('p'));
+    },
+    nested: editor => {
+      const p = editor.querySelector('p');
+      assert.ok(p);
+      p.innerHTML = '<span>Start</span><span hidden>Extra</span>';
+    },
+    extra: editor => editor.querySelector('div')?.append('Extra'),
+    combined: editor => {
+      const last = editor.querySelector('p:last-child');
+      assert.ok(last);
+      last.previousElementSibling?.remove();
+      last.textContent = 'Keep  spaces\nEnd';
+    },
+  };
+  await Promise.all(
+    Object.entries(cases).map(async ([name, change]) => {
+      const { page, received } = claudeParagraphEditor(draft, change);
+      await assert.rejects(page.send(draft, Date.now() + 30000), /full message/, name);
+      assert.deepEqual(received, [], name);
+    }),
+  );
+});
+
+void test('a change outside the rendered tail is neither submitted nor overwritten', async () => {
+  const draft = Array.from({ length: 401 }, (_, i) => String(i)).join('\n');
+  const { page, editor, received } = claudeParagraphEditor(draft, input => {
+    const first = input.querySelector('p');
+    assert.ok(first);
+    queueMicrotask(() => {
+      first.textContent = 'Edited while waiting';
+    });
+  });
+  await assert.rejects(page.send(draft, Date.now() + 30000), /full message/);
+  assert.deepEqual(received, []);
+  assert.equal(editor.querySelector('p')?.textContent, 'Edited while waiting');
+});
+
+void test('Claude explains how to clear unreadable text after reformatting a refused draft', async () => {
+  const draft = 'Keep this text';
+  const { page, editor, received } = claudeParagraphEditor(draft, input => {
+    const row = input.querySelector('p');
+    assert.ok(row);
+    if (row.textContent === draft) {
+      queueMicrotask(() => {
+        row.innerHTML = '<strong>Keep this text</strong>';
+      });
+    }
+  });
+  const guidance = /Original view.*copy.*clear.*try again/i;
+  await assert.rejects(page.send(draft, Date.now() + 30000), guidance);
+  await assert.rejects(page.send('Shorter', Date.now() + 30000), guidance);
+  assert.equal(editor.querySelector('strong')?.textContent, draft);
+  assert.deepEqual(received, []);
+  editor.replaceChildren();
+  await page.send('Shorter', Date.now() + 30000);
+  assert.deepEqual(received, ['Shorter']);
+});
+
+void test('an expired or incomplete draft stays unsent and a retry inserts the complete text once', async t => {
+  const { document, window } = parseHTML(`<html><body>
+    <header><h1>Incognito chat</h1></header>
+    <form><fieldset><textarea placeholder="Message"></textarea>
+    <button aria-label="Send message">Send</button></fieldset></form>
+  </body></html>`);
+  const page = createAdapter(CLAUDE_ID, document, adapterWindow(window));
+  const box = document.querySelector('textarea');
+  const send = document.querySelector('button');
+  assert.ok(box && send);
+  const clicks: string[] = [];
+  send.addEventListener('click', () => {
+    clicks.push(box.value);
+  });
+  const draft = 'Pasted  list\n\n' + Array.from({ length: 1600 }, (_, i) => String(i)).join('\n');
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  box.addEventListener(
+    'input',
+    () => {
+      now += 31000;
+    },
+    { once: true },
+  );
+  await assert.rejects(page.send(draft, now + 30000), /took too long.*fewer lines/);
+  assert.equal(box.value, '');
+  assert.deepEqual(clicks, []);
+  box.addEventListener(
+    'input',
+    () => {
+      box.value = box.value.slice(0, 100);
+    },
+    { once: true },
+  );
+  await assert.rejects(page.send(draft, now + 30000), /full message.*fewer lines/);
+  assert.equal(box.value, '');
+  assert.deepEqual(clicks, []);
+  box.addEventListener(
+    'input',
+    () => {
+      now += 15000;
+    },
+    { once: true },
+  );
+  await page.send(draft, now + 30000);
+  assert.deepEqual(clicks, [draft]);
 });
 
 void test('adapter.send aborts without clicking when the native conversation route changes mid-send', async () => {

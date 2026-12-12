@@ -16,11 +16,10 @@ import {
   newConversation,
   reconcileUserEchoes,
   restoreSubmittedText,
-  resumePrefix,
-  stripResumePrefix,
   turnOffset,
   validateMessages,
 } from '../src/desktop/archive.ts';
+import { draftLimit, savedContext } from '../src/shared/continuation.ts';
 import { type AnswerFormatNode } from '../src/shared/answer-format.ts';
 import { CHATGPT_ID, CLAUDE_ID, MISTRAL_ID } from '../src/shared/ids.ts';
 import { type ChatMessage, type SnapshotMessage } from '../src/shared/models.ts';
@@ -525,7 +524,10 @@ void test('path traversal, unknown providers, and invalid message roles are reje
     () => validateMessages([{ role: 'system', content: 'Injected' }]),
     /Invalid message/,
   );
-  assert.throws(() => validateMessages([{ role: 'user', content: 'a'.repeat(2_000_001) }]), /2 MB/);
+  assert.throws(
+    () => validateMessages([{ role: 'user', content: 'a'.repeat(2_000_001) }]),
+    /2,000,000 characters/,
+  );
 });
 
 void test('a corrupt archive file does not hide healthy records', async t => {
@@ -542,28 +544,60 @@ void test('a corrupt archive file does not hide healthy records', async t => {
   assert.equal((await archive.list()).length, 0);
 });
 
-void test('resuming preserves prior messages without duplicating the replayed context', () => {
+void test('continuation quotes the chosen text, leaving the editable question and local data separate', async t => {
+  const archive = await setup(t);
   const record = newConversation(CLAUDE_ID);
   record.messages = [
     { role: 'user', content: 'My name is River.' },
-    { role: 'assistant', content: 'Hi, River.' },
+    { role: 'assistant', content: 'Hi, River.\nMy new message', hasLiveResult: true },
   ];
-  const prefix = resumePrefix(record);
-  const next: ChatMessage[] = [
-    { role: 'user', content: prefix + 'What is my name?' },
-    { role: 'assistant', content: 'River.' },
-  ];
-  const merged = mergeSnapshot(record.messages, next, prefix);
-  assert.equal(merged.length, 4);
-  assert.deepEqual(merged[2], { role: 'user', content: 'What is my name?' });
-  assert.match(prefix, /historical conversation context/);
-  assert.match(markdown({ ...record, messages: merged }), /## You\n\nWhat is my name\?/);
-  const collapsed = mergeSnapshot(
-    record.messages,
-    [{ role: 'user', content: prefix.replace(/\s+/g, ' ') + 'What is my name?' }],
-    prefix,
+  const context = savedContext(record.messages, 2);
+  assert.equal(
+    context,
+    'Earlier conversation (quoted for context)\n> You: My name is River.\n> Assistant: Hi, River.\n> My new message\nMy new message\n',
   );
-  assert.equal(collapsed[2]?.content, 'What is my name?');
+  assert.equal(savedContext(record.messages, 0), '');
+  assert.ok(!savedContext(record.messages, 1).includes('My name is River.'));
+  for (const invalid of [-1, 0.5, 3]) assert.throws(() => savedContext(record.messages, invalid));
+  const question = 'What is my name?\n\nKeep these  spaces.';
+  const text = context + question;
+  const next: ChatMessage[] = [
+    { role: 'user', content: text.replace(/\s+/g, ' ') },
+    { role: 'assistant', content: 'River.' },
+    { role: 'user', content: text },
+  ];
+  const merged = mergeSnapshot(record.messages, next, { count: 2, text, question });
+  assert.equal(merged.length, 5);
+  assert.deepEqual(merged[2], { role: 'user', content: question, includedMessages: 2 });
+  assert.equal(merged[4]?.content, text);
+  const formatted = mergeSnapshot(
+    record.messages,
+    [{ role: 'user', content: text.replace(/^> /gm, '') }],
+    { count: 2, text, question },
+  );
+  assert.deepEqual(formatted[2], merged[2]);
+  const unrelated = mergeSnapshot(
+    record.messages,
+    [{ role: 'user', content: 'Different question' }],
+    { count: 2, text, question },
+  );
+  assert.deepEqual(unrelated[2], {
+    role: 'user',
+    content: 'Different question',
+    includedMessages: 0,
+  });
+  assert.deepEqual(mergeSnapshot(record.messages, [{ role: 'user', content: question }])[2], {
+    role: 'user',
+    content: question,
+    includedMessages: 0,
+  });
+  await archive.save({ ...record, messages: merged });
+  const reopened = await archive.get(record.id);
+  assert.deepEqual(reopened.messages, merged);
+  assert.match(
+    markdown(reopened),
+    /New chat · Last 2 saved messages included\n\n## You\n\nWhat is my name/,
+  );
 });
 
 void test('format-only updates survive archive reload and live handles stay in the session', async t => {
@@ -728,7 +762,7 @@ void test('oversized formatting drops cleanly while keeping reply text and live-
   assert.equal(validated.format, undefined);
 });
 
-void test('oversized updates exceeding 2 MB reject without overwriting the committed archive', async () => {
+void test('oversized updates exceeding 2,000,000 characters reject without overwriting the committed archive', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'just-chat-limit-'));
   try {
     const archive = new Archive(dir);
@@ -748,14 +782,14 @@ void test('oversized updates exceeding 2 MB reject without overwriting the commi
           { role: 'user', content: 'Follow-up that fits' },
           { role: 'assistant', content: overflowReply },
         ]),
-      /2 MB text limit/,
+      /2,000,000 characters/,
     );
     const oversizedCopy = structuredClone(record);
     oversizedCopy.messages.push(
       { role: 'user', content: 'Follow-up that fits' },
       { role: 'assistant', content: overflowReply },
     );
-    await assert.rejects(() => archive.save(oversizedCopy), /2 MB text limit/);
+    await assert.rejects(() => archive.save(oversizedCopy), /2,000,000 characters/);
 
     const committed = await archive.get(record.id);
     assert.equal(committed.messages.length, 2);
@@ -797,24 +831,36 @@ void test('invalid format tags are rejected even after earlier messages exhaust 
   assert.equal(first.role === 'assistant' ? first.format : undefined, undefined);
 });
 
-void test('stripResumePrefix excludes replayed historical context without stripping quoted markers', () => {
-  const record = newConversation(CLAUDE_ID);
-  const marker = `[just-chat-context-end:${record.id}]`;
-  const otherMarker = '[just-chat-context-end:22222222-2222-4222-8222-222222222222]';
-  record.messages = [
-    { role: 'user', content: 'a'.repeat(1_100_000) },
-    { role: 'assistant', content: `Earlier mention of ${otherMarker} and ${marker} in history.` },
-  ];
-  const prefix = resumePrefix(record);
-  const followUp = `Please explain ${marker} and keep this trailing text.`;
-  const outgoing = `${prefix}${followUp}`;
-  assert.ok(outgoing.length > 1_100_000);
-  assert.equal(stripResumePrefix(outgoing, prefix), followUp);
-
-  // Normalized echo with collapsed whitespace inside the historical JSON still preserves follow-up quotes
-  // and does not cut early on another conversation's marker in history.
-  const normalizedEcho = outgoing.replace(/\n\s+/g, ' ');
-  assert.equal(stripResumePrefix(normalizedEcho, prefix), followUp);
+void test('long continuations keep every selected line and report limits without clipping the draft', () => {
+  const messages: ChatMessage[] = Array.from({ length: 2000 }, (_, i) => ({
+    role: i % 2 ? 'assistant' : 'user',
+    content: `Line ${String(i + 1)}`,
+  }));
+  for (const count of [100, 200, 400, 800]) {
+    const saved = messages.slice(0, count);
+    const context = savedContext(saved, count);
+    assert.equal(context.split('\n').length, count + 3);
+    assert.ok(context.length < count * 25);
+    for (const [i, message] of saved.entries()) {
+      assert.equal(
+        context.split('\n')[i + 1],
+        `> ${i % 2 ? 'Assistant' : 'You'}: ${message.content}`,
+      );
+    }
+    assert.equal(draftLimit(saved, 'Next question', context.length), '');
+  }
+  assert.match(draftLimit(messages, 'Question', 0), /new chat/);
+  const failed = messages.slice(0, 1999);
+  assert.match(draftLimit(failed, 'Another question', 0), /new chat/);
+  assert.equal(draftLimit(failed, 'Line 1999', 0, true), '');
+  const paste = 'x'.repeat(2_000_000);
+  assert.equal(draftLimit([], paste, 0), '');
+  const previous = [{ role: 'user', content: paste }] as const;
+  assert.equal(draftLimit(previous, paste, 0, true), '');
+  assert.match(draftLimit(previous, 'Another question', 0), /copy it to a new chat/);
+  assert.match(draftLimit([], paste + '!', 0), /smaller parts/);
+  assert.match(draftLimit([], paste, 1), /fewer saved messages/);
+  assert.match(draftLimit(messages.slice(0, 2), paste, 0), /copy it to a new chat/);
 });
 
 void test('archive compacts large formatted records, recovers legacy pretty files, and rejects oversized files', async () => {

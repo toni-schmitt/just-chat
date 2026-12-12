@@ -2,13 +2,15 @@ import { CLAUDE_ID, parseProviderId, type ConversationId, type ProviderId } from
 import { type JustChatInvoke, type ShortcutCommand } from '../shared/ipc.ts';
 import {
   appearanceModeSchema,
+  isSeparatePanel,
   type ConversationRecord,
   type CurrentSessionState,
   type PublicState,
 } from '../shared/models.ts';
 import { type ProviderConfig } from '../shared/providers.ts';
+import { previewError } from '../shared/strings.ts';
 import { parseWidgetPayload } from '../shared/widget-constants.ts';
-import { answerBody, chatPage, createChat, providerReady } from './chat.ts';
+import { answerBody, chatPage, continuationDivider, createChat } from './chat.ts';
 import { renderHome } from './home.ts';
 import { renderOnboarding, renderProviderList, updateAuthStatus } from './onboarding.ts';
 import { paintWidget, type WidgetHostElement, type WidgetPacket } from './widget.ts';
@@ -220,7 +222,7 @@ function privacy(currentState: PublicState): string {
         <button class="text-button" data-action="folder">Open saved chats folder</button>
       </details>
       <details><summary>Continue a saved chat</summary>
-        <p>Open a new private chat, then choose <strong>Add saved messages to draft</strong>. When you send the draft, the service receives those messages again.</p>
+        <p>Choose <strong>Continue in new chat</strong> in History. The new chat starts empty. You can include saved messages with your first question and review the text before you send.</p>
         <p>Only message text carries over. Attachments, generated files and work done by tools stay behind. A long chat may be too large to send in one message.</p>
       </details>
     </div>
@@ -240,7 +242,7 @@ function archivePage(): string {
     <h2>${escapeHtml(title)}</h2>
     <p>Saved locally · ${saved} · ${String(messages.length)} ${messages.length === 1 ? 'message' : 'messages'}</p>
     </header>
-    <p class="transcript-note">${icon('lock')}<span>This opens a new ${escapeHtml(p.privateName)} chat. ${escapeHtml(p.name)} receives your saved messages when you send the draft.</span></p>
+    <p class="transcript-note">${icon('lock')}<span>This opens an empty ${escapeHtml(p.privateName)} chat. You choose which saved messages to share with ${escapeHtml(p.name)}.</span></p>
     ${messages
       .map(
         message =>
@@ -368,6 +370,10 @@ function updateWidget(slot: HTMLElement, view: CurrentSessionState): boolean {
       try {
         paintWidget(activeHost, packet.layout, async (control, value, element) => {
           if (state?.current?.sessionId !== view.sessionId) return;
+          const file = element.classList.contains('answer-file');
+          const unavailableControl = (): void => {
+            if (file && state?.current?.sessionId === view.sessionId) toast(previewError, true);
+          };
           // A remounted result gets fresh control handles; wait for its own layout.
           let live: CurrentSessionState | null = state.current;
           let resolvedControl = control;
@@ -378,13 +384,18 @@ function updateWidget(slot: HTMLElement, view: CurrentSessionState): boolean {
           ) {
             const label = element.textContent;
             const deadline = Date.now() + 3500;
-            const mountedState = await window.justChat.invoke('panel', {
-              id: live.id,
-              mode: 'inline',
-              key,
-            });
-            live = mountedState.current;
-            if (live?.sessionId !== view.sessionId || live.resultKey !== key) return;
+            const mountedState = await window.justChat
+              .invoke('panel', {
+                id: live.id,
+                mode: 'inline',
+                key,
+              })
+              .catch(() => null);
+            live = mountedState?.current ?? null;
+            if (live?.sessionId !== view.sessionId || live.resultKey !== key) {
+              unavailableControl();
+              return;
+            }
             while (
               activeHost.layoutPacket?.version !== live.panelVersion &&
               activeHost.isConnected &&
@@ -396,29 +407,35 @@ function updateWidget(slot: HTMLElement, view: CurrentSessionState): boolean {
               activeHost.layoutPacket?.version !== live.panelVersion ||
               element.textContent !== label
             ) {
+              unavailableControl();
               return;
             }
             const nextControl = activeHost.controlHandles?.get(element);
-            if (nextControl === undefined) return;
+            if (nextControl === undefined) {
+              unavailableControl();
+              return;
+            }
             resolvedControl = nextControl;
           }
-          await window.justChat.invoke(
-            'widget-control',
-            value !== undefined
-              ? {
-                  sessionId: view.sessionId,
-                  version: live.panelVersion,
-                  key,
-                  control: resolvedControl,
-                  value,
-                }
-              : {
-                  sessionId: view.sessionId,
-                  version: live.panelVersion,
-                  key,
-                  control: resolvedControl,
-                },
-          );
+          await window.justChat
+            .invoke(
+              'widget-control',
+              value !== undefined
+                ? {
+                    sessionId: view.sessionId,
+                    version: live.panelVersion,
+                    key,
+                    control: resolvedControl,
+                    value,
+                  }
+                : {
+                    sessionId: view.sessionId,
+                    version: live.panelVersion,
+                    key,
+                    control: resolvedControl,
+                  },
+            )
+            .catch(unavailableControl);
         });
         activeHost.layoutPacket = packet;
       } catch {
@@ -523,7 +540,7 @@ function measureProvider(): void {
       observed.delete(slot);
     }
   }
-  const separate = ['recovery', 'result', 'file', 'original'].includes(view.panel);
+  const separate = isSeparatePanel(view.panel);
   let target: HTMLElement | null = separate ? liveRegion : null;
   const clip = chatScroll.getBoundingClientRect();
   let best = '';
@@ -755,6 +772,9 @@ function render(next: PublicState): void {
       workspace.querySelectorAll('.transcript-turn').forEach((turn, index) => {
         const message = archived.messages[index];
         if (!message) return;
+        if (message.role === 'user' && message.includedMessages !== undefined) {
+          turn.before(continuationDivider(archived.messages, index, message.includedMessages));
+        }
         if (message.role === 'assistant' && message.format && turn.lastElementChild) {
           turn.lastElementChild.replaceWith(answerBody(message, invoke));
         }
@@ -805,15 +825,10 @@ function render(next: PublicState): void {
     toolbarActions,
   );
   if (!active) setHidden('[data-action="paste-link"]', true, toolbarActions);
-  const prepareBtn = toolbarActions.querySelector('[data-action="prepare"]');
-  if (prepareBtn instanceof HTMLButtonElement) {
-    prepareBtn.hidden = !active?.needsContext;
-    prepareBtn.disabled = !active || !providerReady(active);
-  }
   viewToggle.hidden = !active;
   if (active) {
     const isOriginal = active.panel === 'original';
-    const isUnified = active.panel === '' || active.panel === 'inline';
+    const isUnified = !isSeparatePanel(active.panel);
     unifiedViewBtn.setAttribute('aria-pressed', String(isUnified));
     originalViewBtn.setAttribute('aria-pressed', String(isOriginal));
   }
@@ -988,7 +1003,7 @@ document.addEventListener('click', event => {
           if (!activeSession) break;
           const mode = target.dataset['mode'];
           if (mode !== 'unified' && mode !== 'original') break;
-          const alreadyUnified = activeSession.panel === '' || activeSession.panel === 'inline';
+          const alreadyUnified = !isSeparatePanel(activeSession.panel);
           const alreadyOriginal = activeSession.panel === 'original';
           if ((mode === 'unified' && alreadyUnified) || (mode === 'original' && alreadyOriginal)) {
             break;
@@ -1008,10 +1023,6 @@ document.addEventListener('click', event => {
           }
           break;
         }
-        case 'prepare':
-          render(await invoke('prepare'));
-          focusDraft();
-          break;
         case 'folder':
           render(await invoke('folder'));
           break;
