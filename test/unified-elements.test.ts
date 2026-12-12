@@ -1119,6 +1119,29 @@ void test('Original recognizes a click inside a labelled Stop control without ex
   assert.deepEqual(adapter.generation(null), { generating: true, stopKey: '' });
 });
 
+void test('Unified clicks only the labelled Stop wrapper outside a toolbar', () => {
+  const { document, adapter } = create(
+    CLAUDE_ID,
+    `<header><span>Incognito chat</span></header>
+     <div role="button" aria-label="Stop response"><button id="inner"></button></div>`,
+  );
+  const wrapper = mustSelect(document, '[role="button"]');
+  const inner = mustSelect(document, '#inner');
+  const clicks: (EventTarget | null)[] = [];
+  wrapper.addEventListener('click', event => clicks.push(event.target));
+  assert.ok(adapter.isStopEvent(inner));
+  const { stopKey } = adapter.generation(null);
+  assert.ok(stopKey);
+  adapter.stop(stopKey, Date.now() + 1000, 'new');
+  assert.equal(clicks.length, 1);
+  assert.equal(clicks[0], wrapper);
+  wrapper.replaceWith(inner);
+  assert.equal(adapter.generation(null).stopKey, '');
+  assert.throws(() => {
+    adapter.stop(stopKey, Date.now() + 1000, 'new');
+  }, /can’t be stopped/);
+});
+
 void test('unrelated Stop buttons neither block Send nor receive a reply click', () => {
   for (const provider of [CLAUDE_ID, CHATGPT_ID, MISTRAL_ID, GEMINI_ID]) {
     const { document, adapter } = create(
