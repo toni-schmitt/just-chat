@@ -10,7 +10,7 @@ import {
   type ProviderOverlay,
   type PublicState,
 } from '../shared/models.ts';
-import { type Archive, type EchoRetryState } from './archive.ts';
+import { type Archive, type Continuation, type EchoRetryState } from './archive.ts';
 import { type DownloadedPreview } from './downloaded-preview.ts';
 
 export interface ActiveDelivery {
@@ -21,6 +21,7 @@ export interface ActiveDelivery {
   missing?: boolean;
   readonly authRecovery?: boolean;
   readonly routeRecovery?: { readonly id: ConversationId; readonly text: string };
+  readonly authContinuation?: Continuation;
   timer?: ReturnType<typeof setTimeout>;
   onEcho?: () => void;
 }
@@ -81,8 +82,7 @@ export interface RouteRecordState {
     readonly text: string;
     readonly start: number;
   } | null;
-  readonly prefix: string;
-  readonly contextReady: boolean;
+  readonly continuation: Continuation | null;
   readonly savedAt: string | null;
 }
 
@@ -114,6 +114,11 @@ export interface LiveSession {
   everVerified: boolean;
   routeVerified: boolean;
   reloadPending: boolean;
+  claudeReload: {
+    readonly url: string;
+    readonly record: ConversationRecord;
+    readonly turnKeys: readonly (string | null)[];
+  } | null;
   pendingNavigation: boolean;
   signInNavigation: boolean;
   crashed: boolean;
@@ -127,9 +132,8 @@ export interface LiveSession {
   pendingByRecord: Map<ConversationId, Promise<unknown>>;
   unsavedCloseGuard: UnsavedCloseGuard | null;
   lastUnsavedCloseGuard: UnsavedCloseGuard | null;
-  contextReady: boolean;
   sessionMessages: ChatMessage[];
-  prefix: string;
+  continuation: Continuation | null;
   resultKey: string;
   resultHeight: number;
   resultStyle: string | null;
@@ -146,7 +150,7 @@ export interface LiveSession {
   retiredEchoKeys: Set<string>;
   submittedEchoes: Map<string, string>;
   nativeKey: string;
-  fileOpening: boolean;
+  fileOpening: 'csv' | 'document' | null;
   fileTitle: string;
   fileFrameTreeNodeId: number | null;
   fileDownload: { cancel: () => void } | null;

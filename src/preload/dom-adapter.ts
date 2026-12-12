@@ -1,12 +1,7 @@
 import { answerTags } from '../shared/answer-format.ts';
 import { CHATGPT_ID, CLAUDE_ID, GEMINI_ID, MISTRAL_ID, type ProviderId } from '../shared/ids.ts';
 import { nativeConversationKey } from '../shared/providers.ts';
-import {
-  firstNonEmpty,
-  isExactSubmittedMatch,
-  matchesRenderedPrompt,
-  matchesSubmittedText,
-} from '../shared/strings.ts';
+import { firstNonEmpty, matchesRenderedPrompt, matchesSubmittedText } from '../shared/strings.ts';
 import {
   DELIVERY_TIMEOUT_MS,
   type ComposerControl,
@@ -49,6 +44,7 @@ interface PrivateStateInfo {
 export interface FileCardInfo {
   readonly title: string;
   readonly subtitle: string;
+  readonly csv?: true;
 }
 
 interface AdapterEventLike {
@@ -66,6 +62,8 @@ export interface AdapterWindowLike {
   readonly getSelection?: () => Selection | null;
   readonly HTMLTextAreaElement?: typeof HTMLTextAreaElement;
   readonly Event?: typeof Event;
+  readonly DataTransfer?: typeof DataTransfer;
+  readonly ClipboardEvent?: typeof ClipboardEvent;
   readonly PointerEvent?: new (type: string, init?: PointerEventInit) => Event;
   readonly MouseEvent?: typeof MouseEvent;
   readonly KeyboardEvent?: typeof KeyboardEvent;
@@ -100,6 +98,7 @@ export interface ProviderDomAdapter {
   composer(): Element | undefined;
   fileCard(node: Element): string | undefined;
   fileCardInfo(node: Element): FileCardInfo | null;
+  fileControl(node: Element, root: Element): Element;
   activityRoots(root: Element): Set<Element>;
   claudeStatus(): Element | undefined;
   claudeActivity(group?: Element): string;
@@ -617,7 +616,12 @@ export function createAdapter(
   const documentKey = win.crypto?.randomUUID?.() ?? String(Math.random());
   function observeSend(): void {
     const input = composer();
-    const text = input && readInputValue(input).text;
+    if (!input) return;
+    // A native send can contain formatting. Its visible text helps identify
+    // repeated turns, but never authorizes a click from the unified composer.
+    const text = isHTMLTextAreaElement(input)
+      ? input.value
+      : (readInputValue(input) ?? getElementInnerText(input)).trim();
     if (!text || generating()) return;
     const nodes = messageNodes();
     // Only the next delivery window can belong to this gesture.
@@ -678,7 +682,7 @@ export function createAdapter(
   const widgetSelector =
     'iframe,canvas,video,audio,img,form,input,select,[role="tablist"],[role="switch"],[data-testid*="artifact" i],[data-test-id*="artifact" i],immersive-entry-chip';
   const fileSelector =
-    '[data-testid*="file-card"],[data-testid*="artifact"],[data-test-id*="immersive"],[data-test-id*="canvas"],[data-test-id*="artifact"],immersive-entry-chip,a[href],button,[role="button"],[tabindex],[class*="cursor-pointer"]';
+    '[data-testid*="file-card"],[data-testid*="artifact"],[data-test-id*="immersive"],[data-test-id*="canvas"],[data-test-id*="artifact"],immersive-entry-chip,a[href],button,[role="button"],[role="link"],[tabindex],[class*="cursor-pointer"]';
   const proseSelector =
     '.markdown,.markdown-main-panel,.prose,.standard-markdown,.progressive-markdown,[data-markdown-text-style],[data-testid="message-content"],message-content';
   const taskStatusSelector =
@@ -883,7 +887,56 @@ export function createAdapter(
     return omit;
   }
 
+  function attachmentName(node: Element): string | undefined {
+    if (!node.matches('button,div[role="button"],span[role="button"],span[role="link"]')) return;
+    for (const raw of [node.getAttribute('aria-label'), getElementTitle(node), text(node)]) {
+      if (!raw || raw.length > 450) continue;
+      const name =
+        /^(?:(?:open preview of|download)\s+)?([^/\\\r\n]+?\.(?:html?|csv|svg))\s*(?:↗|HTML(?: file · Ready to open)?|Spreadsheet)?$/i.exec(
+          raw.trim(),
+        )?.[1];
+      if (name) return name;
+    }
+    return;
+  }
+
+  function cardButton(node: Element): Element | null {
+    if (node.localName !== 'span' || !node.firstElementChild) return null;
+    const button = node.querySelector(':scope > button[aria-label]');
+    return button && attachmentName(button) ? button : null;
+  }
+
+  // The text link opens a provider drawer. Its matching card has a separate
+  // download control that supplies the file to the isolated preview.
+  function fileControl(node: Element, root: Element): Element {
+    if (provider !== CHATGPT_ID) return node;
+    const button = cardButton(node) ?? node;
+    const name = attachmentName(button);
+    if (!name) return node;
+    const source = button.matches('span[role="link"]')
+      ? [...root.querySelectorAll('span > button[aria-label]')].find(
+          candidate => attachmentName(candidate) === name,
+        )
+      : button;
+    const card = source?.parentElement;
+    if (card && root.contains(card) && cardButton(card) === source) {
+      const download = card.querySelector(
+        'button[aria-label="Download file" i]:not(:disabled,[aria-disabled="true"])',
+      );
+      if (download) return download;
+    }
+    return source ?? button;
+  }
+
   function fileCardInfo(node: Element): FileCardInfo | null {
+    if (provider === CHATGPT_ID) {
+      const name = attachmentName(cardButton(node) ?? node);
+      if (name) {
+        return /\.csv$/i.test(name)
+          ? { title: name, subtitle: 'CSV preview', csv: true }
+          : { title: name, subtitle: /\.svg$/i.test(name) ? 'SVG preview' : 'HTML preview' };
+      }
+    }
     if (!node.matches(fileSelector)) return null;
     if (isHTMLAnchorElement(node)) {
       const href = node.href || (node.getAttribute('href') ?? '');
@@ -910,8 +963,8 @@ export function createAdapter(
       .join(' ');
     const rawHref = node.getAttribute('href') ?? '';
     const sandboxFile =
-      node.matches('a[href^="sandbox:"]') && /\.(?:html?|svg)(?:[?#]|$)/i.test(rawHref);
-    const downloadLink = node.matches('a[download]') && /\.(?:html?|svg)\b/i.test(metadata);
+      node.matches('a[href^="sandbox:"]') && /\.(?:html?|svg|csv)(?:[?#]|$)/i.test(rawHref);
+    const downloadLink = node.matches('a[download]') && /\.(?:html?|svg|csv)\b/i.test(metadata);
     const geminiCanvas =
       provider === GEMINI_ID &&
       (node.matches(
@@ -958,6 +1011,12 @@ export function createAdapter(
       .trim()
       .slice(0, 180);
     if (!title) return null;
+    if (
+      (downloadLink && /\.csv\b/i.test(metadata)) ||
+      (sandboxFile && /\.csv(?:[?#]|$)/i.test(rawHref))
+    ) {
+      return { title, subtitle: 'CSV preview', csv: true };
+    }
     const subtitle = /\breact|jsx|tsx\b/i.test(metadata)
       ? 'Interactive preview'
       : /\.svg\b|\bsvg\b/i.test(metadata)
@@ -2122,7 +2181,11 @@ export function createAdapter(
     return snapshot(withKeys).messages;
   }
 
-  let opened: { readonly node: Element; readonly popover: string | null } | null = null;
+  let opened: {
+    readonly key: string;
+    readonly node: Element;
+    readonly popover: string | null;
+  } | null = null;
   function isPopoverOpen(node: Element): boolean {
     try {
       return node.matches(':popover-open');
@@ -2149,7 +2212,7 @@ export function createAdapter(
       throw new Error('This live answer is no longer available.');
     }
     dismissSidebar(true);
-    opened = { node, popover: node.getAttribute('popover') };
+    opened = { key, node, popover: node.getAttribute('popover') };
     node.setAttribute('data-just-chat-result', inline ? 'inline' : 'original');
     node.setAttribute('popover', 'manual');
     try {
@@ -2162,7 +2225,11 @@ export function createAdapter(
   }
 
   function resultOpen(): boolean {
-    return Boolean(opened?.node.isConnected && isPopoverOpen(opened.node));
+    if (!opened?.node.isConnected || !isPopoverOpen(opened.node)) return false;
+    // ChatGPT can keep the streaming markdown mounted inside a finished
+    // response that adds file cards beside it. Rebind to that wider reply.
+    const root = liveNodes.get(opened.key);
+    return !(provider === CHATGPT_ID && root && root !== opened.node && root.contains(opened.node));
   }
 
   function accountChanged(): boolean {
@@ -2795,9 +2862,7 @@ export function createAdapter(
     );
   }
 
-  function readInputValue(input: Element): { text: string; decorated?: boolean } {
-    if (isHTMLTextAreaElement(input)) return { text: input.value };
-    const rendered = getElementInnerText(input);
+  function decoratedChatGPTLink(input: Element, rendered: string): string | null {
     // ChatGPT's URL decoration can put a layout break after "](". Only
     // discount that one break inside a single paragraph with no real breaks.
     if (
@@ -2810,7 +2875,7 @@ export function createAdapter(
       /[\r\n]/.test(input.textContent) ||
       rendered.replace('\n', '') !== input.textContent
     ) {
-      return { text: rendered.trim() };
+      return null;
     }
     const spans = [...input.querySelectorAll('span')];
     const [before, outer, middle, url] = spans;
@@ -2838,15 +2903,124 @@ export function createAdapter(
             span.checkVisibility({ opacityProperty: true })),
       )
     ) {
-      return { text: input.textContent, decorated: true };
+      return input.textContent;
     }
-    return { text: rendered.trim() };
+    return null;
   }
 
-  function editorMatches(input: Element, draft: string): boolean {
-    const value = readInputValue(input);
-    return value.decorated ? value.text === draft : isExactSubmittedMatch(value.text, draft);
+  function editorBlock(node: Node, selector: string): node is Element {
+    if (!isElement(node) || !node.matches(selector)) return false;
+    if (node.matches('[hidden], [inert], [aria-hidden="true" i], [contenteditable]')) return false;
+    const style = win.getComputedStyle?.(node);
+    return (
+      style?.display !== 'none' &&
+      style?.visibility !== 'hidden' &&
+      style?.visibility !== 'collapse' &&
+      style?.contentVisibility !== 'hidden' &&
+      style?.opacity !== '0'
+    );
   }
+
+  function claudeParagraphText(paragraph: Element): string | null {
+    const first = paragraph.firstChild;
+    if (!first) return null;
+    const rest = first.nextSibling;
+    if (!rest) {
+      if (isTextNode(first)) return first.data;
+      return editorBlock(first, 'br') ? '' : null;
+    }
+
+    // Claude wraps the leading > of a quoted line in its own inline marker.
+    if (
+      !isElement(first) ||
+      !first.matches('span[data-quote-mark]') ||
+      first.attributes.length !== 1 ||
+      first.childNodes.length !== 1 ||
+      !isTextNode(first.firstChild) ||
+      first.firstChild.data !== '>' ||
+      !isTextNode(rest) ||
+      rest.nextSibling
+    )
+      return null;
+    const style = win.getComputedStyle?.(first);
+    if (
+      style?.display !== 'inline' ||
+      style.visibility !== 'visible' ||
+      style.contentVisibility !== 'visible' ||
+      style.opacity !== '1'
+    )
+      return null;
+    return first.firstChild.data + rest.data;
+  }
+
+  // Claude can leave whole groups of paragraphs out of innerText when they
+  // scroll out of view. Each paragraph must still account for exactly one line.
+  function claudeEditorText(input: Element): string | null {
+    if (
+      !input.matches(
+        'div.tiptap.ProseMirror[data-composer-editor][data-text-editor][contenteditable="true"]',
+      )
+    )
+      return null;
+    const lines: string[] = [];
+    for (const group of input.childNodes) {
+      if (!editorBlock(group, 'div[data-stretch]') || !group.hasChildNodes()) return null;
+      for (const paragraph of group.childNodes) {
+        if (!editorBlock(paragraph, 'p[data-line]')) return null;
+        const line = claudeParagraphText(paragraph);
+        if (line === null || /[\r\n]/.test(line)) return null;
+        lines.push(line);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  function hasClaudeGroups(input: Element): boolean {
+    if (provider !== CLAUDE_ID) return false;
+    if (input.querySelector('[data-stretch]')) return true;
+    // A mix of plain blocks and paragraphs must never fall back to innerText.
+    return (
+      Boolean(input.querySelector('p')) &&
+      ![...input.childNodes].every(node => isElement(node) && node.localName === 'p')
+    );
+  }
+
+  function readInputValue(input: Element): string | null {
+    if (isHTMLTextAreaElement(input)) return input.value;
+    if (hasClaudeGroups(input)) return claudeEditorText(input);
+    const rendered = getElementInnerText(input);
+    return decoratedChatGPTLink(input, rendered) ?? rendered;
+  }
+
+  function editorMatches(input: Element, value: string): boolean {
+    if (isHTMLTextAreaElement(input)) return input.value === value;
+    if (hasClaudeGroups(input)) return claudeEditorText(input) === value;
+    if (provider === CHATGPT_ID) {
+      const decorated = decoratedChatGPTLink(input, getElementInnerText(input));
+      if (decorated !== null) return decorated === value;
+    }
+    // A paragraph margin can look like an extra blank line in innerText.
+    // Count the blocks first so a dropped blank paragraph cannot pass the check.
+    const blocks = [...input.childNodes];
+    const rendered =
+      blocks.length && blocks.every(node => isElement(node) && node.localName === 'p')
+        ? [...input.children]
+            .map(block => {
+              if (!block.firstElementChild) return block.textContent;
+              if (block.childNodes.length === 1 && block.firstElementChild.localName === 'br')
+                return '';
+              return getElementInnerText(block);
+            })
+            .join('\n')
+        : getElementInnerText(input);
+    // Chromium uses nonbreaking spaces to preserve runs in contenteditable.
+    return rendered === value || rendered.replace(/\u00a0/g, ' ') === value.replace(/\u00a0/g, ' ');
+  }
+
+  const editorRefusal =
+    'The editor couldn’t take the full message. Try fewer lines or send it in parts.';
+  const unreadableDraft =
+    'Just Chat can’t read Claude’s draft. Open Original view, copy what you need, then clear the message box and try again.';
 
   async function send(value: string, expiresAt: number, expectedRouteKey?: string): Promise<void> {
     const startRoute = firstNonEmpty(
@@ -2865,7 +3039,54 @@ export function createAdapter(
     if (!privateState().verified) throw new Error('Private mode is not verified.');
     const initialLimit = usageLimit();
     if (initialLimit) throw new Error(initialLimit);
-    fill(value);
+    const original = composer();
+    if (!original) throw new Error('Just Chat couldn’t find the message box.');
+    const previous = readInputValue(original);
+    if (previous === null) throw new Error(unreadableDraft);
+    const editorState = (): string => {
+      if (isHTMLTextAreaElement(original)) return original.value;
+      // Claude can hide changes above the rendered tail. Compare the markup
+      // only to detect later edits, never to reconstruct the message.
+      return provider === CLAUDE_ID ? original.innerHTML : text(original);
+    };
+    let inserted = '';
+    const checkDeadline = (): void => {
+      if (Date.now() >= expiresAt)
+        throw new Error('The editor took too long. Try fewer lines or send your message in parts.');
+    };
+    checkDeadline();
+    let button: Element;
+    try {
+      fill(value);
+      inserted = editorState();
+      button = await readyToSend(value, routeStillMatches, checkDeadline, input => {
+        if (input !== original || editorState() !== inserted || hasClaudeGroups(input))
+          return false;
+        fill(value, true);
+        inserted = editorState();
+        return true;
+      });
+    } catch (error: unknown) {
+      // Undo only the text we inserted, never a later edit in Original view.
+      if (routeStillMatches() && privateState().verified && original === composer()) {
+        const current = editorState();
+        if (current && current === inserted) fill(previous);
+        else if (readInputValue(original) === null)
+          throw new Error(unreadableDraft, { cause: error });
+      }
+      throw error;
+    }
+    allowedFirstPromptOnRoute = { routeKey: startRoute, text: value };
+    clickElement(button);
+  }
+
+  async function readyToSend(
+    value: string,
+    routeStillMatches: () => boolean,
+    checkDeadline: () => void,
+    tryPaste: (input: Element) => boolean,
+  ): Promise<Element> {
+    checkDeadline();
     if (!routeStillMatches()) {
       throw new Error('The conversation changed before your message was sent.');
     }
@@ -2885,6 +3106,7 @@ export function createAdapter(
     let button: Element | undefined;
     let input: Element | undefined;
     for (let attempt = 0; attempt < 20; attempt++) {
+      checkDeadline();
       if (!routeStillMatches()) {
         throw new Error('The conversation changed before your message was sent.');
       }
@@ -2903,9 +3125,8 @@ export function createAdapter(
         (provider === CLAUDE_ID || provider === CHATGPT_ID) &&
         !editorMatches(input, value) &&
         !generating() &&
-        Date.now() < expiresAt
+        tryPaste(input)
       ) {
-        fill(value, true);
         await new Promise(resolve => setTimeout(resolve, 50));
         continue;
       }
@@ -2932,13 +3153,11 @@ export function createAdapter(
     if (!privateState().verified || generating() || !input || input !== composer()) {
       throw new Error('The private chat isn’t ready. Try sending again.');
     }
-    if (!editorMatches(input, value)) {
-      throw new Error('The chat changed your draft, so it wasn’t sent. Try again.');
-    }
-    if (!button) throw new Error('The private chat isn’t ready. Try sending again.');
-    if (Date.now() >= expiresAt) throw new Error('The message wasn’t sent. Try again.');
-    allowedFirstPromptOnRoute = { routeKey: startRoute, text: value };
-    clickElement(button);
+    if (!editorMatches(input, value)) throw new Error(editorRefusal);
+    if (!button)
+      throw new Error('Send is unavailable. Try a shorter message or check Original view.');
+    checkDeadline();
+    return button;
   }
 
   function fill(value: string, paste = false): boolean {
@@ -2962,17 +3181,18 @@ export function createAdapter(
       selection?.removeAllRanges();
       selection?.addRange(range);
       if (paste) {
+        if (!win.DataTransfer || !win.ClipboardEvent) return false;
         // The editor needs the new selection before its paste handler runs.
         const EventCtor = win.Event ?? Event;
         doc.dispatchEvent(new EventCtor('selectionchange'));
-        const clipboardData = new DataTransfer();
+        const clipboardData = new win.DataTransfer();
         clipboardData.setData('text/plain', value);
         return !input.dispatchEvent(
-          new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+          new win.ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
         );
       }
       if (!tryInsertTextCommand(doc, value)) {
-        throw new Error('The provider could not accept this draft.');
+        throw new Error(editorRefusal);
       }
     }
     return true;
@@ -3072,6 +3292,7 @@ export function createAdapter(
     composer,
     fileCard,
     fileCardInfo,
+    fileControl,
     activityRoots,
     claudeStatus,
     claudeActivity,

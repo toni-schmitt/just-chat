@@ -1,4 +1,5 @@
 import { answerTags, sourceURL, type AnswerFormatNode } from '../shared/answer-format.ts';
+import { continuationLabel, draftLimit, savedContext } from '../shared/continuation.ts';
 import { CLAUDE_ID, type ConversationId } from '../shared/ids.ts';
 import { type JustChatInvoke } from '../shared/ipc.ts';
 import {
@@ -201,6 +202,23 @@ function patchBody(current: ChildNode, next: ChildNode): void {
   while (current.childNodes.length > children.length) current.lastChild?.remove();
 }
 
+export function continuationDivider(
+  messages: readonly ChatMessage[],
+  index: number,
+  count: number,
+): HTMLElement {
+  const label = continuationLabel(count);
+  if (!count || count > index) return createEl('p', 'chat-boundary', label);
+  const divider = createEl('details', 'chat-boundary');
+  const preview = createEl('pre', 'saved-preview');
+  preview.tabIndex = 0;
+  divider.append(createEl('summary', '', label), preview);
+  divider.ontoggle = () => {
+    preview.textContent = divider.open ? savedContext(messages.slice(0, index), count) : '';
+  };
+  return divider;
+}
+
 export function chatPage(): string {
   return `<section class="unified-chat">
     <div class="chat-scroll"><div class="chat-thread"></div>
@@ -213,8 +231,14 @@ export function chatPage(): string {
     </div>
     <span class="chat-sr" id="reply-state" role="status"></span>
     <div class="chat-bottom"><p id="chat-status" role="status"></p><button type="button" class="chat-link" id="edit-missing" hidden>Edit message</button><button type="button" class="chat-link" id="recover-chat" hidden>Open provider setup</button>
+    <div class="saved-context" hidden>
+      <label>Include saved messages <select id="context-count" aria-describedby="context-note"></select></label>
+      <span id="context-note"></span>
+      <details hidden><summary>Review text added before your message</summary><pre class="saved-preview" tabindex="0"></pre></details>
+    </div>
+    <p id="draft-limit" role="status"></p>
     <div class="composer-menu" role="menu" hidden></div>
-    <form class="chat-composer"><textarea id="chat-draft" rows="2" aria-label="Message"></textarea><div class="composer-bar"><button class="send-chat" type="submit" aria-label="Send message" title="Send message">↑</button><div class="composer-controls" hidden></div></div></form></div>
+    <form class="chat-composer"><textarea id="chat-draft" rows="2" aria-label="Message" aria-describedby="chat-status draft-limit"></textarea><div class="composer-bar"><button class="send-chat" type="submit" aria-label="Send message" title="Send message">↑</button><div class="composer-controls" hidden></div></div></form></div>
     </section>`;
 }
 
@@ -247,7 +271,7 @@ interface ChatProblem {
 }
 
 // The last request can fail while the current page is still ready for a retry.
-export function providerReady(chat: CurrentSessionState): boolean {
+function providerReady(chat: CurrentSessionState): boolean {
   return (
     chat.verified && !chat.loading && (!chat.providerIssue || chat.providerIssue === 'connection')
   );
@@ -310,7 +334,8 @@ export function createChat(
   ) => void,
 ): ChatController {
   let draft = '';
-  let prepared = false;
+  let contextCount = 0;
+  let preview = '';
   let currentId: ConversationId | null = null;
   let sessionId = '';
   let pending = false;
@@ -709,15 +734,17 @@ export function createChat(
       return;
     }
 
+    // A late restore can reconnect this composer to its saved record while the user types.
+    currentId = chat.id;
     if (sessionId !== chat.sessionId) {
       thread.replaceChildren();
       rendered = [];
       scroll.scrollTop = 0;
       sessionId = chat.sessionId;
-      currentId = chat.id;
       draft = '';
       pending = false;
-      prepared = false;
+      contextCount = 0;
+      preview = '';
       lastTurn = '';
       quietAt = 0;
       waitingAt = 0;
@@ -739,10 +766,6 @@ export function createChat(
       stopReplyClock();
       stopActivity(false);
       activities.clear();
-    }
-    if (chat.preparedPrefix && !prepared) {
-      draft = chat.preparedPrefix + draft;
-      prepared = true;
     }
 
     if (root !== mounted) {
@@ -819,6 +842,7 @@ export function createChat(
         const sent = draft;
         const id = currentId;
         const session = sessionId;
+        const included = contextCount;
         echoIndex = chat.messages.length;
         echo = !(chat.missingMessage === sent && chat.messages.at(-1)?.content === sent)
           ? { role: 'user', content: sent }
@@ -833,12 +857,19 @@ export function createChat(
         update(chat, provider);
         void (async () => {
           try {
-            await window.justChat.invoke('send', { id, text: sent });
+            await window.justChat.invoke('send', {
+              id,
+              text: sent,
+              ...(included ? { context: { sessionId: session, count: included } } : {}),
+            });
           } catch (error: unknown) {
             if (session === sessionId) {
               echo = null;
-              if (draft) failedText = sent;
-              else restore(sent);
+              if (draft) {
+                failedText = sent;
+                contextCount = 0;
+                preview = '';
+              } else restore(sent);
               const msg = error instanceof Error ? error.message : String(error);
               restored = msg.replace(/^Error invoking remote method '[^']+': Error: /, '');
             }
@@ -889,10 +920,34 @@ export function createChat(
     let newestPrompt: HTMLElement | undefined;
     let contentChanged = false;
     const didContentChange = (): boolean => contentChanged;
-    const turns = [...thread.children].filter(
-      (node): node is HTMLElement =>
-        node instanceof HTMLElement && node.classList.contains('chat-turn'),
-    );
+    const turns = [...thread.querySelectorAll<HTMLElement>('.chat-turn')];
+    let saved = thread.querySelector('.saved-copy');
+    if (chat.baselineCount && !saved) {
+      saved = createEl('details', 'saved-copy');
+      saved.append(
+        createEl(
+          'summary',
+          '',
+          `Saved on this device · ${String(chat.baselineCount)} ${chat.baselineCount === 1 ? 'message' : 'messages'}`,
+        ),
+      );
+      thread.append(saved, createEl('p', 'chat-boundary', `New chat with ${provider.name}`));
+    }
+    const first = chat.messages[chat.baselineCount];
+    if (
+      saved &&
+      first?.role === 'user' &&
+      first.includedMessages !== undefined &&
+      saved.nextElementSibling?.getAttribute('data-included') !== String(first.includedMessages)
+    ) {
+      const divider = continuationDivider(
+        chat.messages,
+        chat.baselineCount,
+        first.includedMessages,
+      );
+      divider.dataset['included'] = String(first.includedMessages);
+      saved.nextElementSibling?.replaceWith(divider);
+    }
     if (chat.messages.length > echoIndex || chat.missingMessage || chat.deliveryIssue) echo = null;
     const displayed = echo ? [...chat.messages, echo] : chat.messages;
     if (!displayed.length) {
@@ -1016,10 +1071,16 @@ export function createChat(
           }
         } else {
           if (previous) previous.replaceWith(turn);
-          else thread.append(turn);
+          else if (saved && i < activeChat.baselineCount) {
+            if (message.role === 'user' && message.includedMessages !== undefined) {
+              saved.append(continuationDivider(activeChat.messages, i, message.includedMessages));
+            }
+            saved.append(turn);
+          } else thread.append(turn);
           turns[i] = turn;
         }
-        if (i >= previousCount && message.role === 'user') newestPrompt = turns[i];
+        if (i >= Math.max(previousCount, activeChat.baselineCount) && message.role === 'user')
+          newestPrompt = turns[i];
         rendered[i] = signature;
       });
       for (const turn of turns.splice(displayed.length)) turn.remove();
@@ -1059,7 +1120,7 @@ export function createChat(
       emptyEl.hidden = Boolean(pending || chat.sending || chat.missingMessage);
     }
 
-    const last = chat.messages.at(-1);
+    const last = chat.messages.length > chat.baselineCount ? chat.messages.at(-1) : undefined;
     const signature = JSON.stringify([chat.count, last?.content]);
     const now = Date.now();
     // The provider may replace both the privacy indicator and the stop button
@@ -1095,8 +1156,7 @@ export function createChat(
       waitingAt = 0;
       quietAt = 0;
     }
-    const waiting =
-      !limited && waitingAt > 0 && (!chat.resumed || (chat.contextReady && !chat.preparedPrefix));
+    const waiting = !limited && waitingAt > 0;
     const stalled =
       waiting && !chat.generating && !chat.sending && !pending && now >= waitingAt + 90000;
     const busy =
@@ -1187,13 +1247,11 @@ export function createChat(
                 ? 'Open provider setup to check private mode.'
                 : composerLost
                   ? 'Just Chat couldn’t find the message box. Open provider setup to check.'
-                  : chat.needsContext
-                    ? 'Add your saved messages to continue.'
-                    : !busy && !chat.composerReady && !displayed.length
-                      ? 'Opening the message box…'
-                      : stalled
-                        ? 'No reply yet.'
-                        : ''));
+                  : !busy && !chat.composerReady && chat.count === chat.baselineCount
+                    ? 'Opening the message box…'
+                    : stalled
+                      ? 'No reply yet.'
+                      : ''));
     const statusEl = root.querySelector('#chat-status');
     if (statusEl instanceof HTMLElement) {
       statusEl.textContent = statusText;
@@ -1205,6 +1263,7 @@ export function createChat(
     input.placeholder = `Message ${provider.name}…`;
     if (input.value !== draft) input.value = draft;
     renderControls(root, separate);
+    updateContext(root, chat, currentProvider);
     syncSend();
     let effectiveAtBottom = atBottom;
     if (wasSeparate && !separate && savedScroll && !root.closest('[hidden]')) {
@@ -1230,10 +1289,68 @@ export function createChat(
     }
   }
 
+  function updateContext(
+    root: HTMLElement,
+    session: CurrentSessionState,
+    service: ProviderConfig,
+  ): void {
+    const scope = root.querySelector('.saved-context');
+    const select = scope?.querySelector('select');
+    const details = scope?.querySelector('details');
+    const text = details?.querySelector('pre');
+    const note = scope?.querySelector('#context-note');
+    if (!(scope instanceof HTMLElement) || !select || !details || !text || !note) return;
+    const total = session.baselineCount;
+    const retryContinuation = session.retryKind === 'continuation';
+    scope.hidden = !total || (session.count > total && !retryContinuation);
+    if (scope.hidden) {
+      contextCount = 0;
+      preview = '';
+      text.textContent = '';
+      details.open = false;
+      return;
+    }
+    const choiceId = session.sessionId + (retryContinuation ? '/retry' : '');
+    if (select.dataset['session'] !== choiceId) {
+      select.dataset['session'] = choiceId;
+      if (retryContinuation) {
+        contextCount = 0;
+        preview = '';
+      }
+      select.replaceChildren(new Option('None', '0'));
+      if (total > 1) select.add(new Option('Last message', '1'));
+      for (const n of [2, 10, 50, 100]) {
+        if (n < total) select.add(new Option(`Last ${String(n)}`, String(n)));
+      }
+      select.add(new Option(total === 1 ? 'One message' : `All ${String(total)}`, String(total)));
+      details.open = false;
+      select.onchange = () => {
+        contextCount = Number(select.value);
+        preview = savedContext(session.messages.slice(0, total), contextCount);
+        details.open = contextCount > 0;
+        updateContext(root, session, service);
+        syncSend();
+      };
+    }
+    select.value = String(contextCount);
+    select.disabled = pending || session.sending;
+    details.hidden = !contextCount;
+    if (text.textContent !== preview) text.textContent = preview;
+    note.textContent = contextCount
+      ? 'Only text is included. Files, formatting and interactive controls are left out.'
+      : `${service.name} starts with an empty chat. Only your new message will be sent.`;
+  }
+
   function syncSend(): void {
     if (!mounted || !chat) return;
     const editMissingEl = mounted.querySelector('#edit-missing');
     if (editMissingEl) editMissingEl.textContent = draft ? 'Copy message' : 'Edit message';
+    const replacing =
+      chat.retryKind === 'continuation' ||
+      (chat.retryKind === 'message' && draft === chat.missingMessage);
+    const issue = draftLimit(chat.messages, draft, preview.length, replacing);
+    const warning = mounted.querySelector('#draft-limit');
+    if (warning && warning.textContent !== issue) warning.textContent = issue;
     const sendBtn = mounted.querySelector('.send-chat');
     if (sendBtn instanceof HTMLButtonElement) {
       sendBtn.disabled =
@@ -1243,7 +1360,7 @@ export function createChat(
         chat.generating ||
         !providerReady(chat) ||
         !chat.composerReady ||
-        chat.needsContext ||
+        Boolean(issue) ||
         !draft.trim() ||
         isSeparatePanel(chat.panel);
     }
