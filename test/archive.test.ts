@@ -533,6 +533,22 @@ void test('continuation quotes the chosen text, leaving the editable question an
   assert.equal(merged.length, 5);
   assert.deepEqual(merged[2], { role: 'user', content: question, includedMessages: 2 });
   assert.equal(merged[4]?.content, text);
+  const formatted = mergeSnapshot(
+    record.messages,
+    [{ role: 'user', content: text.replace(/^> /gm, '') }],
+    { count: 2, text, question },
+  );
+  assert.deepEqual(formatted[2], merged[2]);
+  const unrelated = mergeSnapshot(
+    record.messages,
+    [{ role: 'user', content: 'Different question' }],
+    { count: 2, text, question },
+  );
+  assert.deepEqual(unrelated[2], {
+    role: 'user',
+    content: 'Different question',
+    includedMessages: 0,
+  });
   assert.deepEqual(mergeSnapshot(record.messages, [{ role: 'user', content: question }])[2], {
     role: 'user',
     content: question,

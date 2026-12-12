@@ -153,7 +153,7 @@ export function mergeSnapshot(
   const messages = validateMessages(snapshot, false);
   const first = messages[0];
   if (baseline.length && first?.role === 'user') {
-    if (continuation && isExactSubmittedMatch(first.content, continuation.text)) {
+    if (continuation && matchesSubmittedText(first.content, continuation.text)) {
       first.content = continuation.question;
       first.includedMessages = continuation.count;
     } else {
