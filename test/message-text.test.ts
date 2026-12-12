@@ -240,21 +240,42 @@ void test('Gemini can collapse prose list indentation only when every item and t
   }
 });
 
-void test('a header alone cannot confirm list items in a saved user message', () => {
-  for (const marker of ['*', '+', '-', '1)', '3.']) {
-    const saved = [{ role: 'user', content: marker + ' Banana' }] as const;
-    const question = 'Which fruit?';
-    const continuation = { text: savedContext(saved, 1) + question, count: 1, question };
-    const content = 'Earlier conversation (quoted for context)';
-    const rows = [{ role: 'user' as const, turnKey: 'first', content }];
-    const submitted = new Map<string, string>();
-    restoreSubmittedText(rows, submitted, continuation, [], [], continuation);
-    assert.equal(submitted.size, 0, marker);
-    assert.deepEqual(mergeSnapshot(saved, rows, continuation).at(-1), {
-      role: 'user',
-      content,
-      includedMessages: 0,
-    });
+void test('a header alone can restore quoted prose but cannot confirm lists at any quote depth', () => {
+  const lists = [
+    '* Banana',
+    '+ Banana',
+    '- Banana',
+    '1) Banana',
+    '3. Banana',
+    '> * Banana',
+    '>> 1. Banana',
+    'Bananas\n> - Yellow',
+    '> > + Banana',
+    '  >\t>2)\tBanana',
+  ];
+  const prose = ['Use npm.', '> Use npm.', '>> Plain text', 'Notes\n> 1.5 kg of fruit'];
+  for (const role of ['user', 'assistant'] as const) {
+    for (const value of [...lists, ...prose]) {
+      const saved = [{ role, content: value }];
+      const question = 'Which fruit?';
+      const continuation = { text: savedContext(saved, 1) + question, count: 1, question };
+      for (const content of ['Earlier conversation (quoted for context)', continuation.text]) {
+        const rows = [{ role: 'user' as const, turnKey: 'first', content }];
+        const submitted = new Map<string, string>();
+        restoreSubmittedText(rows, submitted, continuation, [], [], continuation);
+        const verified = content === continuation.text || prose.includes(value);
+        assert.equal(submitted.get('first'), verified ? continuation.text : undefined, value);
+        assert.deepEqual(
+          mergeSnapshot(saved, rows, continuation).at(-1),
+          {
+            role: 'user',
+            content: verified ? question : content,
+            includedMessages: verified ? 1 : 0,
+          },
+          value,
+        );
+      }
+    }
   }
 });
 
