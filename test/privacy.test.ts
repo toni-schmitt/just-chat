@@ -434,6 +434,31 @@ void test('a prompt appended after the previous reply identifies a fast repeat',
   assert.deepEqual(page.messages(true), turns);
 });
 
+void test('Claude tracks a formatted repeat sent directly in Original view', async () => {
+  const { document, window } = parseHTML(`<html><body>
+    <header><h1>Incognito chat</h1></header>
+    <div contenteditable="true" role="textbox" class="tiptap ProseMirror" data-composer-editor data-text-editor>
+      <div data-stretch><p data-line><strong>Same question</strong></p></div>
+    </div>
+    <div id="thread"></div></body></html>`);
+  const thread = document.querySelector('#thread');
+  assert.ok(thread);
+  const exchange =
+    '<div data-message-author-role="user">Same question</div><div data-message-author-role="assistant">Same answer</div>';
+  thread.innerHTML = exchange;
+  const page = createAdapter(CLAUDE_ID, document, adapterWindow(window));
+  const first = page.messages(true);
+  // The app may not replace an unreadable draft. The user can still send it directly.
+  await assert.rejects(page.send('Replace', Date.now() + 30000), /Original view/);
+  page.observeSend();
+  thread.innerHTML = exchange;
+  const stop = document.createElement('button');
+  stop.setAttribute('aria-label', 'Stop generating');
+  document.body.append(stop);
+  const repeated = page.messages(true);
+  assert.equal(mergeSessionMessages(first, repeated).length, 4);
+});
+
 void test('ChatGPT combines streamed blocks and detects their HTML file action', () => {
   const { document, window } = parseHTML(`<article data-turn-id="answer-1">
     <div data-message-author-role="assistant" data-message-id="stream-1"><div class="markdown"><p>Explore the gestures.</p></div></div>

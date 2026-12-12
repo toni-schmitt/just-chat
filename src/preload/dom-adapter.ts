@@ -613,7 +613,11 @@ export function createAdapter(
   function observeSend(): void {
     const input = composer();
     if (!input) return;
-    const text = isHTMLTextAreaElement(input) ? input.value : readInputValue(input)?.trim();
+    // A native send can contain formatting. Its visible text helps identify
+    // repeated turns, but never authorizes a click from the unified composer.
+    const text = isHTMLTextAreaElement(input)
+      ? input.value
+      : (readInputValue(input) ?? getElementInnerText(input)).trim();
     if (!text || generating()) return;
     const nodes = messageNodes();
     // Only the next delivery window can belong to this gesture.
