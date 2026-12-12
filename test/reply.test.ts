@@ -127,12 +127,46 @@ void test('reconnecting with Stop still visible resumes progress but needs new t
     assert.equal(reply.writing, true, provider);
     assert.equal(reply.recovery, '', provider);
     reply.observe(idle);
+    assert.ok(reply.writing, provider);
+    assert.equal(reply.recovery, '', provider);
+    t.mock.timers.tick(1000);
+    reply.observe(writing);
+    reply.observe(idle);
+    t.mock.timers.tick(1200);
+    assert.ok(reply.writing, provider);
     t.mock.timers.tick(5000);
     assert.equal(reply.status, 'interrupted', provider);
     assert.equal(reply.recovery, question.content, provider);
-    assert.deepEqual(notifications, [], provider);
+    assert.deepEqual(notifications, [false], provider);
     reply.snapshot(partial, [question, answer('First and last')]);
     t.mock.timers.tick(5000);
+    assert.equal(reply.status, 'complete', provider);
+    assert.deepEqual(notifications, [false, true], provider);
+  }
+});
+
+void test('late text after reconnect keeps controls locked until the last line settles', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const provider of PROVIDER_IDS) {
+    const notifications: boolean[] = [];
+    const reply = new Reply(provider, notify => {
+      notifications.push(notify);
+    });
+    const partial = [question, answer('Partial')];
+    reply.begin(question.content);
+    reply.observe(writing);
+    reply.snapshot([], partial);
+    reply.observe({ ...writing, interruption: 'page', pageIssue: 'offline' });
+    reply.observe(writing);
+    reply.observe(idle);
+    t.mock.timers.tick(1200);
+    assert.ok(reply.writing, provider);
+    assert.equal(reply.recovery, '', provider);
+    reply.snapshot(partial, [question, answer('Partial and final')]);
+    t.mock.timers.tick(1000);
+    assert.ok(reply.writing, provider);
+    assert.deepEqual(notifications, [], provider);
+    t.mock.timers.tick(1500);
     assert.equal(reply.status, 'complete', provider);
     assert.deepEqual(notifications, [true], provider);
   }

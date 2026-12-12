@@ -28,7 +28,7 @@ export class Reply {
     if (this.outcome !== 'offline') return this.outcome;
     // On reconnect the provider may still be writing. Show progress, but keep
     // the interruption if generation ends without another line.
-    return this.active && !this.interrupted ? '' : 'interrupted';
+    return !this.interrupted && (this.active || this.settling) ? '' : 'interrupted';
   }
 
   get writing(): boolean {
@@ -77,6 +77,7 @@ export class Reply {
     if (state.stopped) this.stopRequested = true;
     if (state.generating === undefined) return;
     this.stopKey = state.verified ? (state.stopKey ?? '') : '';
+    const wasWriting = this.writing;
     this.interrupted = state.interruption !== undefined;
     const wasActive = this.active;
     this.active = state.generating;
@@ -88,7 +89,8 @@ export class Reply {
     } else if (
       // A page-wide connection problem says nothing about an answer already received.
       (state.interruption === 'reply' && this.status === 'complete') ||
-      (this.interrupted && (this.writing || wasActive || (this.prompt && !this.status)))
+      (this.interrupted &&
+        (wasActive || this.settling || (!this.status && (this.active || this.prompt))))
     ) {
       this.cancel();
       this.outcome =
@@ -99,10 +101,10 @@ export class Reply {
           : 'interrupted';
     } else if (this.active && !wasActive && !this.interrupted) {
       this.cancel();
-      this.outcome = '';
+      if (this.outcome !== 'offline') this.outcome = '';
     } else if (
       !this.active &&
-      !this.status &&
+      (wasWriting || !this.status) &&
       (wasActive ||
         (state.emptyReply &&
           !this.awaitingPrompt &&
@@ -167,6 +169,11 @@ export class Reply {
     this.cancel();
     this.settling = setTimeout(() => {
       this.settling = undefined;
+      if (this.outcome === 'offline') {
+        this.outcome = 'interrupted';
+        this.changed(false);
+        return;
+      }
       this.outcome = this.hasAnswer ? 'complete' : this.prompt ? 'empty' : '';
       this.changed(this.sawGeneration && this.status === 'complete');
       this.sawGeneration = false;
