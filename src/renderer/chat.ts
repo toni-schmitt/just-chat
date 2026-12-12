@@ -271,7 +271,6 @@ export function createChat(invoke: JustChatInvoke): ChatController {
   let controlBusy = false;
   let menuSeq = 0;
   let controlsSig = '';
-  let pendingControlFocus: ComposerControlKind | '' = '';
   let wasSeparate = false;
   let savedScroll: { readonly top: number; readonly atBottom: boolean } | null = null;
   let lastControls: ComposerControl[] = [];
@@ -522,12 +521,11 @@ export function createChat(invoke: JustChatInvoke): ChatController {
   async function chooseControl(
     kind: ComposerControlKind,
     label: string,
-    restoreTriggerFocus?: ComposerControlKind,
+    triggerKind: ComposerControlKind = kind,
   ): Promise<void> {
     const id = currentId;
     const session = sessionId;
     if (!id) return;
-    pendingControlFocus = restoreTriggerFocus ?? '';
     controlNotice = '';
     closeControlMenu();
     controlBusy = true;
@@ -549,13 +547,11 @@ export function createChat(invoke: JustChatInvoke): ChatController {
         controlBusy = false;
         controlsSig = '';
         if (chat && provider) update(chat, provider);
-        if (pendingControlFocus) {
+        if (document.activeElement === document.body) {
           const trigger = mounted?.querySelector(
-            `.composer-pill[data-control-kind="${pendingControlFocus}"]:not(:disabled)`,
+            `.composer-pill[data-control-kind="${triggerKind}"]:not(:disabled)`,
           );
-          pendingControlFocus = '';
-          if (trigger instanceof HTMLElement && document.activeElement === document.body)
-            trigger.focus();
+          if (trigger instanceof HTMLElement) trigger.focus();
         }
       }
     }
@@ -738,7 +734,6 @@ export function createChat(invoke: JustChatInvoke): ChatController {
       controlNotice = '';
       controlBusy = false;
       controlsSig = '';
-      pendingControlFocus = '';
       wasSeparate = false;
       savedScroll = null;
       stopReplyClock();

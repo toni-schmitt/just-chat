@@ -1305,7 +1305,11 @@ async function checkComposerControlsAndLimits(
   );
   await evalVoid(guest, "document.querySelector('#jc-controls-fixture').dataset.refuse = 'true'");
   await openMenu();
-  await evalVoid(shell, `document.querySelector('.composer-option[aria-checked="false"]').click()`);
+  await evalVoid(
+    shell,
+    `document.querySelector('.composer-option[aria-checked="false"]').click();
+     document.querySelector('#chat-draft').focus()`,
+  );
   await until(
     () =>
       evalBool(
@@ -1313,6 +1317,10 @@ async function checkComposerControlsAndLimits(
         `document.querySelector('#chat-status').textContent.includes(${JSON.stringify(spec.models[1])}) && document.querySelector('#chat-status').textContent.includes('Original view')`,
       ),
     `${provider} names a refused choice and how to recover`,
+  );
+  assert.ok(
+    await evalBool(shell, "document.activeElement === document.querySelector('#chat-draft')"),
+    `${provider} leaves focus in the draft when the user moved there during the choice`,
   );
   await evalVoid(guest, "delete document.querySelector('#jc-controls-fixture').dataset.refuse");
   await openMenu();
@@ -1330,15 +1338,19 @@ async function checkComposerControlsAndLimits(
   }
   await evalVoid(
     shell,
-    `[...document.querySelectorAll('.composer-option')].find(b => b.textContent.includes(${JSON.stringify(spec.models[1])})).click()`,
+    `(() => {
+      const item = document.querySelector('.composer-option[aria-checked="false"]');
+      item.focus();
+      item.click();
+    })()`,
   );
   await until(
     () =>
       evalBool(
         shell,
-        `document.querySelector('.composer-pill[data-control-kind="model"] .composer-pill-label')?.textContent === ${JSON.stringify(spec.models[1])}`,
+        `${modelButton}.textContent === ${JSON.stringify(spec.models[1])} && document.activeElement === ${modelButton}`,
       ),
-    `${provider} updates unified model pill after selection`,
+    `${provider} returns focus to the updated model button after a menu choice`,
   );
   assert.equal(
     await evalString(shell, "document.querySelector('#chat-status').textContent"),
@@ -1356,17 +1368,15 @@ async function checkComposerControlsAndLimits(
 
   // Switch effort (toggle for Mistral, menu for Claude/ChatGPT)
   if (spec.effortKind === 'toggle') {
-    await evalVoid(
-      shell,
-      `${modelButton}.click(); document.querySelector('.composer-pill[data-control-kind="effort"]').click()`,
-    );
+    const toggle = `document.querySelector('.composer-pill[data-control-kind="effort"]')`;
+    await evalVoid(shell, `${modelButton}.click(); ${toggle}.focus(); ${toggle}.click()`);
     await until(
       () =>
         evalBool(
           shell,
-          "document.querySelector('.composer-pill[data-control-kind=\"effort\"]')?.getAttribute('aria-pressed') === 'true'",
+          `${toggle}.getAttribute('aria-pressed') === 'true' && document.activeElement === ${toggle}`,
         ),
-      `${provider} waits for the model popup to close before toggling effort`,
+      `${provider} waits for the model popup to close and restores focus to the effort toggle`,
     );
     assert.equal(
       await evalString(
