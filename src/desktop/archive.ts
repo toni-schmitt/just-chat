@@ -91,7 +91,7 @@ export function validateMessages(messages: unknown, enforceLimits = true): ChatM
     const message = parsed.data;
     length += message.content.length;
     if (enforceLimits && length > MAX_TEXT) {
-      throw new Error('This conversation exceeds the 2 MB text limit.');
+      throw new Error('This conversation exceeds the limit of 2,000,000 characters.');
     }
     if (message.role === 'user') {
       return {

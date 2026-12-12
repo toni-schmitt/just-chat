@@ -4237,7 +4237,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
             return Promise.resolve({ response: nextDialogResponse, checkboxChecked: false });
           }
           assert.equal(options?.message, 'Discard all unsaved text?');
-          assert.match(options.detail ?? '', /2 MB local archive limit/);
+          assert.match(options.detail ?? '', /2,000 messages or 2,000,000 characters/);
           return Promise.resolve({ response: nextDialogResponse, checkboxChecked: false });
         };
         try {
@@ -4269,7 +4269,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           dialogCallCount = 0;
           await assert.rejects(
             () => dispatch('new', { provider: CHATGPT_ID }),
-            /2 MB local archive limit/,
+            /2,000 messages or 2,000,000 characters/,
             'canceling discard dialog keeps unverified oversized chat open',
           );
           assert.equal(dialogCallCount, 1, 'discard dialog was offered even while unverified');
@@ -4304,7 +4304,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           dialogCallCount = 0;
           await assert.rejects(
             () => dispatch('new', { provider: CHATGPT_ID }),
-            /2 MB local archive limit/,
+            /2,000 messages or 2,000,000 characters/,
             'New Chat still prompts before discarding a virtualized 2 MB overflow',
           );
           assert.equal(dialogCallCount, 1, 'discard dialog was offered for virtualized overflow');
@@ -4428,7 +4428,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           dialogCallCount = 0;
           await assert.rejects(
             dispatch('new', { provider: CHATGPT_ID }),
-            /2 MB local archive limit/,
+            /2,000 messages or 2,000,000 characters/,
           );
           assert.equal(dialogCallCount, 1, 'a previous chat still has unsaved overflow');
           const savedBeforeReload = await archive.get(overflowChatId);

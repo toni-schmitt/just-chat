@@ -932,11 +932,12 @@ function canPromptMessageBox(): boolean {
   return true;
 }
 
+const ARCHIVE_LIMIT_NOTICE = 'A saved chat can hold up to 2,000 messages or 2,000,000 characters.';
+
 async function confirmOrRejectUnsavedClose(
   reason: string | null,
   archiveFull: boolean,
 ): Promise<void> {
-  const limit = 'A chat reached the 2 MB local archive limit.';
   if (win && canPromptMessageBox()) {
     const answer = await dialog.showMessageBox(win, {
       type: 'warning',
@@ -945,13 +946,16 @@ async function confirmOrRejectUnsavedClose(
       cancelId: 0,
       message: 'Discard all unsaved text?',
       detail: archiveFull
-        ? `${limit} Messages already saved will stay in History.`
+        ? `${ARCHIVE_LIMIT_NOTICE} Messages already saved will stay in History.`
         : 'If you leave now, you’ll lose the latest changes. Saved messages will stay in History.',
     });
     if (answer.response === 1) return;
   }
   throw new Error(
-    reason ?? (archiveFull ? limit : 'The conversation was still updating and could not be saved.'),
+    reason ??
+      (archiveFull
+        ? ARCHIVE_LIMIT_NOTICE
+        : 'The conversation was still updating and could not be saved.'),
   );
 }
 
@@ -3907,7 +3911,7 @@ ipcMain.on(IPC_CHANNELS.providerSnapshot, (event, rawValue: unknown) => {
       }
       fail(
         new Error(
-          'This chat reached the 2 MB local archive limit. Earlier saved messages were kept; start a new chat to continue.',
+          `${ARCHIVE_LIMIT_NOTICE} Your saved messages are still in History. Start a new chat to continue.`,
         ),
       );
       return;
@@ -4342,9 +4346,7 @@ const actionHandlers: ActionHandlers = {
     );
     if (issue) throw new Error(issue);
     if (target.archiveLimitReached) {
-      throw new Error(
-        'This chat reached the 2 MB local archive limit. Start a new chat to continue.',
-      );
+      throw new Error(`${ARCHIVE_LIMIT_NOTICE} Start a new chat to continue.`);
     }
     if (!target.sessionMessages.length) {
       target.continuation = count ? { text, question: payload.text, count } : null;

@@ -245,7 +245,10 @@ const chatMessagesSchema: z.ZodType<ChatMessage[]> = z
     for (const msg of messages) {
       totalText += msg.content.length;
       if (totalText > MAX_CONVERSATION_TEXT) {
-        ctx.addIssue({ code: 'custom', message: 'Conversation exceeds the 2 MB text limit.' });
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Conversation exceeds the limit of 2,000,000 characters.',
+        });
         return;
       }
     }

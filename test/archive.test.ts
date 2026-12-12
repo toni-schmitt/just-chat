@@ -490,7 +490,10 @@ void test('path traversal, unknown providers, and invalid message roles are reje
     () => validateMessages([{ role: 'system', content: 'Injected' }]),
     /Invalid message/,
   );
-  assert.throws(() => validateMessages([{ role: 'user', content: 'a'.repeat(2_000_001) }]), /2 MB/);
+  assert.throws(
+    () => validateMessages([{ role: 'user', content: 'a'.repeat(2_000_001) }]),
+    /2,000,000 characters/,
+  );
 });
 
 void test('a corrupt archive file does not hide healthy records', async t => {
@@ -725,7 +728,7 @@ void test('oversized formatting drops cleanly while keeping reply text and live-
   assert.equal(validated.format, undefined);
 });
 
-void test('oversized updates exceeding 2 MB reject without overwriting the committed archive', async () => {
+void test('oversized updates exceeding 2,000,000 characters reject without overwriting the committed archive', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'just-chat-limit-'));
   try {
     const archive = new Archive(dir);
@@ -745,14 +748,14 @@ void test('oversized updates exceeding 2 MB reject without overwriting the commi
           { role: 'user', content: 'Follow-up that fits' },
           { role: 'assistant', content: overflowReply },
         ]),
-      /2 MB text limit/,
+      /2,000,000 characters/,
     );
     const oversizedCopy = structuredClone(record);
     oversizedCopy.messages.push(
       { role: 'user', content: 'Follow-up that fits' },
       { role: 'assistant', content: overflowReply },
     );
-    await assert.rejects(() => archive.save(oversizedCopy), /2 MB text limit/);
+    await assert.rejects(() => archive.save(oversizedCopy), /2,000,000 characters/);
 
     const committed = await archive.get(record.id);
     assert.equal(committed.messages.length, 2);
