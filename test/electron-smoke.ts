@@ -54,6 +54,7 @@ import {
 import { editInlineResult, readInlineResult } from './inline-result.ts';
 import { checkComposerCycle, checkOptionsKeyboard } from './keyboard-check.ts';
 import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
+import { checkChatLayout, checkContinuedChat, checkReadingPosition } from './chat-layout.ts';
 import { checkTranscriptNotices, observeNotices } from './notice-check.ts';
 import { checkProviderOverlay } from './provider-overlays.ts';
 import { checkFileAndDiagram } from './provider-ui.ts';
@@ -1773,7 +1774,7 @@ async function checkFormattedDelivery(
           `
       document.querySelector('#edit-missing').hidden &&
       !document.querySelector('#chat-status').textContent &&
-      [...document.querySelectorAll('.chat-turn.user')].at(-1)?.textContent === ${JSON.stringify(expected.at(-2))}`,
+      [...document.querySelectorAll('.chat-turn.user .transcript-text')].at(-1)?.textContent === ${JSON.stringify(expected.at(-2))}`,
         ),
       `${provider} shows the submitted text without a resend prompt`,
     );
@@ -3585,10 +3586,8 @@ async function useClaudeParagraphs(contents: WebContents, minLines = 60): Promis
   );
 }
 
-async function checkDrafts(
-  provider: ProviderId,
-  { shellContents, archive, dispatch, current, historyView, refresh }: SmokeContext,
-): Promise<void> {
+async function checkDrafts(provider: ProviderId, context: SmokeContext): Promise<void> {
+  const { shellContents, archive, dispatch, current, historyView, refresh } = context;
   const record = newConversation(provider);
   record.title = `Saved conversation for ${provider}`;
   record.messages = Array.from({ length: 400 }, (_, i) => ({
@@ -3670,6 +3669,7 @@ async function checkDrafts(
       .map(m => m.content),
     lists,
   );
+  await checkReadingPosition(context, until);
   await openHistory();
   for (const count of [400, 0, 2]) {
     const saved = (await archive.get(record.id)).messages;
@@ -3688,6 +3688,7 @@ async function checkDrafts(
         ),
       `${provider} separates the local copy from the new chat`,
     );
+    if (count === 400) await checkContinuedChat(context, until);
     const session = current();
     assert.ok(session);
     const { contents } = session;
@@ -4279,6 +4280,11 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   );
   await capture('home.png');
   results.push('Desktop home renders with four native-mode provider choices.');
+  await checkChatLayout(context, until, shellErrors);
+  assert.deepEqual(shellErrors, [], 'chat layout must leave the renderer console clear');
+  results.push(
+    'All four providers passed checks for the dark emblem, mixed text direction, prompt folding, selection, reply progress and steps.',
+  );
   await checkAppearance(win, shellContents, dispatch, capture);
   results.push(
     'Appearance controls persist all three modes, update native chrome, and follow emulated system scheme changes.',
@@ -4309,6 +4315,9 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   }
   for (const provider of PROVIDER_IDS) {
     await checkDrafts(provider, context);
+    results.push(
+      `${provider} kept the reading position through Settings and original answers. The continued chat fit at 980 × 660.`,
+    );
     results.push(
       `${provider} received complete drafts once with all, none or two saved messages. History kept the questions and replies.`,
     );
@@ -5037,12 +5046,23 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         'Return to chat restores Original view',
       );
       await checkBounds();
-      // Opening session options parks the guest, closing restores Original view.
-      await click('#session-status');
-      await until(async () => !(await providerOnscreen()), 'Original view parks under options');
-      await click('#session-status');
-      await checkBounds();
     }
+    await click('#session-status');
+    await checkBounds();
+    assert.ok(
+      await evalBool(
+        shellContents,
+        `(() => {
+      const details = document.querySelector('#chat-options');
+      const guest = document.querySelector('webview[data-mounted="original"]');
+      return details.checkVisibility() && guest.getBoundingClientRect().top >= details.getBoundingClientRect().bottom;
+    })()`,
+      ),
+      `${provider} stays visible below session details`,
+    );
+    results.push(`${provider} stayed visible below session details in Original view.`);
+    await click('#session-status');
+    await checkBounds();
     await click('[data-action="view-mode"][data-mode="unified"]');
     await until(() => current()?.panel === 'inline', `${provider} returns to Unified view`);
     await checkBounds();

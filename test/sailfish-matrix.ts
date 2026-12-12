@@ -63,7 +63,7 @@ const SNAPSHOT_SCRIPT = `(side => {
   return {
     roots: roots.length, tags, shadow, uses, blocks, structure, visuals, controls, frames,
     native: side === 'shell' && select('webview').length > 0,
-    user: side === 'shell' ? select('.chat-turn.user').map(el => el.innerText.trim()) : [],
+    user: side === 'shell' ? select('.chat-turn.user .transcript-text').map(el => el.innerText.trim()) : [],
     busy: side === 'shell' && Boolean(select('.chat-thread.writing').length),
   };
 })`;
