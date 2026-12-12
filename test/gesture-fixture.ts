@@ -97,6 +97,10 @@ export async function checkGestureFixture(context: SmokeContext, until: UntilFn)
       `document.querySelector('.inline-result[data-live] .widget-content').offsetHeight > document.querySelector('.chat-scroll').clientHeight`,
     ),
   );
+  await assert.rejects(
+    checkGesture(context, 10000),
+    /Initial control sample: .*"selected":true.*"initial":false/,
+  );
   await evalVoid(
     shell,
     `window.cover = document.body.appendChild(document.createElement('div'));

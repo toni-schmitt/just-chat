@@ -237,7 +237,9 @@ export async function checkGesture(
 ): Promise<void> {
   const button = await locateButton(shell, timeout);
   if (!button.initial || button.selected)
-    throw new Error('The generated widget did not start on Left edge.');
+    throw new Error(
+      `The generated widget did not start on Left edge. Initial control sample: ${JSON.stringify(button)}`,
+    );
   shell.debugger.attach();
   try {
     for (const type of ['mousePressed', 'mouseReleased']) {
