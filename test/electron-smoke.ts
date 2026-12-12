@@ -4235,7 +4235,14 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     'back returns to the provider section',
   );
   assert.equal(state().screen, 'privacy');
+  // Hidden checks distinguish a stub from a native dialog by function identity.
+  const historyDialogs = () => [
+    Object.getOwnPropertyDescriptor(dialog, 'showMessageBox'),
+    Object.getOwnPropertyDescriptor(dialog, 'showSaveDialog'),
+  ];
+  const originalDialogs = historyDialogs();
   await checkSavedChats(context, until);
+  assert.deepEqual(historyDialogs(), originalDialogs, 'History restores the original dialogs');
   await confirmProvider(CHATGPT_ID);
   await until(
     () =>

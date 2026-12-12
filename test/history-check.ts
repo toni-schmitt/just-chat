@@ -144,8 +144,9 @@ export async function checkSavedChats(
     'rename available',
   );
   await click('#rename-cancel');
-  const save = dialog.showSaveDialog.bind(dialog);
-  const confirm = dialog.showMessageBox.bind(dialog);
+  const save = Object.getOwnPropertyDescriptor(dialog, 'showSaveDialog');
+  const confirm = Object.getOwnPropertyDescriptor(dialog, 'showMessageBox');
+  assert.ok(save && confirm);
   let exported = false;
   let asked = false;
   try {
@@ -167,8 +168,8 @@ export async function checkSavedChats(
     await until(() => asked, 'delete confirmation offered');
     assert.deepEqual(await archive.get(oslo.id), oslo);
   } finally {
-    dialog.showSaveDialog = save;
-    dialog.showMessageBox = confirm;
+    Object.defineProperty(dialog, 'showSaveDialog', save);
+    Object.defineProperty(dialog, 'showMessageBox', confirm);
   }
   await click('[data-action="providers"]');
   await until(() => state().auth?.provider === CHATGPT_ID, 'sign in to the saved provider');
