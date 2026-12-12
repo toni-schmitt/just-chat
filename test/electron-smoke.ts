@@ -34,6 +34,7 @@ import {
   type ConversationRecord,
   type PublicState,
 } from '../src/shared/models.ts';
+import { checkAttachments, checkBlockedDownload } from './attachment-check.ts';
 import { COMPOSER_PROGRESS_SCRIPT, composerProgressSchema } from './claude-sailfish.ts';
 import {
   errorMessage,
@@ -1282,6 +1283,10 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     'Appearance controls persist all three modes, update native chrome, and follow emulated system scheme changes.',
   );
 
+  await checkAttachments(context, until);
+  results.push(
+    'ChatGPT HTML and CSV links and file cards open interactive previews and return to chat.',
+  );
   await checkRepeatedReplyControls({ dispatch, current, archive });
   await checkSavedRepeat({ dispatch, current });
   results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');
@@ -1617,6 +1622,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       `${provider} shows the unmodified provider webpage in Original view`,
     );
     if (provider === CHATGPT_ID) await capture('original-view.png');
+    await checkBlockedDownload(provider, contents, shellContents, until);
     if (provider === CLAUDE_ID) {
       // Switching to another screen and returning preserves Original view while parking the guest.
       await click('[data-action="privacy"]');

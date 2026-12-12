@@ -134,7 +134,7 @@ export interface LiveSession {
   retiredEchoKeys: Set<string>;
   submittedEchoes: Map<string, string>;
   nativeKey: string;
-  fileOpening: boolean;
+  fileOpening: 'csv' | 'document' | null;
   fileTitle: string;
   fileFrameTreeNodeId: number | null;
   fileDownload: { cancel: () => void } | null;

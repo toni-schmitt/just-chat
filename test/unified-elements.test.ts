@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseHTML } from 'linkedom';
+import { attachmentMarkup } from './attachment-fixtures.ts';
 import { validateMessages } from '../src/desktop/archive.ts';
 import {
   createAdapter,
@@ -954,4 +955,50 @@ void test('collectWidget preserves native pixels for blob bitmaps and uses high 
     { w: 720, h: 900 },
     'SVG image still upscales to display pixels on 2x display',
   );
+});
+
+void test('ChatGPT links and cards use the download control for that attachment in the same response', () => {
+  const { document, adapter } = create(
+    CHATGPT_ID,
+    `
+    <header><span>Temporary Chat</span></header>
+    <div data-talvt-turn-state>
+      <div data-user-message-bubble>Make two guides</div>
+      <div data-markdown-text-style>Creating files</div>
+    </div>`,
+  );
+  const streamed = adapter.messages(true)[1];
+  assert.ok(streamed?.role === 'assistant');
+  const block = mustSelect(document, '[data-markdown-text-style]');
+  block.outerHTML = `<div data-chatgpt-assistant-response data-final-response><div data-response-body>
+    ${attachmentMarkup('html')}${attachmentMarkup('csv')}
+  </div></div>`;
+  const final = adapter.messages(true)[1];
+  assert.ok(final?.role === 'assistant' && final.hasLiveResult && final.liveKey);
+  assert.equal(final.turnKey, streamed.turnKey);
+  const root = adapter.showResult(final.liveKey, true);
+  assert.equal(root, mustSelect(document, '[data-response-body]'));
+  for (const type of ['html', 'csv']) {
+    const download = mustSelect(document, `#card-${type} [aria-label="Download file"]`);
+    for (const id of ['link', 'card']) {
+      const node = mustSelect(document, `#${id}-${type}`);
+      assert.equal(adapter.fileCard(node), `guide.${type}`);
+      assert.equal(adapter.fileControl(node, root), download);
+    }
+  }
+});
+
+void test('ChatGPT recognizes ready file buttons and sandbox CSV links without taking over external links', () => {
+  const { document, adapter } = create(
+    CHATGPT_ID,
+    `
+    <button id="ready" aria-label="Download guide.html">guide.html<br>HTML file · Ready to open</button>
+    <a id="sheet" href="sandbox:/mnt/data/table.csv">Get the table</a>
+    <a id="external" role="button" download="guide.csv" href="https://example.com/guide.csv">Download guide.csv</a>
+    <span role="link" id="ordinary">View documentation</span>`,
+  );
+  assert.equal(adapter.fileCard(mustSelect(document, '#ready')), 'guide.html');
+  assert.equal(adapter.fileCardInfo(mustSelect(document, '#sheet'))?.csv, true);
+  assert.equal(adapter.fileCard(mustSelect(document, '#external')), undefined);
+  assert.equal(adapter.fileCard(mustSelect(document, '#ordinary')), undefined);
 });

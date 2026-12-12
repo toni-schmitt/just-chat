@@ -1,0 +1,244 @@
+import assert from 'node:assert/strict';
+import { ipcMain, type WebContents } from 'electron';
+import { type SmokeContext } from '../src/desktop/test-hooks.ts';
+import { CHATGPT_ID, CLAUDE_ID, type ProviderId } from '../src/shared/ids.ts';
+import { IPC_CHANNELS } from '../src/shared/ipc.ts';
+import { attachmentMarkup } from './attachment-fixtures.ts';
+import { clickElement } from './claude-sailfish.ts';
+import { evalBool, evalNumber, evalVoid } from './eval-helpers.ts';
+import { type UntilFn } from './inline-result.ts';
+
+export async function checkBlockedDownload(
+  provider: ProviderId,
+  guest: WebContents,
+  shell: WebContents,
+  until: UntilFn,
+): Promise<void> {
+  const csv = provider !== CLAUDE_ID;
+  await evalVoid(
+    guest,
+    `(() => {
+    const pane = document.createElement('${csv ? 'header' : 'dialog'}');
+    pane.id = 'export';
+    pane.innerHTML = '<span data-viewer-header-overflow-action="download"><button aria-label="Download">Download</button></span>';
+    document.body.prepend(pane);
+    if (pane.showModal) pane.showModal();
+  })()`,
+  );
+  const button = "document.querySelector('#export button')";
+  const height = await evalNumber(guest, 'innerHeight');
+  const notice = () =>
+    evalBool(
+      shell,
+      `!document.querySelector('#shell-notice').hidden &&
+    document.querySelector('#notice-text').textContent.includes('can’t save downloads')`,
+    );
+  await clickElement(guest, button);
+  await until(notice, `${provider} explains when Download starts nothing`);
+  await evalVoid(shell, "document.querySelector('#dismiss-notice').click()");
+  await until(
+    () => evalBool(guest, `innerHeight === ${String(height)}`),
+    'the page returns to full height',
+  );
+  let blocked = false;
+  guest.session.once('will-download', event => {
+    blocked = event.defaultPrevented;
+  });
+  await evalVoid(
+    guest,
+    `${button}.onclick = () => {
+    const link = document.createElement('a');
+    link.download = 'guide.${csv ? 'csv' : 'html'}';
+    link.href = URL.createObjectURL(new Blob(['Guide'], {type: 'text/${csv ? 'csv' : 'html'}'}));
+    link.click();
+  }; void 0`,
+  );
+  await clickElement(guest, button);
+  await until(
+    async () => blocked && (await notice()),
+    `${provider} blocks a download and shows the notice again`,
+  );
+  await evalVoid(guest, "document.querySelector('#export').remove()");
+  await evalVoid(shell, "document.querySelector('#dismiss-notice').click()");
+}
+
+export async function checkAttachments(
+  { current, dispatch, shellContents: shell }: SmokeContext,
+  until: UntilFn,
+): Promise<void> {
+  await dispatch('new', { provider: CHATGPT_ID });
+  await until(
+    () => Boolean(current()?.verified && current()?.composerReady),
+    'attachment chat ready',
+  );
+  const session = current();
+  assert.ok(session);
+  const guest = session.contents;
+  await evalVoid(guest, "window.fixtureSplit = true; window.fixtureReply = 'Files ready'");
+  await evalVoid(
+    shell,
+    `(() => {
+    const input = document.querySelector('#chat-draft');
+    input.value = 'Attach the guide'; input.dispatchEvent(new Event('input'));
+    input.form.requestSubmit();
+  })()`,
+  );
+  await until(
+    () => evalBool(guest, 'Boolean(window.streamReply)'),
+    'ChatGPT starts the attachment reply',
+  );
+  await evalVoid(guest, "window.streamReply('Creating the files')");
+  await until(() => session.generating, 'attachment reply is generating');
+  await evalVoid(
+    guest,
+    `(() => {
+    window.finishReply();
+    const response = document.querySelector('[data-response-body]');
+    response.innerHTML = '<div data-markdown-text-style>Download guide.csv</div><table><tr><td>Left</td></tr></table>';
+    const viewer = document.createElement('aside');
+    viewer.innerHTML = '<header data-viewer-density><button aria-label="Close viewer">Close</button></header>';
+    document.body.append(viewer);
+    viewer.querySelector('button').onclick = () => {
+      viewer.remove();
+      response.innerHTML = ${JSON.stringify(attachmentMarkup('html') + attachmentMarkup('csv'))};
+      const ready = document.createElement('button');
+      ready.id = 'ready-file'; ready.setAttribute('aria-label', 'Download guide.html');
+      ready.innerHTML = 'guide.html<br>HTML file · Ready to open';
+      response.append(ready);
+      const download = (type, body) => {
+        const link = document.createElement('a');
+        link.download = 'guide.' + type;
+        link.href = URL.createObjectURL(new Blob([body], {type:'text/' + type}));
+        link.click();
+      };
+      const html = '<h1>Guide</h1><button onclick="this.textContent=&quot;Selected&quot;">Left</button>';
+      response.querySelector('#card-html [aria-label="Download file"]').onclick = () => download('html', html);
+      response.querySelector('#card-csv [aria-label="Download file"]').onclick = () => download('csv', 'Side,Action\\nLeft,Back\\nRight,Next');
+      ready.onclick = () => download('html', html);
+      const save = document.createElement('button');
+      save.id = 'save-file'; save.textContent = 'Download file';
+      save.onclick = () => download('csv', 'Side,Action');
+      response.append(save);
+    };
+  })()`,
+  );
+  await until(() => !session.generating, 'attachment reply finishes');
+  await evalVoid(shell, `document.querySelector('[data-mode="original"]').click()`);
+  await until(() => session.panel === 'original', 'Original view shows the open viewer');
+  await clickElement(guest, `document.querySelector('[aria-label="Close viewer"]')`);
+  await evalVoid(shell, `document.querySelector('[data-mode="unified"]').click()`);
+  const root = "document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot";
+  const ready = () =>
+    evalBool(
+      shell,
+      `${root}?.querySelectorAll('button.answer-file').length === 5 &&
+    ${root}.querySelectorAll('.answer-file-link').length === 2`,
+    );
+  await until(ready, 'both links, both cards and the ready button are actionable');
+  for (const id of ['link-html', 'card-html', 'link-csv', 'card-csv', 'ready-file']) {
+    await clickElement(shell, `${root}.querySelector('#${id}')`);
+    await until(
+      () => session.panel === 'file' && Boolean(session.filePreview?.view.getVisible()),
+      `${id} opens a preview`,
+    );
+    const preview: WebContents | undefined = session.filePreview?.view.webContents;
+    assert.ok(preview);
+    preview.setBackgroundThrottling(false);
+    await until(
+      () => evalBool(preview, 'innerWidth > 100 && innerHeight > 100'),
+      'preview has a viewport',
+    );
+    if (id.endsWith('csv')) {
+      assert.equal(session.fileTitle, 'guide.csv');
+      assert.ok(
+        await evalBool(
+          preview,
+          "document.querySelectorAll('tr').length === 3 && document.querySelector('th').textContent === 'Side'",
+        ),
+      );
+      await clickElement(preview, "document.querySelector('td')");
+      await until(
+        () => evalBool(preview, "String(getSelection()).includes('Left')"),
+        'click selects a CSV cell',
+      );
+    } else {
+      assert.equal(session.fileTitle, 'guide.html');
+      await clickElement(preview, "document.querySelector('button')");
+      await until(
+        () => evalBool(preview, "document.querySelector('button').textContent === 'Selected'"),
+        'HTML responds to a click',
+      );
+    }
+    preview.sendInputEvent({ type: 'keyDown', keyCode: 'F6' });
+    await until(
+      () => evalBool(shell, "document.activeElement.id === 'history-toggle'"),
+      'F6 leaves the file',
+    );
+    await clickElement(shell, "document.querySelector('#close-panel')");
+    await until(
+      async () => preview.isDestroyed() && (await ready()),
+      `${id} returns to the same reply`,
+    );
+  }
+
+  await clickElement(shell, `${root}.querySelector('#save-file')`);
+  await until(
+    () =>
+      evalBool(
+        shell,
+        `!document.querySelector('#shell-notice').hidden &&
+    document.querySelector('#notice-text').textContent.includes('can’t save downloads')`,
+      ),
+    'Unified view explains a blocked download',
+  );
+  assert.equal(session.filePreview, null);
+  await evalVoid(shell, "document.querySelector('#dismiss-notice').click()");
+
+  // A file of a different type must not open or leave the card locked.
+  await evalVoid(
+    guest,
+    `document.querySelector('#ready-file').onclick = () => document.querySelector('#save-file').click(); void 0`,
+  );
+  await clickElement(shell, `${root}.querySelector('#ready-file')`);
+  await until(
+    () =>
+      !session.fileOpening &&
+      evalBool(
+        shell,
+        `!document.querySelector('#shell-notice').hidden &&
+    document.querySelector('#notice-text').textContent.includes('can’t preview this file')`,
+      ),
+    'mismatched download is refused and the card unlocks',
+  );
+  assert.equal(session.filePreview, null);
+  await evalVoid(shell, "document.querySelector('#dismiss-notice').click()");
+
+  // Hold a declared preview at about:blank while the old guest is destroyed.
+  await evalVoid(
+    guest,
+    `document.querySelector('#ready-file').onclick = () => {
+    document.body.append(document.createElement('iframe'));
+  }; void 0`,
+  );
+  await clickElement(shell, `${root}.querySelector('#ready-file')`);
+  await until(
+    () => Boolean(session.fileOpening && guest.mainFrame.frames.length),
+    'waiting for a blank frame',
+  );
+  const frame = guest.mainFrame.frames.find(child => child.url === 'about:blank');
+  assert.ok(frame);
+  ipcMain.emit(
+    IPC_CHANNELS.providerFileReady,
+    { sender: guest, senderFrame: guest.mainFrame },
+    session.resultKey,
+    'guide.html',
+    frame.frameToken,
+    'about:srcdoc',
+  );
+  await dispatch('new', { provider: CHATGPT_ID });
+  await until(
+    () => guest.isDestroyed() && Boolean(current()?.verified),
+    'new chat closes a pending file',
+  );
+  assert.equal(current()?.filePreview, null);
+}

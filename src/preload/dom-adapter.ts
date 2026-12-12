@@ -40,6 +40,7 @@ interface PrivateStateInfo {
 export interface FileCardInfo {
   readonly title: string;
   readonly subtitle: string;
+  readonly csv?: true;
 }
 
 interface AdapterEventLike {
@@ -90,6 +91,7 @@ export interface ProviderDomAdapter {
   composer(): Element | undefined;
   fileCard(node: Element): string | undefined;
   fileCardInfo(node: Element): FileCardInfo | null;
+  fileControl(node: Element, root: Element): Element;
   activityRoots(root: Element): Set<Element>;
   claudeStatus(): Element | undefined;
   claudeActivity(group?: Element): string;
@@ -583,7 +585,7 @@ export function createAdapter(
   const widgetSelector =
     'iframe,canvas,video,audio,img,form,input,select,[role="tablist"],[role="switch"],[data-testid*="artifact" i],[data-test-id*="artifact" i],immersive-entry-chip';
   const fileSelector =
-    '[data-testid*="file-card"],[data-testid*="artifact"],[data-test-id*="immersive"],[data-test-id*="canvas"],[data-test-id*="artifact"],immersive-entry-chip,a[href],button,[role="button"],[tabindex],[class*="cursor-pointer"]';
+    '[data-testid*="file-card"],[data-testid*="artifact"],[data-test-id*="immersive"],[data-test-id*="canvas"],[data-test-id*="artifact"],immersive-entry-chip,a[href],button,[role="button"],[role="link"],[tabindex],[class*="cursor-pointer"]';
   const proseSelector =
     '.markdown,.markdown-main-panel,.prose,.standard-markdown,.progressive-markdown,[data-markdown-text-style],[data-testid="message-content"],message-content';
   const claudeStatusSelector = provider === CLAUDE_ID ? '[data-cds="TurnStatus"]' : '';
@@ -785,7 +787,56 @@ export function createAdapter(
     return omit;
   }
 
+  function attachmentName(node: Element): string | undefined {
+    if (!node.matches('button,div[role="button"],span[role="button"],span[role="link"]')) return;
+    for (const raw of [node.getAttribute('aria-label'), getElementTitle(node), text(node)]) {
+      if (!raw || raw.length > 450) continue;
+      const name =
+        /^(?:(?:open preview of|download)\s+)?([^/\\\r\n]+?\.(?:html?|csv|svg))\s*(?:↗|HTML(?: file · Ready to open)?|Spreadsheet)?$/i.exec(
+          raw.trim(),
+        )?.[1];
+      if (name) return name;
+    }
+    return;
+  }
+
+  function cardButton(node: Element): Element | null {
+    if (node.localName !== 'span' || !node.firstElementChild) return null;
+    const button = node.querySelector(':scope > button[aria-label]');
+    return button && attachmentName(button) ? button : null;
+  }
+
+  // The text link opens a provider drawer. Its matching card has a separate
+  // download control that supplies the file to the isolated preview.
+  function fileControl(node: Element, root: Element): Element {
+    if (provider !== CHATGPT_ID) return node;
+    const button = cardButton(node) ?? node;
+    const name = attachmentName(button);
+    if (!name) return node;
+    const source = button.matches('span[role="link"]')
+      ? [...root.querySelectorAll('span > button[aria-label]')].find(
+          candidate => attachmentName(candidate) === name,
+        )
+      : button;
+    const card = source?.parentElement;
+    if (card && root.contains(card) && cardButton(card) === source) {
+      const download = card.querySelector(
+        'button[aria-label="Download file" i]:not(:disabled,[aria-disabled="true"])',
+      );
+      if (download) return download;
+    }
+    return source ?? button;
+  }
+
   function fileCardInfo(node: Element): FileCardInfo | null {
+    if (provider === CHATGPT_ID) {
+      const name = attachmentName(cardButton(node) ?? node);
+      if (name) {
+        return /\.csv$/i.test(name)
+          ? { title: name, subtitle: 'CSV preview', csv: true }
+          : { title: name, subtitle: /\.svg$/i.test(name) ? 'SVG preview' : 'HTML preview' };
+      }
+    }
     if (!node.matches(fileSelector)) return null;
     if (isHTMLAnchorElement(node)) {
       const href = node.href || (node.getAttribute('href') ?? '');
@@ -812,8 +863,8 @@ export function createAdapter(
       .join(' ');
     const rawHref = node.getAttribute('href') ?? '';
     const sandboxFile =
-      node.matches('a[href^="sandbox:"]') && /\.(?:html?|svg)(?:[?#]|$)/i.test(rawHref);
-    const downloadLink = node.matches('a[download]') && /\.(?:html?|svg)\b/i.test(metadata);
+      node.matches('a[href^="sandbox:"]') && /\.(?:html?|svg|csv)(?:[?#]|$)/i.test(rawHref);
+    const downloadLink = node.matches('a[download]') && /\.(?:html?|svg|csv)\b/i.test(metadata);
     const geminiCanvas =
       provider === GEMINI_ID &&
       (node.matches(
@@ -831,7 +882,7 @@ export function createAdapter(
           '[data-testid*="file"],[data-testid*="artifact"],[data-test-id*="file"],[data-test-id*="artifact"]',
         )) &&
         metadata.length < 450 &&
-        /\b(?:code|interactive|artifact|canvas)\s*[·•]?\s*(?:html|svg|react|jsx|tsx)\b|\.(?:html?|svg)\b/i.test(
+        /\b(?:code|interactive|artifact|canvas)\s*[·•]?\s*(?:html|svg|react|jsx|tsx)\b|\.(?:html?|svg|csv)\b/i.test(
           metadata,
         )) ||
       geminiCanvas;
@@ -860,6 +911,9 @@ export function createAdapter(
       .trim()
       .slice(0, 180);
     if (!title) return null;
+    if (/\.csv\b/i.test(metadata) || (sandboxFile && /\.csv(?:[?#]|$)/i.test(rawHref))) {
+      return { title, subtitle: 'CSV preview', csv: true };
+    }
     const subtitle = /\breact|jsx|tsx\b/i.test(metadata)
       ? 'Interactive preview'
       : /\.svg\b|\bsvg\b/i.test(metadata)
@@ -2825,6 +2879,7 @@ export function createAdapter(
     composer,
     fileCard,
     fileCardInfo,
+    fileControl,
     activityRoots,
     claudeStatus,
     claudeActivity,
