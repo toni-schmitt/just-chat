@@ -1280,7 +1280,8 @@ async function checkComposerControlsAndLimits(
     );
     await evalVoid(
       guest,
-      "delete document.querySelector('#jc-controls-fixture').dataset.delayClose",
+      `delete document.querySelector('#jc-controls-fixture').dataset.delayClose;
+       document.querySelector('#jc-controls-fixture').dataset.modelClicks = '0';`,
     );
     await evalVoid(
       shell,
@@ -1303,7 +1304,7 @@ async function checkComposerControlsAndLimits(
     );
     assert.equal(
       await evalString(guest, "document.querySelector('#jc-controls-fixture').dataset.modelClicks"),
-      '2',
+      '1',
       'the three clicks trigger just one new read after the old menu closes',
     );
     await evalVoid(
