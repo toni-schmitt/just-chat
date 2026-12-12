@@ -1347,7 +1347,7 @@ export function createChat(
         (!action && (chat.loading || checkingSend || (chat.verified && !composerLost)));
     }
     const typing = !separate && busy;
-    if (!busy) startedAt = 0;
+    if (!busy && !chat.generating) startedAt = 0;
     const stopEl = root.querySelector('#stop-reply');
     if (stopEl instanceof HTMLElement)
       stopEl.hidden = separate || !chat.stopKey || (!typing && !interruptedWhileActive);

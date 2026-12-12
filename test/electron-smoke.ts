@@ -3982,6 +3982,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       ],
       `${provider} keeps the badge and reply announcement steady through both updates`,
     );
+    const beforeOffline = elapsedSeconds((await readProgress()).elapsed);
     await evalVoid(
       contents,
       `document.body.insertAdjacentHTML('beforeend', '<div id="offline" role="alert">You’re offline.</div>')`,
@@ -4020,6 +4021,10 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
            !document.querySelector('.typing-row').hidden && document.querySelector('.reply-timer').textContent !== ''`,
         ),
       `${provider} resumes the reply with the same model button focused and locked`,
+    );
+    assert.ok(
+      beforeOffline > 0 && elapsedSeconds((await readProgress()).elapsed) >= beforeOffline,
+      `${provider} keeps the elapsed time for the same reply across reconnect`,
     );
     await evalVoid(
       contents,
