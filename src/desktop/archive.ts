@@ -22,7 +22,11 @@ import {
   type SnapshotMessage,
 } from '../shared/models.ts';
 import { providerFor } from '../shared/providers.ts';
-import { isExactSubmittedMatch, matchesSubmittedText } from '../shared/strings.ts';
+import {
+  isExactSubmittedMatch,
+  matchesRenderedPrompt,
+  matchesSubmittedText,
+} from '../shared/strings.ts';
 
 export { isExactSubmittedMatch, matchesSubmittedText };
 
@@ -281,7 +285,7 @@ function distinctTurns(
 // verify an editor before sending, or to identify the chat after navigation.
 function matchesUserEcho(echo: string, draft: string | undefined): draft is string {
   if (!draft || !echo) return false;
-  if (matchesSubmittedText(echo, draft)) return true;
+  if (matchesRenderedPrompt(echo, draft)) return true;
   // A folded long prompt can end in the middle of a line. Claude can also
   // show only the paragraph before a code block or the saved context.
   const foldedLength = 10_240;
@@ -290,16 +294,7 @@ function matchesUserEcho(echo: string, draft: string | undefined): draft is stri
   }
   if (echo === resumeIntroduction && draft.startsWith(`${resumeIntroduction}\n\n`)) return true;
   const fence = draft.indexOf('\n```');
-  if (fence > 0 && isExactSubmittedMatch(echo, draft.slice(0, fence))) return true;
-  // Match a whole code span before looking for emphasis. Underscores
-  // inside code or in the middle of an identifier are literal.
-  const inline = draft.replace(
-    /`([^`\n]+)`|(?<![\p{L}\p{N}_])(\*\*?|__?|~~)([^*_`~\n]+)\2(?![\p{L}\p{N}_])/gu,
-    '$1$3',
-  );
-  if (inline !== draft && isExactSubmittedMatch(echo, inline)) return true;
-  const rendered = inline.replace(/\[([^[\]\n]+)\]\(https?:\/\/[^\s)]+\)/g, '$1');
-  return rendered !== inline && isExactSubmittedMatch(echo, rendered);
+  return fence > 0 && isExactSubmittedMatch(echo, draft.slice(0, fence));
 }
 
 function resolveAnchorOffset(
@@ -417,6 +412,18 @@ export function restoreSubmittedText(
     if (item.role !== 'user' || !item.turnKey) continue;
     let draft = submitted.get(item.turnKey);
     const priorIndex = previousKeys.indexOf(item.turnKey);
+    // An observed send can produce the same rendered prompt and reply as
+    // the exchange that just scrolled away. A text match alone cannot.
+    if (
+      !draft &&
+      priorIndex < 0 &&
+      !anchored?.byKey &&
+      pending &&
+      item.turnKey.includes('/sent/') &&
+      matchesRenderedPrompt(item.content, pending.text)
+    ) {
+      draft = pending.text;
+    }
     // The saved question omits replayed context. A stable reply can still
     // identify the original submission after the prompt itself is remounted.
     if (!draft && priorIndex < 0 && anchored?.byKey) {

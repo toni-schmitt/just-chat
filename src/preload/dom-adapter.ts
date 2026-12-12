@@ -1,7 +1,12 @@
 import { answerTags } from '../shared/answer-format.ts';
 import { CHATGPT_ID, CLAUDE_ID, GEMINI_ID, MISTRAL_ID, type ProviderId } from '../shared/ids.ts';
 import { nativeConversationKey } from '../shared/providers.ts';
-import { firstNonEmpty, isExactSubmittedMatch, matchesSubmittedText } from '../shared/strings.ts';
+import {
+  firstNonEmpty,
+  isExactSubmittedMatch,
+  matchesRenderedPrompt,
+  matchesSubmittedText,
+} from '../shared/strings.ts';
 import {
   DELIVERY_TIMEOUT_MS,
   type ComposerControl,
@@ -1943,7 +1948,7 @@ export function createAdapter(
         const appended = last && resultNodes.slice(0, index).includes(last);
         if (
           message.turnKey === keys.get(node) &&
-          matchesSubmittedText(message.content, submission.text) &&
+          matchesRenderedPrompt(message.content, submission.text) &&
           (appended || generating())
         ) {
           message.turnKey = `${documentKey}/sent/${String(++sequence)}`;

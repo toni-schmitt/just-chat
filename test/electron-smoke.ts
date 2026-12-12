@@ -670,6 +670,10 @@ async function checkFormattedDelivery(
         user.style.whiteSpace = 'pre-wrap';
         user.textContent = draft.length > 10240 ? draft.slice(0, 10240) : draft.replace(/\x60/g, '').replace('[guide](https://example.org)', 'guide');
         window.finishSend = () => {
+          if (window.replaceTurns) {
+            root.replaceChildren();
+            user.dataset.isStreaming = 'true';
+          }
           const answer = document.createElement('div');
           answer.dataset.messageAuthorRole = 'assistant';
           answer.textContent = 'Done';
@@ -760,6 +764,19 @@ async function checkFormattedDelivery(
   }
   // Mistral only verifies private mode on its temporary page, which has no chat ID.
   if (provider !== MISTRAL_ID) await delayed(formatted);
+  if (provider === CLAUDE_ID) {
+    const code = 'Rename `my_var_name`';
+    await send(code);
+    await check();
+    await evalVoid(contents, 'window.replaceTurns = true');
+    await send(code);
+    await until(() => session.generating, 'Claude starts answering the repeated question');
+    await evalVoid(
+      contents,
+      "document.querySelector('[data-is-streaming]').removeAttribute('data-is-streaming')",
+    );
+    await check();
+  }
 }
 
 async function checkReload(

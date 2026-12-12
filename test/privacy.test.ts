@@ -351,6 +351,24 @@ void test('a prompt appended after the previous reply identifies a fast repeat',
   assert.deepEqual(page.messages(true), turns);
 });
 
+void test('Claude distinguishes a repeated formatted question from a remount', () => {
+  const { document, window } = parseHTML(`<html><body>
+    <div contenteditable="true" role="textbox">Run \`npm test\`.</div>
+    <div id="thread"></div></body></html>`);
+  const page = createAdapter(CLAUDE_ID, document, adapterWindow(window));
+  const thread = document.querySelector('#thread');
+  assert.ok(thread);
+  const exchange =
+    '<div data-testid="user-message">Run <code>npm test</code>.</div><div data-testid="assistant-message">Done</div>';
+  thread.innerHTML = exchange;
+  const first = page.messages(true);
+  page.observeSend();
+  thread.innerHTML = exchange;
+  document.body.insertAdjacentHTML('beforeend', '<button aria-label="Stop generating"></button>');
+  const repeated = page.messages(true);
+  assert.equal(mergeSessionMessages(first, repeated).length, 4);
+});
+
 void test('ChatGPT combines streamed blocks and detects their HTML file action', () => {
   const { document, window } = parseHTML(`<article data-turn-id="answer-1">
     <div data-message-author-role="assistant" data-message-id="stream-1"><div class="markdown"><p>Explore the gestures.</p></div></div>
