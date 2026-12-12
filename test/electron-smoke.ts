@@ -261,7 +261,9 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         const stop = document.createElement('button');
         if (isGemini) stop.className = 'send-button stop';
         stop.setAttribute('aria-label', isGemini ? 'Stop response' : 'Stop generating'); document.body.append(stop);
-        setTimeout(() => { answer.querySelector('p').firstChild.data += ' Select a gesture.'; stop.remove(); }, window.fixtureGenerateMs ?? 900);
+        const finish = () => { answer.querySelector('p').firstChild.data += ' Select a gesture.'; stop.remove(); };
+        if (window.holdFixtureReply) window.finishFixtureReply = finish;
+        else setTimeout(finish, window.fixtureGenerateMs ?? 900);
       }
     };
     </script></body></html>`;
@@ -1333,7 +1335,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     await evalVoid(
       contents,
       `(() => {
-      window.fixtureDelay = 300; window.fixtureGenerateMs = 2300;
+      window.fixtureDelay = 300; window.holdFixtureReply = true;
       const button = document.createElement('button');
       button.id = 'fixture-picker';
       button.setAttribute('aria-label', 'Select model');
@@ -1435,6 +1437,10 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       const secs = elapsedSeconds(elapsed);
       return visible && secs >= 0 && secs > initialSeconds;
     }, `${provider} advances the shared timer during active generation`);
+    await evalVoid(
+      contents,
+      'window.finishFixtureReply(); delete window.finishFixtureReply; delete window.holdFixtureReply;',
+    );
     await until(
       () => state().current?.count === 2 && Boolean(state().current?.savedAt),
       `${provider} archive capture`,
@@ -1461,7 +1467,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     );
     await evalVoid(
       contents,
-      "document.querySelector('#fixture-picker').remove(); delete window.fixtureDelay; delete window.fixtureGenerateMs",
+      "document.querySelector('#fixture-picker').remove(); delete window.fixtureDelay",
     );
     assert.equal(
       await evalString(shellContents, 'document.querySelector("#chat-draft").value'),
