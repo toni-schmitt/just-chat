@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import type { SmokeContext } from '../src/desktop/test-hooks.ts';
+import { CHATGPT_ID } from '../src/shared/ids.ts';
+import { evalBool, evalVoid } from './eval-helpers.ts';
+import {
+  checkGesture,
+  checkGestureContrast,
+  checkGestureScroll,
+  gestureReplyIssue,
+} from './gesture-check.ts';
+import { editInlineResult, type UntilFn } from './inline-result.ts';
+
+export async function checkGestureFixture(context: SmokeContext, until: UntilFn): Promise<void> {
+  const { current, state, dispatch, shellContents: shell } = context;
+  await dispatch('new', { provider: CHATGPT_ID });
+  const session = current();
+  assert.ok(session);
+  await until(() => session.verified && session.composerReady, 'gesture fixture ready');
+  const guest = session.contents;
+  await evalVoid(guest, 'window.holdReply = true');
+  await dispatch('send', { id: session.record.id, text: 'Show a phone gesture guide.' });
+  await until(() => session.generating && session.panel === 'inline', 'streaming gesture guide');
+  assert.match(gestureReplyIssue(state().current), /still working/);
+  const guide = `
+    <button aria-pressed="true">Left edge</button>
+    <button aria-pressed="false" style="width:260px;text-align:left"><span>Right edge</span></button>
+    <p>Left edge selected</p>
+    <div style="height:1300px">Phone</div><p>Practice</p>
+    <script>
+      const [left, right] = document.querySelectorAll("button");
+      right.onclick = () => {
+        left.setAttribute("aria-pressed", "false");
+        right.setAttribute("aria-pressed", "true");
+        if (window.clicked) document.querySelector("p").textContent = "Right edge selected";
+        window.clicked = true;
+      };
+    </script>`;
+  await editInlineResult(
+    guest,
+    until,
+    'finish the reply before its controls load',
+    `(() => {
+    window.finishReply();
+    const frame = document.querySelector('[data-just-chat-result] iframe');
+    frame.srcdoc = '<p>Loading guide</p>';
+    window.showGuide = () => {
+      frame.style.height = '1450px';
+      frame.srcdoc = ${JSON.stringify(guide)};
+    };
+  })()`,
+  );
+  await until(() => !gestureReplyIssue(state().current), 'finished reply with a live result');
+  await evalVoid(guest, 'setTimeout(window.showGuide, 250)');
+  // The first click changes only aria-pressed. The visible status must change too.
+  await assert.rejects(checkGesture(context, 3000), /did not change the gesture status/);
+  assert.ok(
+    await evalBool(
+      guest,
+      `document.querySelector('[data-just-chat-result] iframe')?.contentWindow.clicked`,
+    ),
+  );
+  await evalVoid(
+    shell,
+    `window.addEventListener('click', event => {
+    if (event.isTrusted && event.composedPath().some(el => el.classList?.contains('widget-content'))) window.gestureClicked = true;
+  }, { capture: true, once: true })`,
+  );
+  await checkGesture(context, 10000);
+  assert.ok(await evalBool(shell, 'window.gestureClicked'), 'trusted click on the projection');
+  assert.ok(
+    await evalBool(
+      shell,
+      `document.querySelector('.inline-result[data-live] .widget-content').offsetHeight > document.querySelector('.chat-scroll').clientHeight`,
+    ),
+  );
+  await evalVoid(
+    shell,
+    `window.gestureHost = document.querySelector('.inline-result[data-live] .widget-content');
+    gestureHost.style.transform = 'translateY(12px)'`,
+  );
+  await assert.rejects(checkGestureScroll(shell), /lost its place/);
+  await evalVoid(
+    shell,
+    `gestureHost.style.transform = '';
+    window.gestureLabel = gestureHost.shadowRoot.querySelector('button:nth-of-type(2) span');
+    gestureLabel.style.setProperty('color', getComputedStyle(gestureLabel.parentElement).backgroundColor, 'important')`,
+  );
+  await assert.rejects(checkGestureContrast(shell), /low contrast/);
+  await evalVoid(
+    shell,
+    `gestureLabel.style.removeProperty('color'); gestureLabel.style.opacity = '0'`,
+  );
+  await assert.rejects(checkGestureContrast(shell), /blends into/);
+  await evalVoid(
+    shell,
+    `gestureLabel.style.opacity = ''; delete window.gestureLabel; delete window.gestureHost; delete window.gestureClicked`,
+  );
+}
