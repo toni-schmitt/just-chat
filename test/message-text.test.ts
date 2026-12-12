@@ -149,41 +149,47 @@ void test('partial answers stay marked across redraws and follow-ups until the s
   }
 });
 
-void test('reflowed quoted code confirms only the submitted continuation and preserves its question', () => {
-  const saved = [
-    { role: 'assistant', content: '3. Apples\n   - Crisp\n\n```python\n    print(42)\n```' },
-  ] as const;
-  const prefix = savedContext(saved, 1);
-  const question = 'Use `a  b` next.';
-  const text = prefix + question;
-  const continuation = { text, count: 1, question };
-  for (const rendered of [
-    prefix.replace(/\s+/g, ' '),
-    prefix
-      .split('\n')
-      .map(line => line.trim().replace(/\s+/g, ' '))
-      .join('\n\n'),
-  ]) {
-    const echo = rendered + question;
-    for (const content of [
-      echo,
-      echo.replace('42', '43'),
-      echo.replace('a  b', 'a b'),
-      echo.replace('next.', 'last.'),
+for (const [layout, answer] of [
+  ['quoted code', '3. Apples\n   - Crisp\n\n```python\n    print(42)\n```'],
+  ['a nested list', '3. Apples\n   - Crisp'],
+  ['a blank line', 'Apples\n\nBananas'],
+] as const) {
+  void test(`reflowed context with ${layout} preserves the exact new question`, () => {
+    const saved = [{ role: 'assistant', content: answer }] as const;
+    const prefix = savedContext(saved, 1);
+    const question = 'Use `a  b` next.';
+    const text = prefix + question;
+    const continuation = { text, count: 1, question };
+    for (const rendered of [
+      prefix.replace(/\s+/g, ' '),
+      prefix
+        .split('\n')
+        .map(line => line.trim().replace(/\s+/g, ' '))
+        .join('\n\n'),
     ]) {
-      const row = { role: 'user', turnKey: 'first', content } as const;
-      const messages = [{ ...row }];
-      restoreSubmittedText(messages, new Map(), continuation, [], [], continuation);
-      assert.equal(messages[0]?.content, content === echo ? text : content);
-      const merged = mergeSnapshot(saved, [row], continuation);
-      assert.deepEqual(merged.at(-1), {
-        role: 'user',
-        content: content === echo ? question : content,
-        includedMessages: content === echo ? 1 : 0,
-      });
+      const echo = rendered + question;
+      for (const content of [
+        echo,
+        echo.replace('Apples', 'Pears'),
+        ...(answer.includes('42') ? [echo.replace('42', '43')] : []),
+        echo.replace('a  b', 'a  c'),
+        echo.replace('a  b', 'a b'),
+        echo.replace('next.', 'last.'),
+      ]) {
+        const row = { role: 'user', turnKey: 'first', content } as const;
+        const messages = [{ ...row }];
+        restoreSubmittedText(messages, new Map(), continuation, [], [], continuation);
+        assert.equal(messages[0]?.content, content === echo ? text : content);
+        const merged = mergeSnapshot(saved, [row], continuation);
+        assert.deepEqual(merged.at(-1), {
+          role: 'user',
+          content: content === echo ? question : content,
+          includedMessages: content === echo ? 1 : 0,
+        });
+      }
     }
-  }
-});
+  });
+}
 
 void test('a nested list beside its parent item keeps the parent numbering', () => {
   const [answer] = answerPage(

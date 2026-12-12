@@ -160,7 +160,8 @@ function matchesReflowedContext(echo: string, { text, question }: Continuation):
   if (echo.includes('\n\n\\> ')) {
     return matches(prefix.replace(/^>|`/gm, '\\$&').replaceAll('\n', '\n\n'));
   }
-  if (!prefix.includes('`')) return false;
+  // Inline code in the question also disables whitespace folding for the full prompt.
+  if (!text.includes('`')) return false;
   // Gemini can collapse the quote into one paragraph. Claude can put each
   // line in a separate paragraph or render the entire quote and its code.
   if (matches(prefix.replace(/\s+/g, ' '))) return true;
