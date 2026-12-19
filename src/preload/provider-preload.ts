@@ -9,10 +9,10 @@ import {
   MAX_SNAPSHOT_TOTAL_CHARS,
   providerCommandRequestSchema,
   providerFlushPayloadSchema,
+  providerFocusWidgetSchema,
   providerFrameBoundPayloadSchema,
   providerFrameFailedPayloadSchema,
   providerSnapshotAcceptedPayloadSchema,
-  widgetKeySchema,
   widgetOffsetsSchema,
   type ProviderStatePayload,
 } from '../shared/ipc.ts';
@@ -316,13 +316,17 @@ if (
     }
   });
   ipcRenderer.on(IPC_CHANNELS.providerFocusWidget, (_event, raw: unknown) => {
-    const parsed = widgetKeySchema.safeParse(raw);
-    if (!parsed.success || !offsets.has(parsed.data) || !adapter.privateState().verified) return;
+    const parsed = providerFocusWidgetSchema.safeParse(raw);
+    if (!parsed.success || !offsets.has(parsed.data.key) || !adapter.privateState().verified)
+      return;
+    const { key, slot } = parsed.data;
+    const held = earlierFrames.get(key);
+    const root = key === resultKey ? resultNode : held?.root;
     const entry =
-      parsed.data === resultKey
-        ? [...embeddedFrames.values()].find(frame => frame.liveHeight)
-        : earlierFrames.get(parsed.data)?.entry;
-    if (entry?.liveHeight && entry.node.matches(':popover-open')) {
+      key === resultKey
+        ? [...embeddedFrames.values()].find(frame => frame.slot === slot)
+        : held?.entry;
+    if (root && entry?.liveHeight && entry.slot === slot && validPreview(root, entry)) {
       entry.node.focus({ preventScroll: true });
     }
   });
@@ -404,24 +408,26 @@ if (
     }
   }
 
+  function validPreview(root: Element, entry: EmbeddedFrameState): boolean {
+    const { node } = entry;
+    const source = previewSource(node);
+    return (
+      root.isConnected &&
+      root.contains(node) &&
+      root.querySelectorAll('iframe').length === 1 &&
+      node.matches(':popover-open') &&
+      sandboxedPreview(node) &&
+      source.url === entry.url &&
+      source.wrapper === entry.wrapper &&
+      source.nested === entry.nested &&
+      !(source.nested ?? node).contentDocument &&
+      isWidgetDocument(source.url, provider, node.title)
+    );
+  }
+
   function checkEarlierFrames(): void {
     for (const { root, entry } of earlierFrames.values()) {
-      const { node } = entry;
-      const source = previewSource(node);
-      if (
-        !root.isConnected ||
-        !root.contains(node) ||
-        root.querySelectorAll('iframe').length !== 1 ||
-        !node.matches(':popover-open') ||
-        !sandboxedPreview(node) ||
-        source.url !== entry.url ||
-        source.wrapper !== entry.wrapper ||
-        source.nested !== entry.nested ||
-        (source.nested ?? node).contentDocument ||
-        !isWidgetDocument(source.url, provider, node.title)
-      ) {
-        releaseFrame(entry, true);
-      }
+      if (!validPreview(root, entry)) releaseFrame(entry, true);
     }
   }
 

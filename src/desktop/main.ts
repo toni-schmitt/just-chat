@@ -138,7 +138,7 @@ import {
   clearWidgetFrames,
   registerWidgetFrames,
   releaseWidgetFrame,
-  widgetFrameVersion,
+  widgetFrameBinding,
 } from './widget-frames.ts';
 
 function errorMessage(error: unknown): string {
@@ -574,13 +574,14 @@ ipcMain.on(IPC_CHANNELS.appFocusWidget, (event, ...args: unknown[]) => {
   if (!parsed.success) return;
   const [sessionId, version, key] = parsed.data;
   // An earlier guide keeps its own binding when a later reply is selected.
+  const frame = widgetFrameBinding(current, key);
   if (
     current.sessionId !== sessionId ||
     !Object.values(current.liveKeys).includes(key) ||
-    widgetFrameVersion(current, key) !== version
+    frame?.version !== version
   )
     return;
-  current.contents.send(IPC_CHANNELS.providerFocusWidget, key);
+  current.contents.send(IPC_CHANNELS.providerFocusWidget, { key, slot: frame.slot });
 });
 
 ipcMain.on(IPC_CHANNELS.appFocusProvider, event => {
@@ -3644,7 +3645,7 @@ ipcMain.on(IPC_CHANNELS.providerResultClosed, (event, raw: unknown) => {
       current.verified &&
       current.panel === 'inline' &&
       Object.values(current.liveKeys).includes(retained) &&
-      widgetFrameVersion(current, retained) !== undefined
+      widgetFrameBinding(current, retained)?.version !== undefined
     ) {
       // The selected answer is gone, but a verified sandbox from another
       // answer is still in use. Invalidate only the outgoing selection.
@@ -3658,7 +3659,7 @@ ipcMain.on(IPC_CHANNELS.providerResultClosed, (event, raw: unknown) => {
       return;
     }
     publish();
-  } else if (detached && widgetFrameVersion(current, key) !== undefined) {
+  } else if (detached && widgetFrameBinding(current, key)?.version !== undefined) {
     // Drop the detached turn before the renderer tries to restore its
     // frame. The incoming snapshot may use a different key for this row.
     forgetLiveKey(current, key);
@@ -3817,7 +3818,7 @@ ipcMain.on(IPC_CHANNELS.providerWidgetLayout, (event, rawKey: unknown, rawLayout
       : typeof layout !== 'string' &&
           current.panel === 'inline' &&
           Object.values(current.liveKeys).includes(key)
-        ? widgetFrameVersion(current, key)
+        ? widgetFrameBinding(current, key)?.version
         : undefined;
   if (version === undefined) return;
   shellContents?.send(IPC_CHANNELS.appWidgetLayout, {

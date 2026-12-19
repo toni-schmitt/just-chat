@@ -46,6 +46,7 @@ interface VisiblePreview {
   // Guard navigation during installation. Only a completed installation
   // may keep a preview alive or resize it after another reply is selected.
   version?: number;
+  slot: string;
   frameId: number;
   wrapperId?: number;
   source: string;
@@ -58,12 +59,15 @@ export function clearWidgetFrames(chat: ActiveWidgetChat): void {
   visiblePreviews.delete(chat);
 }
 
-export function widgetFrameVersion(chat: ActiveWidgetChat, key: string): number | undefined {
-  return visiblePreviews.get(chat)?.get(key)?.version;
+export function widgetFrameBinding(
+  chat: ActiveWidgetChat,
+  key: string,
+): Readonly<VisiblePreview> | undefined {
+  return visiblePreviews.get(chat)?.get(key);
 }
 
 export function releaseWidgetFrame(chat: ActiveWidgetChat, key: string): number | undefined {
-  const version = widgetFrameVersion(chat, key);
+  const version = widgetFrameBinding(chat, key)?.version;
   visiblePreviews.get(chat)?.delete(key);
   return version;
 }
@@ -296,6 +300,7 @@ export function registerWidgetFrames(
         const previews = visiblePreviews.get(request.chat) ?? new Map<string, VisiblePreview>();
         visiblePreviews.set(request.chat, previews);
         preview = {
+          slot,
           frameId: request.frame.frameTreeNodeId,
           ...(wrapper ? { wrapperId: wrapper.frame.frameTreeNodeId } : {}),
           source: request.source,

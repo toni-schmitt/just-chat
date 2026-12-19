@@ -13,6 +13,7 @@ import {
   providerBoundsArgsSchema,
   providerCommandRequestSchema,
   providerFlushedPayloadSchema,
+  providerFocusWidgetSchema,
   providerFrameConfirmArgsSchema,
   providerFrameRequestArgsSchema,
   providerResultClosedPayloadSchema,
@@ -257,6 +258,10 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
     assert.equal(providerResultClosedPayloadSchema.safeParse(invalid).success, false);
   }
   assert.ok(widgetFocusArgsSchema.safeParse(['chat', 2, 'first']).success);
+  assert.ok(providerFocusWidgetSchema.safeParse({ key: 'first', slot: 'binding' }).success);
+  for (const slot of [undefined, '', 'x'.repeat(61), 42]) {
+    assert.equal(providerFocusWidgetSchema.safeParse({ key: 'first', slot }).success, false);
+  }
   for (const invalid of [
     ['', 2, 'first'],
     ['chat', -1, 'first'],

@@ -378,12 +378,16 @@ export interface RendererEventPayloads {
 export type VoidRendererEventChannel = typeof IPC_CHANNELS.appUnmountProvider;
 
 export const providerBoundsArgsSchema = z.tuple([z.string().min(1), boundsSchema]);
-export const widgetKeySchema = z.string().min(1).max(256);
+const widgetKeySchema = z.string().min(1).max(256);
 export const widgetFocusArgsSchema = z.tuple([
   z.string().min(1),
   z.number().int().nonnegative(),
   widgetKeySchema,
 ]);
+export const providerFocusWidgetSchema = z.strictObject({
+  key: widgetKeySchema,
+  slot: z.string().min(1).max(60),
+});
 export const widgetOffsetsSchema = z
   .array(
     z.strictObject({
