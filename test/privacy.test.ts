@@ -1623,6 +1623,79 @@ void test('ChatGPT waits for the real editor while guarding native sends during 
   assert.ok(page.isSendEvent({ type: 'keydown', key: 'Enter', target: editor }));
 });
 
+void test('ChatGPT waits for its disabled Send button without resending or replacing later edits', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const { document, window } = parseHTML(`<html><body>
+    <header><span>Temporary Chat</span></header>
+    <form><textarea id="prompt-textarea"></textarea>
+      <button type="submit" aria-label="Send" disabled>Send</button></form>
+  </body></html>`);
+  const page = createAdapter(CHATGPT_ID, document, adapterWindow(window));
+  const editor = document.querySelector('textarea');
+  const button = document.querySelector('button');
+  assert.ok(editor && button);
+  const sent: string[] = [];
+  button.addEventListener('click', () => sent.push(editor.value));
+  const unrelated = document.createElement('button');
+  unrelated.textContent = 'Send';
+  unrelated.addEventListener('click', () => sent.push('Wrong button'));
+  document.body.append(unrelated);
+  const advance = async (ms: number) => {
+    for (let elapsed = 0; elapsed < ms; elapsed += 50) {
+      t.mock.timers.tick(50);
+      await Promise.resolve();
+    }
+  };
+  const first = page.send('First question', Date.now() + 30000);
+  await advance(1500);
+  assert.deepEqual(sent, []);
+  assert.equal(editor.value, 'First question');
+  button.disabled = false;
+  await advance(250);
+  await first;
+  assert.deepEqual(sent, ['First question']);
+
+  button.disabled = true;
+  const edited = assert.rejects(page.send('Second question', Date.now() + 30000), /full message/);
+  await advance(1500);
+  editor.value = 'Changed in Original';
+  button.disabled = false;
+  await advance(250);
+  await edited;
+  assert.deepEqual(sent, ['First question']);
+  assert.equal(editor.value, 'Changed in Original');
+
+  button.disabled = true;
+  const timedOut = assert.rejects(
+    page.send('Never ready', Date.now() + 30000),
+    /Send is unavailable/,
+  );
+  await advance(4100);
+  await timedOut;
+  assert.equal(editor.value, 'Changed in Original');
+  assert.deepEqual(sent, ['First question']);
+
+  const expired = assert.rejects(page.send('Deadline', Date.now() + 1550), /too long/);
+  await advance(1500);
+  button.disabled = false;
+  await advance(250);
+  await expired;
+  assert.equal(editor.value, 'Changed in Original');
+  assert.deepEqual(sent, ['First question']);
+
+  button.disabled = true;
+  const unverified = assert.rejects(
+    page.send('Keep private', Date.now() + 30000),
+    /private chat isn.t ready/,
+  );
+  await advance(1500);
+  document.querySelector('header')?.remove();
+  button.disabled = false;
+  await advance(250);
+  await unverified;
+  assert.deepEqual(sent, ['First question']);
+});
+
 void test('ChatGPT can decorate each Markdown URL between plain text nodes', async () => {
   const { document, window } = parseHTML(`<html><body>
     <header><span>Temporary Chat</span></header>
