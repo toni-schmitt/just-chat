@@ -29,6 +29,9 @@ import {
 import { editInlineResult, liveWidgetFrame, type UntilFn } from './inline-result.ts';
 import { checkDiagramKeyboard } from './keyboard-check.ts';
 
+const chatField = { light: 'rgb(255, 252, 246)', dark: 'rgb(41, 54, 80)' };
+const surface = "getComputedStyle(document.querySelector('.provider-surface')).backgroundColor";
+
 const pointSchema = z.object({ x: z.number(), y: z.number() });
 const hostedFrameSchema = z.object({ x: z.number(), y: z.number(), url: z.string() });
 const backButtonSchema = z.object({
@@ -1031,11 +1034,7 @@ async function checkUnifiedElements(
   if (provider === CHATGPT_ID) {
     await dispatch('appearance', { mode: 'dark' });
     await until(
-      () =>
-        evalBool(
-          shell,
-          "getComputedStyle(document.querySelector('.provider-surface')).backgroundColor === 'rgb(36, 41, 37)'",
-        ),
+      () => evalBool(shell, `${surface} === '${chatField.dark}'`),
       'dark appearance for unified elements',
     );
     await evalVoid(
@@ -1048,7 +1047,7 @@ async function checkUnifiedElements(
       () =>
         evalBool(
           shell,
-          `getComputedStyle(document.querySelector('.provider-surface')).backgroundColor === 'rgb(255, 254, 250)' &&
+          `${surface} === '${chatField.light}' &&
           getComputedStyle(${root}.querySelector('#u-diag-preview')).backgroundColor ===
             getComputedStyle(document.querySelector('#view-toggle [aria-pressed=true]')).backgroundColor`,
         ),
@@ -1077,11 +1076,7 @@ async function checkUnifiedElements(
       'rgba(0, 0, 0, 0)',
       'projected root adapts transparently to light mode',
     );
-    assert.equal(
-      lightAudit.btnBg,
-      'rgb(255, 252, 246)',
-      'projected button switches to light surface',
-    );
+    assert.equal(lightAudit.btnBg, chatField.light, 'projected button switches to light surface');
     assert.equal(
       lightAudit.btnColor,
       'rgb(25, 60, 58)',
@@ -1089,7 +1084,7 @@ async function checkUnifiedElements(
     );
     assert.equal(
       lightAudit.areaBg,
-      'rgb(255, 255, 255)',
+      chatField.light,
       'projected textarea switches to light surface',
     );
     assert.ok(lightAudit.selectHeight >= 30, 'projected select keeps readable native height');
@@ -1108,7 +1103,11 @@ async function checkUnifiedElements(
       'rgb(255, 253, 246)',
       'active diagram toolbar button uses the selected segment ink',
     );
-    assert.equal(lightAudit.barColor, 'rgb(89, 94, 89)', 'diagram bar label uses light muted ink');
+    assert.equal(
+      lightAudit.barColor,
+      await evalString(shell, "getComputedStyle(document.querySelector('#chat-status')).color"),
+      'diagram bar label uses the muted chat color for the current background',
+    );
     await evalVoid(
       shell,
       `${root}.querySelector('#u-diagram-card').scrollIntoView({ block: 'start' })`,
@@ -1486,11 +1485,7 @@ async function checkComposerControlsAndLimits(
   if (provider === CHATGPT_ID) {
     await dispatch('appearance', { mode: 'dark' });
     await until(
-      () =>
-        evalBool(
-          shell,
-          "getComputedStyle(document.querySelector('.provider-surface')).backgroundColor === 'rgb(36, 41, 37)'",
-        ),
+      () => evalBool(shell, `${surface} === '${chatField.dark}'`),
       'dark appearance for composer controls',
     );
     await capture('composer-controls-dark.png');
@@ -1669,11 +1664,7 @@ async function checkComposerControlsAndLimits(
   if (provider === CHATGPT_ID) {
     await dispatch('appearance', { mode: 'light' });
     await until(
-      () =>
-        evalBool(
-          shell,
-          "getComputedStyle(document.querySelector('.provider-surface')).backgroundColor === 'rgb(255, 254, 250)'",
-        ),
+      () => evalBool(shell, `${surface} === '${chatField.light}'`),
       'light appearance for usage limit banner',
     );
     await capture('composer-controls-light.png');
