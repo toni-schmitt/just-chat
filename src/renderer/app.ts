@@ -370,7 +370,6 @@ window.justChat.onWidgetLayout(packet => {
     measureProvider();
     return;
   }
-  restorePreviews.delete(packet.key);
   let raw: unknown;
   try {
     raw = JSON.parse(packet.layout);
@@ -588,7 +587,9 @@ function placeLivePreviews(
       (key === view.resultKey && packet.version !== view.panelVersion)
     )
       return [];
-    const marker = findWidgetHost(slot)?.shadowRoot?.querySelector('[data-live-frame]');
+    const host = findWidgetHost(slot);
+    if (host?.layoutPacket !== packet) return [];
+    const marker = host.shadowRoot?.querySelector('[data-live-frame]');
     if (!marker) return [];
     const box = marker.getBoundingClientRect(),
       bounds = slot.getBoundingClientRect();
@@ -727,6 +728,7 @@ function measureProvider(): void {
         )
       : undefined;
   let target: HTMLElement | null = separate ? liveRegion : (retained ?? null);
+  let activeReady = false;
   const clip = chatScroll.getBoundingClientRect();
   let best = '';
   let score = 0;
@@ -763,7 +765,16 @@ function measureProvider(): void {
       grewLatest = true;
     }
     const active = view.panel === 'inline' && view.resultKey === key && view.verified;
-    if (active) target = slot;
+    if (active) {
+      target = slot;
+      // The first layout can still use Original's width. Keep this guide
+      // selected until the chat has applied its layout at the new width.
+      const packet = widgetLayouts.get(key);
+      activeReady =
+        packet?.version === view.panelVersion &&
+        (packet.originalOnly || widgetHost?.layoutPacket === packet);
+      if (activeReady) restorePreviews.delete(key);
+    }
     slot.toggleAttribute(
       'data-live',
       (active || slot === retained) && !covered && view.panelVersion >= parkedVersion,
@@ -854,11 +865,7 @@ function measureProvider(): void {
     guest.inert = localLayout;
     setAttribute(guest, 'data-mounted', view.panel);
     setAttribute(guestHost, 'data-mounted', view.panel);
-    if (
-      focusKey &&
-      view.resultKey === focusKey &&
-      widgetLayouts.get(focusKey)?.version === view.panelVersion
-    ) {
+    if (focusKey && view.resultKey === focusKey && activeReady) {
       // Deliver Enter to the newly placed frame before binding another reply.
       // A cached layout can still reserve space while its replacement loads.
       preferredAt = chatScroll.scrollTop;
@@ -876,8 +883,7 @@ function measureProvider(): void {
     !separate &&
     !covered &&
     !view.generating &&
-    (!view.resultKey ||
-      (view.panel === 'inline' && widgetLayouts.get(view.resultKey)?.version === view.panelVersion))
+    (!view.resultKey || activeReady)
   ) {
     for (const slot of liveSlots) {
       const key = slot.dataset['key'];
@@ -940,7 +946,8 @@ chatScroll.addEventListener('activate-result', event => {
   }
   // A reserved space can outlive its frame during a provider update.
   // Leave focus on that slot until there is a visible guide to enter.
-  if (widgetLayouts.get(key)?.layout?.liveFrameHeight) {
+  const packet = widgetLayouts.get(key);
+  if (packet?.layout?.liveFrameHeight && findWidgetHost(target)?.layoutPacket === packet) {
     focusRunningWidget(key);
     return;
   }

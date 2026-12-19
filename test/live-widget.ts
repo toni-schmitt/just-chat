@@ -628,6 +628,22 @@ export async function checkLiveWidget(
         evalBool(guest, "!document.querySelector('iframe[data-jc-live-frame]')"),
       'remove both inline presentations in Original',
     );
+    if (!replaceAnswer) {
+      // The first layout can still describe Original's wider viewport.
+      // Let the guest shrink to the chat column only after it sends that layout.
+      await evalVoid(
+        shell,
+        `(() => {
+          const guest = document.querySelector('.provider-surface');
+          guest.style.width = '${String(width + 80)}px';
+          const stop = window.justChat.onWidgetLayout(packet => {
+            if (packet.key !== ${JSON.stringify(firstKey)} || typeof packet.layout !== 'string') return;
+            stop();
+            guest.style.removeProperty('width');
+          });
+        })()`,
+      );
+    }
     await evalVoid(shell, "document.querySelector('[data-mode=unified]').click()");
     await until(
       async () =>
@@ -638,6 +654,11 @@ export async function checkLiveWidget(
     );
     if (!replaceAnswer) {
       assert.equal(frame.frameToken, token);
+      await evalVoid(frame, "document.body.style.minHeight = '248px'");
+      await until(
+        async () => (await evalBool(frame, 'innerHeight === 248')) && (await bothInPlace()),
+        'the first guide can still grow after returning from a wider viewport',
+      );
       assert.ok(
         await evalBool(frame, "document.querySelector('#side').textContent === 'Right edge'"),
       );
