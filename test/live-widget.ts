@@ -441,6 +441,15 @@ export async function checkLiveWidget(
     `window.parkEvents = 0;
      window.stopCountingParks = window.justChat.onParkProvider(() => { window.parkEvents++; }); void 0`,
   );
+  // The main process still has a key from the previous snapshot, but the
+  // provider has already removed its loading reply.
+  const missingKey = firstKey + '-removed';
+  session.liveKeys[3] = missingKey;
+  await dispatch('panel', { id: session.record.id, mode: 'inline', key: missingKey });
+  assert.equal(session.panel, 'inline', 'a missing placeholder keeps the earlier preview open');
+  assert.equal(session.resultKey, '');
+  assert.ok(!Object.values(session.liveKeys).includes(missingKey));
+  assert.ok(await evalBool(frame, "document.documentElement.hasAttribute('data-jc-frame')"));
   await send('Show me another gesture');
   const earlier = "document.querySelector('.inline-result')";
   await until(
@@ -695,8 +704,19 @@ export async function checkLiveWidget(
   }
   await evalVoid(
     guest,
-    `document.body.style.minHeight = '2400px';
-     document.querySelector('[data-just-chat-result=inline]').remove()`,
+    `(() => {
+      document.body.style.minHeight = '2400px';
+      const selected = document.querySelector('[data-just-chat-result=inline]');
+      const replacement = document.createElement(selected.localName);
+      replacement.dataset.messageAuthorRole = 'assistant';
+      replacement.dataset.messageId = selected.dataset.messageId;
+      replacement.innerHTML = '<div class="markdown">Loading guide</div><iframe title="Guide" sandbox="allow-scripts" srcdoc="Loading"></iframe>';
+      replacement.addEventListener('beforetoggle', () => {
+        window.removedDuringOpen = true;
+        replacement.remove();
+      }, {once: true});
+      selected.replaceWith(replacement);
+    })()`,
   );
   await until(
     () =>
@@ -704,7 +724,7 @@ export async function checkLiveWidget(
       !session.resultKey &&
       evalBool(
         guest,
-        "document.querySelectorAll('iframe[data-jc-live-frame]:popover-open').length === 1",
+        "window.removedDuringOpen && document.querySelectorAll('iframe[data-jc-live-frame]:popover-open').length === 1",
       ),
     'the selected answer can disappear while another verified preview stays open',
   );

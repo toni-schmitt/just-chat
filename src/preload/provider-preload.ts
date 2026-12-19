@@ -1142,9 +1142,15 @@ if (
               showResult(key, true);
               reopened = adapter.resultOpen();
             } catch {
-              // If the replacement disappeared too, close as usual below.
+              // The replacement can disappear as its popover opens.
             }
-          } else retained = live.find(other => earlierFrames.has(other));
+            // Read the current document below instead of publishing the
+            // snapshot that still contains the vanished replacement.
+            if (!reopened) replacement = undefined;
+          }
+          if (!reopened && adapter.privateState().verified) {
+            retained = live.find(other => other !== key && earlierFrames.has(other));
+          }
         }
         if (!reopened) {
           // A new turn ID must be chosen by the shell after the snapshot is
@@ -1413,6 +1419,21 @@ if (
         ipcRenderer.send(IPC_CHANNELS.providerReply, request.id, '');
       } catch (error: unknown) {
         const msg = error instanceof Error ? error.message : String(error);
+        // A loading reply may disappear between the snapshot and the
+        // switch. Report the surviving frame before completing the command
+        // so the main process can retire just the missing selection.
+        if (
+          request.action === 'result' &&
+          request.value.inline &&
+          !resultNode &&
+          earlierFrames.size &&
+          adapter.privateState().verified
+        ) {
+          checkEarlierFrames();
+          const { key } = request.value;
+          const retained = [...earlierFrames.keys()].find(other => other !== key);
+          if (retained) ipcRenderer.send(IPC_CHANNELS.providerResultClosed, { key, retained });
+        }
         ipcRenderer.send(IPC_CHANNELS.providerReply, request.id, msg);
       }
     })();
