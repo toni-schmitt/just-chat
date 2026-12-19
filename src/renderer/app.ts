@@ -1346,7 +1346,7 @@ function shortcut(command: ShortcutCommand): void {
 document.addEventListener('keydown', event => {
   if (event.defaultPrevented || (event.key !== 'F6' && event.key !== 'Escape')) return;
   if (hasModalDialog()) return;
-  if (historyPending && event.key === 'Escape') {
+  if ((historyOpen || historyPending) && event.key === 'Escape') {
     event.preventDefault();
     setHistory(false);
     return;

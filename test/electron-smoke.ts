@@ -55,7 +55,11 @@ import {
 } from './eval-helpers.ts';
 import { checkSavedChats } from './history-check.ts';
 import { editInlineResult, readInlineResult } from './inline-result.ts';
-import { checkComposerCycle, checkOptionsKeyboard } from './keyboard-check.ts';
+import {
+  checkComposerCycle,
+  checkHomeHistoryKeyboard,
+  checkOptionsKeyboard,
+} from './keyboard-check.ts';
 import { checkLandscapes, checkWelcomeWhileDecoding } from './landscape-check.ts';
 import { checkListContinuation } from './list-continuation.ts';
 import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
@@ -4584,6 +4588,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   );
   await capture('home.png');
   results.push('Desktop home renders with four native-mode provider choices.');
+  await checkHomeHistoryKeyboard(shellContents, until);
   await checkChatLayout(context, until, shellErrors);
   assert.deepEqual(shellErrors, [], 'chat layout must leave the renderer console clear');
   results.push(

@@ -564,6 +564,8 @@ ipcMain.on(IPC_CHANNELS.appHistoryAction, (event, rawName: unknown, rawValue: un
 
 function shellShortcut(command: ShortcutCommand): void {
   if (!win || win.isDestroyed() || !shellContents || shellContents.isDestroyed()) return;
+  // Reveal the shell before New chat tries to focus a provider card.
+  if (command === 'new') void history?.setOpen(false);
   shellContents.focus();
   shellContents.send(IPC_CHANNELS.appShortcut, command);
 }

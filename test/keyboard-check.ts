@@ -16,6 +16,41 @@ const draft = "document.querySelector('#chat-draft')";
 const focused =
   "document.activeElement.id === 'chat-draft' && document.activeElement.checkVisibility()";
 
+export async function checkHomeHistoryKeyboard(shell: WebContents, until: UntilFn): Promise<void> {
+  const open = async () => {
+    press(shell, 'k', true);
+    await until(
+      () => evalBool(shell, "document.body.classList.contains('history-open')"),
+      'History covers the provider cards',
+    );
+  };
+  await open();
+  press(shell, 'n', true);
+  await until(
+    () =>
+      evalBool(
+        shell,
+        `!document.body.classList.contains('history-open') &&
+          document.activeElement === document.querySelector('.launcher-choice') &&
+          document.activeElement.checkVisibility({ visibilityProperty: true })`,
+      ),
+    'New chat closes History and focuses the first visible provider',
+  );
+  await open();
+  // A native shortcut can move focus back to the shell under the overlay.
+  shell.focus();
+  press(shell, 'Escape');
+  await until(
+    () =>
+      evalBool(
+        shell,
+        `!document.body.classList.contains('history-open') &&
+          document.activeElement.id === 'history-toggle'`,
+      ),
+    'Escape in the shell dismisses an open History panel',
+  );
+}
+
 export async function checkOptionsKeyboard(
   shell: WebContents,
   until: UntilFn,
