@@ -56,6 +56,7 @@ const unifiedAuditSchema = z.object({
   diagramBtnsVisible: z.boolean(),
   previewActive: z.boolean(),
   defaultBtnRadius: z.number(),
+  defaultBtnHeight: z.number(),
   switchThumbBg: z.string(),
   canvasWidth: z.number(),
   chromeOmitted: z.boolean(),
@@ -780,6 +781,7 @@ async function checkUnifiedElements(
         }),
         previewActive: Boolean(sr.querySelector('#u-diag-preview')?.hasAttribute('data-jc-active')),
         defaultBtnRadius: parseFloat(getComputedStyle(defaultBtn).borderRadius),
+        defaultBtnHeight: defaultBtn.getBoundingClientRect().height,
         switchThumbBg: getComputedStyle(thumb).backgroundColor,
         canvasWidth: canvasImg.naturalWidth,
         chromeOmitted: !sr.querySelector('#u-chrome-actions') && !sr.querySelector('#u-pua-bar') && !sr.querySelector('#u-rewrite') && !sr.querySelector('#u-more'),
@@ -820,7 +822,10 @@ async function checkUnifiedElements(
     `${provider} renders all diagram bar controls cleanly without clipping`,
   );
   assert.equal(audit.previewActive, true, `${provider} highlights active Preview button`);
-  assert.ok(audit.defaultBtnRadius >= 6, `${provider} rounds unstyled provider buttons`);
+  assert.ok(
+    audit.defaultBtnHeight >= 28 && audit.defaultBtnRadius >= audit.defaultBtnHeight / 2,
+    `${provider} gives unstyled result buttons pill ends`,
+  );
   assert.notEqual(
     audit.switchThumbBg,
     'rgba(0, 0, 0, 0)',
@@ -1029,7 +1034,7 @@ async function checkUnifiedElements(
       () =>
         evalBool(
           shell,
-          "getComputedStyle(document.querySelector('.unified-chat')).backgroundColor === 'rgb(36, 41, 37)'",
+          "getComputedStyle(document.querySelector('.provider-surface')).backgroundColor === 'rgb(36, 41, 37)'",
         ),
       'dark appearance for unified elements',
     );
@@ -1043,8 +1048,9 @@ async function checkUnifiedElements(
       () =>
         evalBool(
           shell,
-          `getComputedStyle(document.querySelector('.unified-chat')).backgroundColor === 'rgb(255, 254, 250)' &&
-          getComputedStyle(${root}.querySelector('#u-diag-preview')).backgroundColor === 'rgb(255, 255, 255)'`,
+          `getComputedStyle(document.querySelector('.provider-surface')).backgroundColor === 'rgb(255, 254, 250)' &&
+          getComputedStyle(${root}.querySelector('#u-diag-preview')).backgroundColor ===
+            getComputedStyle(document.querySelector('#view-toggle [aria-pressed=true]')).backgroundColor`,
         ),
       'light appearance settled for unified elements',
     );
@@ -1073,12 +1079,12 @@ async function checkUnifiedElements(
     );
     assert.equal(
       lightAudit.btnBg,
-      'rgb(255, 255, 255)',
+      'rgb(255, 252, 246)',
       'projected button switches to light surface',
     );
     assert.equal(
       lightAudit.btnColor,
-      'rgb(41, 45, 42)',
+      'rgb(25, 60, 58)',
       'projected button text switches to light ink',
     );
     assert.equal(
@@ -1094,13 +1100,13 @@ async function checkUnifiedElements(
     );
     assert.equal(
       lightAudit.activeDiagBg,
-      'rgb(255, 255, 255)',
-      'active diagram toolbar button uses crisp light surface',
+      'rgb(32, 89, 78)',
+      'active diagram toolbar button uses the selected segment fill',
     );
     assert.equal(
       lightAudit.activeDiagColor,
-      'rgb(89, 88, 125)',
-      'active diagram toolbar button uses light accent ink',
+      'rgb(255, 253, 246)',
+      'active diagram toolbar button uses the selected segment ink',
     );
     assert.equal(lightAudit.barColor, 'rgb(89, 94, 89)', 'diagram bar label uses light muted ink');
     await evalVoid(
@@ -1483,7 +1489,7 @@ async function checkComposerControlsAndLimits(
       () =>
         evalBool(
           shell,
-          "getComputedStyle(document.querySelector('.unified-chat')).backgroundColor === 'rgb(36, 41, 37)'",
+          "getComputedStyle(document.querySelector('.provider-surface')).backgroundColor === 'rgb(36, 41, 37)'",
         ),
       'dark appearance for composer controls',
     );
@@ -1666,7 +1672,7 @@ async function checkComposerControlsAndLimits(
       () =>
         evalBool(
           shell,
-          "getComputedStyle(document.querySelector('.unified-chat')).backgroundColor === 'rgb(255, 254, 250)'",
+          "getComputedStyle(document.querySelector('.provider-surface')).backgroundColor === 'rgb(255, 254, 250)'",
         ),
       'light appearance for usage limit banner',
     );

@@ -42,10 +42,22 @@
   box-shadow: inset 0 0 0 1px var(--jc-outline) !important;
   transition-property: transform !important;
 }
+:where([data-just-chat-result='inline'], html[data-jc-frame])
+  [data-jc-control-default][data-jc-paper='control'] {
+  --jc-fill: var(--jc-field);
+  --jc-label: var(--jc-ink);
+  --jc-outline: var(--jc-line);
+}
+:where([data-just-chat-result='inline'], html[data-jc-frame])
+  [data-jc-control-default][data-jc-paper='selected'] {
+  --jc-fill: var(--jc-water);
+  --jc-label: var(--jc-on-water);
+  --jc-outline: transparent;
+}
 :where([data-just-chat-result='inline'], html[data-jc-frame]) [data-jc-control-default] {
-  border-radius: 8px !important;
+  border-radius: 999px !important;
   border: 1px solid var(--jc-outline, var(--border)) !important;
-  box-shadow: 0 1px 2px var(--shadow) !important;
+  box-shadow: var(--jc-button-shadow) !important;
   padding: 6px 12px !important;
   font-family: var(--jc-font) !important;
   font-size: 13px !important;

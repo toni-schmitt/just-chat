@@ -15,11 +15,13 @@ import {
   mergeSnapshot,
   newConversation,
   reconcileUserEchoes,
+  recordSummary,
   restoreSubmittedText,
   turnOffset,
   validateMessages,
 } from '../src/desktop/archive.ts';
 import { createHistorySearch } from '../src/desktop/history-search.ts';
+import { HistoryIndex } from '../src/desktop/history-index.ts';
 import { draftLimit, savedContext } from '../src/shared/continuation.ts';
 import { type AnswerFormatNode } from '../src/shared/answer-format.ts';
 import { CHATGPT_ID, CLAUDE_ID, MISTRAL_ID } from '../src/shared/ids.ts';
@@ -36,6 +38,58 @@ async function setup(t: TestContext): Promise<Archive> {
   await archive.init();
   return archive;
 }
+
+void test('History merges saves and deletions that race its first scan', async () => {
+  const index = new HistoryIndex();
+  const old = recordSummary(newConversation(CHATGPT_ID));
+  const removed = recordSummary(newConversation(CLAUDE_ID));
+  const latest = { ...old, title: 'Updated while loading' };
+  const added = { ...recordSummary(newConversation(MISTRAL_ID)), updatedAt: '2100-01-01' };
+  const scan = Promise.withResolvers<typeof index.records>();
+  let calls = 0;
+  const archive = {
+    list: () => {
+      calls++;
+      return scan.promise;
+    },
+  };
+  const first = index.load(archive);
+  assert.equal(first, index.load(archive));
+  index.save(removed);
+  index.remove(removed.id);
+  index.save(latest);
+  index.save(added);
+  scan.resolve([old, removed]);
+  await first;
+  assert.deepEqual(index.records, [added, latest]);
+  const same = index.records;
+  await index.load(archive);
+  assert.equal(calls, 1);
+  assert.equal(same, index.records);
+});
+
+void test('History retries a failed first scan', async () => {
+  const index = new HistoryIndex();
+  const chat = recordSummary(newConversation(CHATGPT_ID));
+  await assert.rejects(index.load({ list: () => Promise.reject(new Error('Unavailable')) }));
+  await index.load({ list: () => Promise.resolve([chat]) });
+  assert.deepEqual(index.records, [chat]);
+});
+
+void test('History keeps the latest save first without changing previously published rows', () => {
+  const index = new HistoryIndex();
+  const earliest = { ...recordSummary(newConversation(CLAUDE_ID)), updatedAt: '2026-01-01' };
+  const latest = { ...recordSummary(newConversation(CHATGPT_ID)), updatedAt: '2026-01-03' };
+  const middle = { ...recordSummary(newConversation(MISTRAL_ID)), updatedAt: '2026-01-02' };
+  index.save(latest);
+  index.save(earliest);
+  index.save(middle);
+  const before = index.records;
+  const edited = { ...earliest, updatedAt: latest.updatedAt };
+  index.save(edited);
+  assert.deepEqual(before, [latest, middle, earliest]);
+  assert.deepEqual(index.records, [edited, latest, middle]);
+});
 
 void test('a conversation survives restart in a private, readable JSON file', async t => {
   const archive = await setup(t);
@@ -72,7 +126,9 @@ void test('History matches every saved message and keeps summaries short', async
   await archive.save(other);
   const records = await archive.list();
   const summary = records.find(item => item.id === chat.id);
-  assert.equal(summary?.preview, 'What about Stockholm?');
+  assert.ok(summary);
+  assert.equal(summary.opening, 'A'.repeat(120));
+  assert.equal(summary.preview, 'What about Stockholm?');
   assert.ok(!JSON.stringify(records).includes('archipelago'));
   const signal = new AbortController().signal;
   const search = createHistorySearch(archive);

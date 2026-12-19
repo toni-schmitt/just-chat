@@ -14,7 +14,11 @@ import {
   type ProviderId,
 } from '../src/shared/ids.ts';
 import { type ComposerControlOption } from '../src/shared/models.ts';
-import { verifyClaudeSailfish } from './claude-sailfish.ts';
+import {
+  COMPOSER_PROGRESS_SCRIPT,
+  composerProgressSchema,
+  verifyClaudeSailfish,
+} from './claude-sailfish.ts';
 import {
   errorMessage,
   evalBool,
@@ -38,6 +42,111 @@ async function waitFor(
     await delay(250);
   }
   throw new Error(typeof message === 'string' ? message : message());
+}
+
+// Gemini can mount its picker well after the editor. Some accounts have no
+// picker, so require it after reload only if the site offered it beforehand.
+async function waitForModel(state: PrivateCheckContext['state']): Promise<boolean> {
+  const end = Date.now() + 6000;
+  while (Date.now() < end) {
+    if (state().current?.controls.some(control => control.kind === 'model')) return true;
+    await delay(200);
+  }
+  return false;
+}
+
+async function checkReload(shell: WebContents): Promise<void> {
+  await evalVoid(shell, "document.querySelector('#session-status').click()");
+  const failure = await evalString(
+    shell,
+    `new Promise(resolve => {
+      const badge = document.querySelector('#session-status');
+      const menu = document.querySelector('#chat-options');
+      const button = menu.querySelector('[data-action=reload]');
+      const position = () => [button.getBoundingClientRect().left, button.offsetTop, menu.offsetHeight].join(',');
+      const before = position();
+      const start = performance.now();
+      const trace = [];
+      let checking = false;
+      let problem = '';
+      const finish = () => {
+        observer.disconnect();
+        clearTimeout(timeout);
+        unsubscribe();
+        resolve(problem && problem + ' (initial ' + before + '). ' + trace.join(' / '));
+      };
+      const unsubscribe = window.justChat.subscribe(({ current }) => {
+        if (!current || trace.length >= 24) return;
+        const status = [current.loading ? 'loading' : 'loaded',
+          current.providerIssue || (current.verified ? 'verified' : 'unverified'),
+          current.composerReady ? 'ready' : 'waiting', position()].join(' ');
+        if (!trace.at(-1)?.endsWith(status)) trace.push(Math.round(performance.now()-start) + 'ms ' + status);
+      });
+      const observer = new MutationObserver(() => {
+        if (!button.checkVisibility()) problem ||= 'Reload button disappeared';
+        if (!document.querySelector('[data-action=paste-link]').hidden) problem ||= 'Paste link appeared';
+        if (!document.querySelector('#provider-instruction').hidden) problem ||= 'Sign-in instructions appeared';
+        if (position() !== before) problem ||= 'Reload moved to ' + position();
+        if (!badge.classList.contains('verified')) checking = true;
+        else if (checking) finish();
+      });
+      const timeout = setTimeout(() => {
+        problem ||= checking ? 'Private mode did not return' : 'Reload did not start';
+        finish();
+      }, 18000);
+      observer.observe(document.querySelector('.shell-bar'), { attributes: true, childList: true, subtree: true });
+      observer.observe(menu, { attributes: true, childList: true, subtree: true });
+      button.click();
+    })`,
+  );
+  if (failure) throw new Error(failure);
+  await evalVoid(shell, "document.querySelector('#session-status').click()");
+}
+
+async function checkChatViews(shell: WebContents): Promise<void> {
+  const click = (selector: string) =>
+    evalVoid(shell, `document.querySelector('${selector}').click()`);
+  for (const mode of ['unified', 'original']) {
+    await waitFor(
+      () =>
+        evalBool(
+          shell,
+          `document.querySelector('[data-mode=${mode}][aria-pressed=true]') &&
+           document.querySelector('#session-status').classList.contains('verified')`,
+        ),
+      10000,
+      `Private mode was not confirmed in ${mode} view.`,
+    );
+    await click('#session-status');
+    await waitFor(
+      () =>
+        evalBool(
+          shell,
+          `(() => {
+            const menu = document.querySelector('#chat-options');
+            if (!menu.checkVisibility() || !menu.contains(document.activeElement)) return false;
+            const bounds = menu.getBoundingClientRect();
+            if ('${mode}' === 'original') {
+              const site = document.querySelector('webview[data-mounted=original]');
+              return site?.checkVisibility() && site.getBoundingClientRect().top >= bounds.bottom;
+            }
+            return bounds.top >= document.querySelector('#session-status').getBoundingClientRect().bottom;
+          })()`,
+        ),
+      5000,
+      `Chat details did not fit in ${mode} view.`,
+    );
+    await click(mode === 'unified' ? '[data-mode=original]' : '[data-mode=unified]');
+  }
+  await waitFor(
+    () =>
+      evalBool(
+        shell,
+        "document.querySelector('#chat-options').hidden && document.querySelector('#chat-draft').checkVisibility()",
+      ),
+    5000,
+    'Returning to Unified view did not restore the composer.',
+  );
 }
 
 async function requestGuide(
@@ -97,12 +206,130 @@ async function submit(shell: WebContents, text: string): Promise<void> {
     `(() => {
       const input = document.querySelector('#chat-draft');
       input.value = ${JSON.stringify(text)}; input.dispatchEvent(new Event('input'));
-      if (input.form.querySelector('button').disabled) return false;
-      input.form.requestSubmit();
+      const send = input.form.querySelector('.send-chat');
+      if (send.disabled) return false;
+      send.click();
       return input.value === '';
     })()`,
   );
   if (!submitted) throw new Error('The chat composer did not submit the draft.');
+}
+
+async function checkTurn(context: PrivateCheckContext, prompt: string): Promise<void> {
+  const { state, shellContents } = context;
+  const before = state().current;
+  if (!before?.verified) throw new Error('Private mode was not verified before sending.');
+  const elapsed = new Set<string>();
+  let firstReading = 0;
+  let lastReading = 0;
+  const count = before.messages.length;
+  await submit(shellContents, prompt);
+  await waitFor(
+    async () => {
+      const chat = state().current;
+      if (chat?.sessionId !== before.sessionId) throw new Error('The session changed.');
+      if (chat.missingMessage === prompt && context.current()?.accountChanged) {
+        throw new Error('The provider switched accounts and requested a resend.');
+      }
+      const progress = await evalSchema(
+        shellContents,
+        COMPOSER_PROGRESS_SCRIPT,
+        composerProgressSchema,
+      );
+      if (progress.visible) {
+        if (!progress.single || !progress.placed || !progress.animated)
+          throw new Error('The reply indicator was duplicated, misplaced or stopped.');
+        if (!/^\d+:[0-5]\d$/u.test(progress.elapsed)) throw new Error('Reply timer missing.');
+        lastReading = Date.now();
+        firstReading ||= lastReading;
+        elapsed.add(progress.elapsed);
+        return false;
+      }
+      const last = chat.messages.at(-1);
+      return (
+        chat.verified &&
+        !chat.sending &&
+        !chat.generating &&
+        chat.replyStatus === 'complete' &&
+        chat.messages.length >= count + 2 &&
+        last?.role === 'assistant' &&
+        !last.incomplete
+      );
+    },
+    120000,
+    'The reply did not finish and clear the progress indicator.',
+  );
+  if (!elapsed.size) throw new Error('The reply finished without a visible indicator.');
+  if (lastReading - firstReading >= 1500 && elapsed.size < 2)
+    throw new Error('The reply timer did not advance.');
+  console.log(
+    `${before.provider} completed a private reply with ${String(elapsed.size)} timer readings.`,
+  );
+}
+
+async function checkLiveTable(context: PrivateCheckContext, index: number): Promise<void> {
+  const shell = context.shellContents;
+  const guest = context.current()?.contents;
+  if (!guest) throw new Error('Provider view missing.');
+  const panel = await evalString(
+    shell,
+    `(() => {
+      const turn = document.querySelectorAll('.chat-turn')[${String(index)}];
+      const open = [...turn.querySelectorAll('.answer-actions button')]
+        .find(button => button.textContent === 'View original answer' && button.checkVisibility());
+      if (open) { open.click(); return 'result'; }
+      document.querySelector('[data-mode=original]').click();
+      return 'original';
+    })()`,
+  );
+  if (panel !== 'result' && panel !== 'original') throw new Error('No live view opened.');
+  await waitFor(
+    () =>
+      evalBool(
+        shell,
+        `document.querySelector('webview[data-mounted="${panel}"]')?.checkVisibility()`,
+      ),
+    10000,
+    'The provider view did not become visible.',
+  );
+  // Select text in the rendered table without touching the system clipboard.
+  await waitFor(
+    () =>
+      evalBool(
+        guest,
+        `(() => {
+      const root = ${panel === 'result' ? "document.querySelector('[data-just-chat-result=original]')" : 'document'};
+      if (!root) return false;
+      const table = [...root.querySelectorAll('table,pre,[role=table]')].find(el =>
+        el.checkVisibility() && /left/i.test(el.innerText) && /right/i.test(el.innerText));
+      if (!table) return false;
+      table.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const rect = table.getBoundingClientRect();
+      if (!rect.width || !rect.height || rect.bottom <= 0 || rect.top >= innerHeight) return false;
+      const selection = getSelection();
+      selection.selectAllChildren(table);
+      const text = selection.toString();
+      selection.removeAllRanges();
+      return /left/i.test(text) && /right/i.test(text);
+    })()`,
+      ),
+    10000,
+    'Could not select the rendered phone gestures in the live result.',
+  );
+  await evalVoid(
+    shell,
+    `document.querySelector('${panel === 'result' ? '#close-panel' : '[data-mode=unified]'}').click()`,
+  );
+  await waitFor(
+    () =>
+      evalBool(
+        shell,
+        "document.querySelector('#chat-draft').checkVisibility() && document.querySelector('.live-panel').hidden",
+      ),
+    10000,
+    'The chat composer did not return after viewing the result.',
+  );
+  console.log(`Selected both gestures in the ${panel} view and returned to chat.`);
 }
 
 export async function verifyPrivateSessions(context: PrivateCheckContext): Promise<boolean> {
@@ -124,7 +351,15 @@ export async function verifyPrivateSessions(context: PrivateCheckContext): Promi
           18000,
           'Native private mode was not verified.',
         );
-        await delay(1200);
+        const offeredModel = await waitForModel(state);
+        await checkReload(context.shellContents);
+        await waitFor(
+          () => Boolean(state().current?.verified && state().current?.composerReady),
+          18000,
+          'The private composer did not return after reload.',
+        );
+        const hasModel = await waitForModel(state);
+        if (offeredModel && !hasModel) throw new Error('The model picker disappeared on reload.');
         const cur = state().current;
         if (!cur) throw new Error('Active session missing.');
         const menus: Record<string, ComposerControlOption[]> = {};
@@ -322,9 +557,6 @@ export async function verifyPrivateSessions(context: PrivateCheckContext): Promi
         18000,
         'Native private mode was not verified.',
       );
-      const active = state().current;
-      if (!active) throw new Error('Active session missing.');
-      const id = active.id;
       if (provider === CLAUDE_ID && process.argv.includes('--sailfish')) {
         await verifyClaudeSailfish(context, submit, waitFor);
       } else if (provider === CHATGPT_ID && process.argv.includes('--sailfish-image')) {
@@ -342,62 +574,37 @@ export async function verifyPrivateSessions(context: PrivateCheckContext): Promi
           console.log(`${provider} kept both guides independently interactive.`);
         }
       } else {
+        const fresh = state().current;
+        if (fresh?.provider !== provider || fresh.messages.length !== 0) {
+          throw new Error('Expected a new empty private conversation.');
+        }
         const tablePrompt =
           'Can you show me a two-column table for phone gestures? Include a Left edge swipe and a Right edge swipe, with an example action for each. Display the table directly in the chat.';
-        await submit(context.shellContents, tablePrompt);
-        const table = (): number =>
-          state().current?.messages.findIndex(m => {
-            const formatted = JSON.stringify(m.role === 'assistant' ? (m.format ?? []) : []);
-            return (
-              (formatted.includes('"tag":"table"') ||
-                (formatted.includes('"tag":"pre"') && /\|[\s:-]+\|/.test(m.content))) &&
-              /left/i.test(formatted) &&
-              /right/i.test(formatted)
-            );
-          }) ?? -1;
-        const retryRequested = (): boolean =>
-          state().current?.missingMessage === tablePrompt &&
-          Boolean(context.current()?.accountChanged);
-        await waitFor(
-          () => (table() >= 0 && !state().current?.generating) || retryRequested(),
-          120000,
-          'A finished table was not captured.',
-        );
-        if (retryRequested() && table() < 0) {
-          console.log(`${provider} requested a resend after switching accounts.`);
-          await submit(context.shellContents, tablePrompt);
-          await waitFor(
-            () => table() >= 0 && !state().current?.generating,
-            120000,
-            'A finished table was not captured after resend.',
+
+        await checkTurn(context, tablePrompt);
+        const table = state().current?.messages.findIndex(message => {
+          if (message.role !== 'assistant') return false;
+          const formatted = JSON.stringify(message.format ?? []);
+          return (
+            (formatted.includes('"tag":"table"') ||
+              (formatted.includes('"tag":"pre"') && /\|[\s:-]+\|/.test(message.content))) &&
+            /left/i.test(formatted) &&
+            /right/i.test(formatted)
           );
-        }
-        const tableKey = state().current?.liveKeys[table()];
-        await dispatch(
-          'panel',
-          tableKey !== undefined ? { id, mode: 'result', key: tableKey } : { id, mode: 'result' },
-        );
-        await dispatch('panel', { id, mode: '' });
-        await submit(
-          context.shellContents,
+        });
+        if (table === undefined || table < 0)
+          throw new Error('A formatted table was not captured.');
+        await checkLiveTable(context, table);
+        await checkChatViews(context.shellContents);
+        await checkTurn(
+          context,
           'Which gestures did we just cover? Mention both edges in one sentence.',
         );
-        await waitFor(
-          () => {
-            const messages = state().current?.messages ?? [];
-            const last = messages.at(-1);
-            return (
-              messages.length >= 4 &&
-              last?.role === 'assistant' &&
-              /left/i.test(last.content) &&
-              /right/i.test(last.content)
-            );
-          },
-          45000,
-          'The second response was not captured.',
-        );
+        const last = state().current?.messages.at(-1);
+        if (!last || !/left/i.test(last.content) || !/right/i.test(last.content))
+          throw new Error('The second response did not mention both edges.');
         console.log(
-          `${provider} passed two private turns, rich table capture, and the live answer panel.`,
+          `${provider} passed two private turns, live table selection and chat details in both views.`,
         );
       }
       passed++;

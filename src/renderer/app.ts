@@ -1,3 +1,4 @@
+import { setAttribute, setText } from './dom.ts';
 import { CLAUDE_ID, parseProviderId, type ConversationId, type ProviderId } from '../shared/ids.ts';
 import { type JustChatInvoke, type ShortcutCommand } from '../shared/ipc.ts';
 import {
@@ -5,18 +6,29 @@ import {
   isSeparatePanel,
   type ConversationRecord,
   type CurrentSessionState,
-  type PublicState,
+  type ShellState,
 } from '../shared/models.ts';
 import { type ProviderConfig } from '../shared/providers.ts';
 import { previewError } from '../shared/strings.ts';
 import { parseWidgetPayload } from '../shared/widget-constants.ts';
 import { answerBody, chatPage, continuationDivider, createChat } from './chat.ts';
+import { landscapeControls, setupLandscape } from './landscape.ts';
 import { renderHome } from './home.ts';
 import { renderOnboarding, renderProviderList, updateAuthStatus } from './onboarding.ts';
 import { paintWidget, type WidgetHostElement, type WidgetPacket } from './widget.ts';
 
 const icons: Readonly<Record<string, string>> = {
-  history: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>',
+  unified: '<path d="M6 11a6 6 0 0 1 12 0M2 12q10-2 20 0M3 16q9-2 18 0M7 20q5-1 10 0"/>',
+  browser:
+    '<rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M3 9h18M6 6.5h.2M9 6.5h.2"/>',
+  history: '<path d="M3 9a9 9 0 1 1 .6 7M3 3v6h6M12 7v5l3 2"/>',
+  system: '<rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M12 17v3m-4 0h8"/>',
+  moon: '<path d="M20.8 14.1A9 9 0 0 1 9.9 3.2a9 9 0 1 0 10.9 10.9Z"/>',
+  sun: '<path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 1v2m0 18v2M1 12h2m18 0h2M4.2 4.2l1.5 1.5m12.6 12.6 1.5 1.5M4.2 19.8l1.5-1.5M18.3 5.7l1.5-1.5"/>',
+  picture:
+    '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.7"/><path d="M5 19l5-5 3 3 4-6 4 5"/>',
+  brush:
+    '<path d="M10 13c1-3 6-8 9-10 2-1 3 0 2 2-2 3-7 8-10 9M10 13c-6-2-4 5-8 6 6 3 12-1 8-6Z"/>',
   settings:
     '<path d="M4 7h8m4 0h4M4 17h3m4 0h9"/><circle cx="14" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
   chevron: '<path d="m7 10 5 5 5-5"/>',
@@ -83,7 +95,7 @@ function errorText(error: unknown): string {
   return msg.replace(/^Error invoking remote method '[^']+': Error: /, '');
 }
 
-let state: PublicState | null = null;
+let state: ShellState | null = null;
 let selectedRecord: ConversationRecord | null = null;
 let lastScreenKey = '';
 let shownNoticeId = 0;
@@ -91,6 +103,11 @@ let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let renameId: ConversationId | null = null;
 let busy = false;
 let historyOpen = false;
+let historyPending = false;
+let switchingFrom: string | null = null;
+let openingDraft: { provider: ProviderId; text: string; shown: () => void } | null = null;
+let interruptedProvider: ProviderId | null = null;
+let settingsReturn: 'home' | 'provider' | 'archive' = 'home';
 
 const signInDialog = requireDialog('#claude-link-dialog');
 const signInForm = requireForm('#claude-sign-in');
@@ -105,6 +122,8 @@ const noticeText = requireHTMLElement('#notice-text');
 const chatOptions = requireHTMLElement('#chat-options');
 const historyToggle = requireHTMLElement('#history-toggle');
 const newChatBtn = requireHTMLElement('#new-chat');
+const themeButton = requireHTMLElement('[data-action="theme"]');
+const dark = matchMedia('(prefers-color-scheme: dark)');
 const shellBar = requireHTMLElement('.shell-bar');
 const setupTitlebar = requireHTMLElement('.setup-titlebar');
 const toolbarTitle = requireHTMLElement('#toolbar-title');
@@ -122,6 +141,8 @@ const sessionStatus = requireHTMLElement('#session-status');
 const statusLabel = requireHTMLElement('#status-label');
 const statusIcon = requireHTMLElement('#status-icon');
 const sessionOptionsPanel = requireHTMLElement('#session-options');
+const sessionHeading = requireHTMLElement('#session-heading');
+const sessionFlower = requireHTMLElement('#session-flower');
 const providerInstruction = requireHTMLElement('#provider-instruction');
 const providerRetention = requireHTMLElement('#provider-retention');
 const saveStatus = requireHTMLElement('#save-status');
@@ -162,12 +183,17 @@ const invoke: JustChatInvoke = async (action, ...args) => {
 };
 
 function setHistory(open: boolean): void {
-  window.justChat.toggleHistory(open, shellBar.getBoundingClientRect().bottom);
+  historyPending = open && !historyOpen;
+  if (historyPending) historyToggle.setAttribute('aria-busy', 'true');
+  else historyToggle.removeAttribute('aria-busy');
+  presentLandscape();
+  window.justChat.toggleHistory(open, 0);
 }
 
-function home(currentState: PublicState): string {
+function home(currentState: ShellState): string {
   return renderHome(
     currentState.providers.filter(p => currentState.setup.confirmed.includes(p.id)),
+    { escape: escapeHtml, icon },
   );
 }
 
@@ -179,26 +205,31 @@ function focusProviders(id?: string): void {
   if (target instanceof HTMLElement) target.focus();
 }
 
-function privacy(currentState: PublicState): string {
-  return `<section class="privacy-page">
-    <h2>Settings</h2>
+function privacy(currentState: ShellState): string {
+  return `<div class="settings-layout">
+    <div class="reading-preview" aria-hidden="true">
+      <div>Plan a slow Sunday by the lake.</div>
+      <p>Pack a book and a thermos. Walk along the shore, then find a shady spot for breakfast.</p>
+    </div>
+    <section class="privacy-page" aria-label="Settings">
+    <header><h2>Settings</h2><button class="shell-tool shell-primary" data-action="done">Done</button></header>
     <div class="privacy-card appearance-card"><fieldset aria-describedby="appearance-help">
       <legend>Appearance</legend>
       <div class="appearance-options">${Object.entries({
-        system: 'Use system setting',
-        light: 'Light',
-        dark: 'Dark',
+        system: 'System',
+        light: 'Sunrise',
+        dark: 'Dusk',
       })
         .map(
           ([mode, label]) =>
-            `<label><input type="radio" name="appearance" value="${mode}" ${currentState.appearance === mode ? 'checked' : ''}><span>${label}</span></label>`,
+            `<label><input type="radio" name="appearance" value="${mode}" ${currentState.appearance === mode ? 'checked' : ''}>${icon(mode === 'light' ? 'sun' : mode === 'dark' ? 'moon' : 'system')}<span>${label}</span></label>`,
         )
         .join('')}</div>
       <p id="appearance-help">Live results and sign-in pages may use the website’s theme.</p>
-    </fieldset></div>
+    </fieldset>${landscapeControls(icon)}</div>
     <section id="settings-providers" aria-labelledby="settings-providers-title">
       <h3 class="settings-group-title" id="settings-providers-title" tabindex="-1">Accounts</h3>
-      ${renderProviderList(currentState.providers, currentState.setup.confirmed, { escape: escapeHtml, icon }, true)}
+      ${renderProviderList(currentState.providers, currentState.setup.confirmed, { escape: escapeHtml, icon })}
       <p class="accounts-help">Just Chat stores each account’s sign-in separately on this computer.</p>
     </section>
     <h3 class="settings-group-title">Privacy and storage</h3>
@@ -216,14 +247,14 @@ function privacy(currentState: PublicState): string {
       <details><summary>Saved chats</summary>
         <p>Just Chat saves chats as unencrypted files on this computer. Anyone with access to the files can read them. Your backups may include copies.</p>
         <p><code>${escapeHtml(currentState.archivePath)}</code></p>
-        <button class="text-button" data-action="folder">Open saved chats folder</button>
+        <button class="text-button" data-action="folder">${icon('folder')}Open saved chats folder</button>
       </details>
       <details><summary>Continue a saved chat</summary>
         <p>Open a saved chat in History and choose <strong>Continue in new chat</strong>. The new chat starts empty. You can include saved messages with your first question and review the text before you send.</p>
         <p>Only message text carries over. Attachments, generated files and work done by tools stay behind. A long chat may be too large to send in one message.</p>
       </details>
     </div>
-  </section>`;
+  </section></div>`;
 }
 
 function archivePage(canContinue: boolean): string {
@@ -255,9 +286,9 @@ function archivePage(canContinue: boolean): string {
   </section>`;
 }
 
-const chatUI = createChat(invoke, (active, provider, replying, problem) => {
+const chatUI = createChat(invoke, (active, provider, replying, problem, opening) => {
   if (state?.screen !== 'provider' || state.current !== active) return;
-  const confirmed = active.verified && !replying && !problem && !active.loading;
+  const confirmed = active.verified && !replying && !problem && !opening;
   const waitingFor = provider.privateName === 'Temporary' ? 'Temporary chat' : provider.privateName;
   const label =
     problem?.badge ??
@@ -265,21 +296,27 @@ const chatUI = createChat(invoke, (active, provider, replying, problem) => {
       ? 'Reply pending'
       : confirmed
         ? `${provider.privateName} detected`
-        : active.loading
+        : opening
           ? 'Opening chat'
           : `Waiting for ${waitingFor}`);
   if (statusLabel.textContent !== label) {
     statusLabel.textContent = label;
     statusIcon.innerHTML = icon(confirmed ? 'shield' : replying ? 'clock' : 'lock');
+    sessionHeading.textContent = confirmed ? `${provider.privateName} chat` : 'Chat details';
   }
   sessionStatus.classList.toggle('verified', confirmed);
   sessionStatus.classList.toggle('replying', replying);
-  sessionStatus.title = `${problem?.message ?? (active.verified ? active.evidence : 'Private mode not confirmed')} · Chat details and actions`;
+  providerInstruction.toggleAttribute('hidden', active.verified || replying || opening);
+  setAttribute(
+    sessionStatus,
+    'title',
+    `${problem?.message ?? (active.verified ? active.evidence : 'Private mode not confirmed')} · Chat details and actions`,
+  );
   setHidden(
     '[data-action="paste-link"]',
     provider.id !== CLAUDE_ID ||
       active.verified ||
-      active.loading ||
+      opening ||
       replying ||
       Boolean(active.overlay) ||
       Boolean(problem && active.providerIssue !== 'sign-in'),
@@ -287,8 +324,12 @@ const chatUI = createChat(invoke, (active, provider, replying, problem) => {
   );
 });
 const workspace = requireHTMLElement('#workspace');
+const landscape = setupLandscape(workspace, text => {
+  toast(text, true);
+});
 const chatWorkspace = requireHTMLElement('#chat-workspace');
 chatWorkspace.innerHTML = chatPage();
+const chatRoot = requireHTMLElement('.unified-chat', chatWorkspace);
 const chatScroll = requireHTMLElement('.chat-scroll', chatWorkspace);
 const liveRegion = requireHTMLElement('#live-region', chatWorkspace);
 // The provider lives in the same layout box throughout a scroll gesture.
@@ -848,8 +889,8 @@ function measureProvider(): void {
   );
   guestHost.toggleAttribute('data-layout-source', localLayout);
   guest.inert = localLayout;
-  guest.setAttribute('data-mounted', view.panel);
-  guestHost.setAttribute('data-mounted', view.panel);
+  setAttribute(guest, 'data-mounted', view.panel);
+  setAttribute(guestHost, 'data-mounted', view.panel);
   if (focusKey && view.resultKey === focusKey) {
     // The old layout can still reserve space while this binding loads.
     const packet = widgetLayouts.get(focusKey);
@@ -905,20 +946,30 @@ window.addEventListener('resize', measureProvider);
 
 function setOptions(open: boolean): void {
   chatOptions.hidden = !open;
+  sessionStatus.setAttribute('aria-expanded', String(open));
   measureProvider();
-  for (const control of document.querySelectorAll('[data-action="options"]')) {
-    control.setAttribute('aria-expanded', String(open));
-  }
 }
 
 let returnPosition: { readonly session: string; readonly top: number } | null = null;
 
 function setHidden(selector: string, hidden: boolean, root: ParentNode = document): void {
   const el = root.querySelector(selector);
-  if (el instanceof HTMLElement) el.hidden = hidden;
+  el?.toggleAttribute('hidden', hidden);
 }
 
-function render(next: PublicState): void {
+function presentLandscape(): void {
+  const chat = state?.screen === 'provider' ? state.current : null;
+  const covered =
+    historyOpen || historyPending || Boolean(state?.auth) || (chat && isSeparatePanel(chat.panel));
+  const reading =
+    state?.screen === 'privacy' ||
+    state?.screen === 'archive' ||
+    (chat && !chatRoot.classList.contains('composing'));
+  landscape.present(covered ? 'covered' : reading ? 'reading' : 'open');
+}
+
+function render(next: ShellState): void {
+  if (!state) document.getElementById('launch')?.remove();
   const active = next.screen === 'provider' ? next.current : null;
   const archived = next.screen === 'archive' ? selectedRecord : null;
   const canContinue = Boolean(archived && next.setup.confirmed.includes(archived.provider));
@@ -938,14 +989,21 @@ function render(next: PublicState): void {
   const changed = key !== lastScreenKey;
   if (signInDialog.open && (changed || (!currentAuth && active?.verified))) closeSignIn();
   if (state?.screen === 'provider' && next.screen !== 'provider' && state.current) {
+    // A guest can disappear before its first page loads. Keep the local
+    // draft available for a retry of that card only.
+    if (state.current.loading && !next.current && next.screen === 'home')
+      interruptedProvider = state.current.provider;
     chatUI.hide();
     // The chat already saved the thread position before showing a separate panel.
     returnPosition = isSeparatePanel(state.current.panel)
       ? null
       : { session: state.current.sessionId, top: chatScroll.scrollTop };
   }
+  if (interruptedProvider && !next.setup.confirmed.includes(interruptedProvider))
+    interruptedProvider = null;
   state = next;
   if (changed) {
+    document.body.dataset['screen'] = next.screen;
     document.body.classList.toggle('in-setup', inSetup);
     shellBar.hidden = inSetup;
     setupTitlebar.hidden = !inSetup;
@@ -974,6 +1032,7 @@ function render(next: PublicState): void {
             ? privacy(next)
             : home(next);
     }
+    if (next.screen === 'privacy') landscape.sync();
     if (archived) {
       workspace.querySelectorAll('.transcript-turn').forEach((turn, index) => {
         const message = archived.messages[index];
@@ -1012,31 +1071,56 @@ function render(next: PublicState): void {
   }
   if (currentAuth) updateAuthStatus(workspace, currentAuth);
   const p = active ? providerOf(active.provider) : null;
-  toolbarTitle.textContent = p ? p.name : next.screen === 'archive' ? 'Saved chat' : 'Just Chat';
-  newChatBtn.hidden = next.screen === 'home';
+  setText(toolbarTitle, p ? p.name : next.screen === 'archive' ? 'Saved chat' : 'Just Chat');
+  newChatBtn.toggleAttribute('hidden', next.screen === 'home');
+  const brand = document.querySelector('.active-provider');
+  if (brand instanceof HTMLImageElement) {
+    brand.toggleAttribute('hidden', !p);
+    if (p && brand.dataset['provider'] !== p.id) {
+      brand.src = `../../assets/providers/${p.id}.png`;
+      sessionFlower.setAttribute('src', `../../assets/stillwater/${p.id}.svg`);
+      brand.dataset['provider'] = p.id;
+    }
+  }
+  themeButton.toggleAttribute('hidden', next.screen !== 'home');
+  setHidden('.scene-switch', next.screen !== 'home' && !active);
   setHidden('[data-action="privacy"]', next.screen === 'privacy', toolbarActions);
   setHidden('[data-action="return"]', !next.current || Boolean(active), toolbarActions);
   setHidden('[data-action="resume"]', !canContinue, toolbarActions);
   setHidden('[data-action="providers"]', !archived || canContinue, toolbarActions);
   if (!active) setHidden('[data-action="paste-link"]', true, toolbarActions);
-  viewToggle.hidden = !active;
+  viewToggle.toggleAttribute('hidden', !active);
   if (active) {
     const isOriginal = active.panel === 'original';
+    chatOptions.toggleAttribute('data-original', isOriginal);
     const isUnified = !isSeparatePanel(active.panel);
-    unifiedViewBtn.setAttribute('aria-pressed', String(isUnified));
-    originalViewBtn.setAttribute('aria-pressed', String(isOriginal));
+    setAttribute(unifiedViewBtn, 'aria-pressed', String(isUnified));
+    setAttribute(originalViewBtn, 'aria-pressed', String(isOriginal));
   }
-  sessionStatus.hidden = !active;
-  sessionOptionsPanel.hidden = !active;
+  sessionStatus.toggleAttribute('hidden', !active);
+  sessionOptionsPanel.toggleAttribute('hidden', !active);
   if (active && p) {
+    interruptedProvider = null;
     chatUI.update(active, p);
+    // The session arrives before the guest finishes opening. Restore the
+    // draft before accepting the next keystroke, and never refocus on load.
+    if (openingDraft?.provider === active.provider && active.sessionId !== switchingFrom) {
+      if (openingDraft.text) chatUI.restoreFirstDraft(openingDraft.text);
+      openingDraft.shown();
+      openingDraft = null;
+      focusDraft();
+    }
     if (!active.panel) lastBounds = '';
-    providerInstruction.textContent = p.instruction;
-    providerRetention.textContent = p.retention;
-    saveStatus.textContent = active.savedAt
-      ? `Saved locally at ${new Date(active.savedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })} · ${String(active.count)} ${active.count === 1 ? 'message' : 'messages'}`
-      : 'Text is saved on this computer as you chat.';
+    setText(providerInstruction, p.instruction);
+    setText(providerRetention, p.retention);
+    setText(
+      saveStatus,
+      active.savedAt
+        ? `Saved locally at ${new Date(active.savedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })} · ${String(active.count)} ${active.count === 1 ? 'message' : 'messages'}`
+        : 'Text is saved on this computer as you chat.',
+    );
   }
+  presentLandscape();
   const message = next.error || next.notice;
   // The same notice can arrive in both a state update and the action result.
   if (message && next.noticeId > shownNoticeId) {
@@ -1051,8 +1135,15 @@ function render(next: PublicState): void {
 }
 
 window.justChat.onHistoryVisibility(open => {
-  if (open) chatUI.dismissMenu();
+  historyPending = false;
+  historyToggle.removeAttribute('aria-busy');
+  if (open) {
+    chatUI.dismissMenu();
+    if (!chatOptions.hidden) setOptions(false);
+  }
   historyOpen = open;
+  document.body.classList.toggle('history-open', open);
+  presentLandscape();
   measureProvider();
   historyToggle.setAttribute('aria-expanded', String(open));
 });
@@ -1074,12 +1165,23 @@ function focusDraft(): void {
   if (el instanceof HTMLElement) el.focus();
 }
 
+function dismissOutsideOptions(target: Element): void {
+  if (!chatOptions.hidden && !chatOptions.contains(target) && !sessionStatus.contains(target))
+    setOptions(false);
+}
+
+document.addEventListener('focusin', event => {
+  if (event.target instanceof Element && !chatOptions.hasAttribute('data-original'))
+    dismissOutsideOptions(event.target);
+});
+
 document.addEventListener('click', event => {
   const rawTarget = event.target;
   if (!(rawTarget instanceof Element)) return;
+  dismissOutsideOptions(rawTarget);
   const target = rawTarget.closest('[data-action]');
   const action = target instanceof HTMLElement ? target.dataset['action'] : undefined;
-  if (historyOpen && action !== 'history') setHistory(false);
+  if ((historyOpen || historyPending) && action !== 'history') setHistory(false);
   if (
     !(target instanceof HTMLElement) ||
     (target instanceof HTMLButtonElement && target.disabled)
@@ -1088,7 +1190,7 @@ document.addEventListener('click', event => {
   }
   if (!action) return;
   if (action === 'history') {
-    setHistory(!historyOpen);
+    setHistory(!historyOpen && !historyPending);
     return;
   }
   if (action === 'options') {
@@ -1105,6 +1207,7 @@ document.addEventListener('click', event => {
   void (async () => {
     try {
       busy = true;
+      if (target.matches('.provider-card')) target.setAttribute('aria-busy', 'true');
       switch (action) {
         case 'return':
           render(await invoke('screen', { screen: 'provider' }));
@@ -1121,17 +1224,48 @@ document.addEventListener('click', event => {
           focusProviders(providerId);
           break;
         }
+        case 'theme':
+          await invoke('appearance', { mode: dark.matches ? 'light' : 'dark' });
+          break;
+        case 'change-provider': {
+          const session = state?.current;
+          if (!session || state?.screen !== 'provider' || !chatUI.canSwitch()) break;
+          switchingFrom = session.sessionId;
+          render(await invoke('screen', { screen: 'home' }));
+          workspace
+            .querySelector<HTMLButtonElement>(
+              `.launcher-choice[data-provider="${session.provider}"]`,
+            )
+            ?.focus();
+          break;
+        }
         case 'home':
+          switchingFrom = null;
           selectedRecord = null;
           render(await invoke('screen', { screen: 'home' }));
           workspace.focus();
           break;
+        case 'done': {
+          const destination =
+            settingsReturn === 'provider' && !state?.current ? 'home' : settingsReturn;
+          render(await invoke('screen', { screen: destination }));
+          if (destination === 'provider') focusDraft();
+          else requireHTMLElement('.shell-settings').focus();
+          break;
+        }
+        case 'background':
         case 'privacy':
-          selectedRecord = null;
+          settingsReturn =
+            state?.screen === 'provider'
+              ? 'provider'
+              : state?.screen === 'archive'
+                ? 'archive'
+                : 'home';
           render(await invoke('screen', { screen: 'privacy' }));
           workspace.focus();
           break;
         case 'providers': {
+          settingsReturn = 'home';
           const provider = state?.screen === 'archive' ? selectedRecord?.provider : undefined;
           selectedRecord = null;
           render(await invoke('screen', { screen: 'privacy' }));
@@ -1142,8 +1276,38 @@ document.addEventListener('click', event => {
         case 'new': {
           selectedRecord = null;
           const providerId = parseProviderId(target.dataset['provider']);
-          render(await invoke('new', { provider: providerId }));
-          focusDraft();
+          const session = state?.current;
+          const changing =
+            session?.sessionId === switchingFrom &&
+            !session.count &&
+            !session.sending &&
+            !session.generating;
+          if (changing && session.provider === providerId) {
+            render(await invoke('screen', { screen: 'provider' }));
+            focusDraft();
+          } else {
+            const carry = changing || interruptedProvider === providerId;
+            const shown = Promise.withResolvers<undefined>();
+            openingDraft = {
+              provider: providerId,
+              text: carry ? chatUI.firstDraft() : '',
+              shown() {
+                shown.resolve(undefined);
+              },
+            };
+            try {
+              // Release the card's click guard when its editor appears. Escape
+              // and other actions can then queue while the guest finishes loading.
+              const next = await Promise.race([
+                invoke('new', { provider: providerId }),
+                shown.promise,
+              ]);
+              if (next) render(next);
+            } finally {
+              openingDraft = null;
+            }
+          }
+          switchingFrom = null;
           break;
         }
         case 'resume':
@@ -1169,7 +1333,7 @@ document.addEventListener('click', event => {
           if (!selectedRecord) break;
           const deletingId = selectedRecord.id;
           const next = await invoke('delete', { id: deletingId });
-          if (!next.records.some(record => record.id === deletingId)) {
+          if (next.deleted) {
             selectedRecord = null;
             lastScreenKey = '';
             render(await invoke('screen', { screen: 'home' }));
@@ -1245,6 +1409,7 @@ document.addEventListener('click', event => {
     } catch {
       // handled by invoke toast
     } finally {
+      if (target.matches('.provider-card')) target.removeAttribute('aria-busy');
       busy = false;
     }
   })();
@@ -1377,6 +1542,11 @@ function shortcut(command: ShortcutCommand): void {
 document.addEventListener('keydown', event => {
   if (event.defaultPrevented || (event.key !== 'F6' && event.key !== 'Escape')) return;
   if (hasModalDialog()) return;
+  if ((historyOpen || historyPending) && event.key === 'Escape') {
+    event.preventDefault();
+    setHistory(false);
+    return;
+  }
   if (event.key === 'F6' && (state?.screen === 'provider' || state?.auth)) {
     event.preventDefault();
     if (!chatOptions.hidden) setOptions(false);
@@ -1392,10 +1562,19 @@ document.addEventListener('keydown', event => {
       event.preventDefault();
       back.click();
     }
+  } else if (event.key === 'Escape' && state?.screen === 'privacy') {
+    workspace.querySelector<HTMLButtonElement>('[data-action="done"]')?.click();
   } else if (event.key === 'Escape' && !chatOptions.hidden) {
     setOptions(false);
-    const optionsBtn = document.querySelector('[data-action="options"]:not([hidden])');
-    if (optionsBtn instanceof HTMLElement) optionsBtn.focus();
+    sessionStatus.focus();
+  } else if (
+    event.key === 'Escape' &&
+    !event.isComposing &&
+    state?.screen === 'provider' &&
+    chatUI.canSwitch()
+  ) {
+    event.preventDefault();
+    requireHTMLElement('[data-action="change-provider"]').click();
   }
 });
 
@@ -1411,7 +1590,9 @@ document.querySelectorAll('[data-icon]').forEach(node => {
 });
 
 window.justChat.onShortcut(shortcut);
+// The launch screen covers the state request. Even on first run, the
+// background can finish decoding after the controls become usable.
 window.justChat.subscribe(render);
 void invoke('state')
   .then(render)
-  .catch(() => undefined);
+  .catch(() => document.getElementById('launch')?.remove());

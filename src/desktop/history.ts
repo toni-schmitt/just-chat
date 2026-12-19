@@ -8,7 +8,6 @@ import {
   type HistoryRecordsPayload,
 } from '../shared/ipc.ts';
 import { type RecordSummary } from '../shared/models.ts';
-import { providerFor } from '../shared/providers.ts';
 import { type Archive } from './archive.ts';
 import { createHistorySearch } from './history-search.ts';
 
@@ -18,6 +17,7 @@ interface HistoryOpenOptions {
 }
 
 export interface HistoryController {
+  warm(): void;
   setOpen(visible: boolean, options?: HistoryOpenOptions): Promise<void>;
   action(event: IpcMainEvent, rawName: unknown, rawValue: unknown): void;
   update(): void;
@@ -32,35 +32,38 @@ export function createHistory(
   readRecords: () => { records: RecordSummary[]; selected: ConversationId | null },
   onSelect: (id: ConversationId) => void,
   openFolder: () => Promise<string>,
+  loadRecords: () => Promise<void>,
+  onError: (error: unknown) => void,
 ): HistoryController {
   const pagePath = path.join(distRoot, 'renderer/history.html');
   const pageURL = pathToFileURL(pagePath).href;
   let view: WebContentsView | null = null;
-  let ready: Promise<WebContentsView> | null = null;
+  let loading: Promise<WebContentsView> | undefined;
   let open = false;
+  let request = 0;
+  let indexed = false;
   let top = 0;
-  let hideTimer: ReturnType<typeof setTimeout> | undefined;
 
   let query = '';
   let filter = createHistorySearch(archive);
   let pending: AbortController | undefined;
   let searched: RecordSummary[] | undefined;
   let results: RecordSummary[] = [];
+  let sent: { records: RecordSummary[]; selected: ConversationId | null } | undefined;
 
   function update(): void {
-    if (!view || !open) return;
+    // Publishing during first load would cache rows before the page can receive them.
+    if (!open || !view?.getVisible()) return;
     const size = win.getContentSize();
     const width = size[0] ?? 0;
     const height = size[1] ?? 0;
     const y = Math.round(top * shellContents.getZoomFactor());
-    const panelWidth = Math.min(350, width);
-    view.setBounds({
-      x: width - panelWidth,
-      y,
-      width: panelWidth,
-      height: Math.min(548, Math.max(1, height - y)),
-    });
+    view.setBounds({ x: 0, y, width, height: Math.max(1, height - y) });
+    if (!indexed) return;
     const { records, selected } = readRecords();
+    // Archive changes replace the records array. A chat status update or
+    // window resize should leave the visible rows and keyboard focus alone.
+    if (sent?.records === records && sent.selected === selected) return;
     if (query && searched !== records) {
       if (pending) return;
       pending = new AbortController();
@@ -79,25 +82,70 @@ export function createHistory(
       selected,
       total: records.length,
       records: (query ? results : records).map(
-        ({ id, provider, title, updatedAt, preview, count }) => ({
+        ({ id, provider, title, updatedAt, opening, preview, count }) => ({
           id,
           title,
           updatedAt,
           preview,
           count,
-          providerName: providerFor(provider).name,
+          opening,
+          provider,
         }),
       ),
     };
     view.webContents.send(IPC_CHANNELS.appHistoryRecords, payload);
+    sent = { records, selected };
   }
 
   function resetSearch(value: string): void {
     pending?.abort();
     pending = undefined;
+    sent = undefined;
     searched = undefined;
     results = [];
     query = value;
+  }
+
+  // Only the empty, sandboxed document is prepared in the background. Opening
+  // while it loads joins the same request without hiding the current screen.
+  async function createView(): Promise<WebContentsView> {
+    const created = new WebContentsView({
+      webPreferences: {
+        preload: path.join(distRoot, 'preload/preload.cjs'),
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+        webSecurity: true,
+      },
+    });
+    created.setBackgroundColor('#00000000');
+    created.setVisible(false);
+    created.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    created.webContents.on('will-navigate', event => {
+      event.preventDefault();
+    });
+    view = created;
+    try {
+      await created.webContents.loadFile(pagePath);
+      return created;
+    } catch (error) {
+      if (!created.webContents.isDestroyed()) created.webContents.close();
+      view = null;
+      throw error;
+    }
+  }
+
+  function prepare(): Promise<WebContentsView> {
+    if (loading) return loading;
+    if (view && !view.webContents.isDestroyed()) return Promise.resolve(view);
+    loading = createView().finally(() => {
+      loading = undefined;
+    });
+    return loading;
+  }
+
+  function warm(): void {
+    if (!win.isDestroyed() && !view) void prepare().catch(() => undefined);
   }
 
   async function setOpen(
@@ -109,58 +157,43 @@ export function createHistory(
       return;
     }
     open = visible;
+    const current = ++request;
     top = anchor;
-    clearTimeout(hideTimer);
-    shellContents.send(IPC_CHANNELS.appHistoryVisibility, open);
     if (!visible) {
       resetSearch('');
       filter = createHistorySearch(archive);
-      if (view) {
-        const currentView = view;
-        currentView.webContents.send(IPC_CHANNELS.appHistoryPanel, false);
-        hideTimer = setTimeout(() => {
-          if (!win.isDestroyed()) currentView.setVisible(false);
-        }, 180);
+      if (view?.getVisible() && !view.webContents.isDestroyed()) {
+        view.webContents.send(IPC_CHANNELS.appHistoryPanel, false);
+        view.setVisible(false);
       }
+      shellContents.send(IPC_CHANNELS.appHistoryVisibility, false);
       if (restoreFocus) {
         shellContents.focus();
         shellContents.send(IPC_CHANNELS.appShortcut, 'toolbar');
       }
       return;
     }
-    if (!view) {
-      const created = new WebContentsView({
-        webPreferences: {
-          preload: path.join(distRoot, 'preload/preload.cjs'),
-          nodeIntegration: false,
-          contextIsolation: true,
-          sandbox: true,
-          webSecurity: true,
-        },
-      });
-      created.setBackgroundColor('#00000000');
-      created.setVisible(false);
-      created.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-      created.webContents.on('will-navigate', event => {
-        event.preventDefault();
-      });
-      view = created;
-      ready = created.webContents.loadFile(pagePath).then(() => created);
-    }
-    const activeView = view;
     try {
-      await ready;
-      if (!open || win.isDestroyed()) return;
-      win.contentView.addChildView(activeView);
-      update();
-      activeView.setVisible(true);
-      activeView.webContents.focus();
-      activeView.webContents.send(IPC_CHANNELS.appHistoryPanel, true);
-    } catch {
-      activeView.webContents.close();
-      view = null;
-      ready = null;
-      if (!win.isDestroyed()) await setOpen(false, { restoreFocus: true });
+      await Promise.all([
+        prepare().then(activeView => {
+          if (current !== request || win.isDestroyed()) return;
+          win.contentView.addChildView(activeView);
+          activeView.webContents.send(IPC_CHANNELS.appHistoryPanel, true);
+          activeView.setVisible(true);
+          update();
+          activeView.webContents.focus();
+          shellContents.send(IPC_CHANNELS.appHistoryVisibility, true);
+        }),
+        loadRecords().then(() => {
+          if (current !== request || win.isDestroyed()) return;
+          indexed = true;
+          update();
+        }),
+      ]);
+    } catch (error) {
+      if (current !== request || win.isDestroyed()) return;
+      await setOpen(false, { restoreFocus: true });
+      onError(error);
     }
   }
 
@@ -197,9 +230,8 @@ export function createHistory(
   win.on('resize', update);
   win.on('closed', () => {
     pending?.abort();
-    clearTimeout(hideTimer);
     if (view && !view.webContents.isDestroyed()) view.webContents.close();
   });
 
-  return { setOpen, action, update, view: () => view };
+  return { warm, setOpen, action, update, view: () => view };
 }

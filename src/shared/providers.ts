@@ -7,6 +7,7 @@ import {
   type ProviderId,
   type RawProviderId,
 } from './ids.ts';
+import { PROVIDER_NAMES } from './provider-names.ts';
 
 export interface ProviderConfig {
   readonly id: ProviderId;
@@ -23,7 +24,7 @@ export interface ProviderConfig {
 export const PROVIDERS: Readonly<Record<RawProviderId, ProviderConfig>> = Object.freeze({
   claude: {
     id: CLAUDE_ID,
-    name: 'Claude',
+    name: PROVIDER_NAMES.claude,
     signInURL: 'https://claude.ai/login',
     url: 'https://claude.ai/new?incognito',
     hosts: ['claude.ai'],
@@ -36,7 +37,7 @@ export const PROVIDERS: Readonly<Record<RawProviderId, ProviderConfig>> = Object
   },
   chatgpt: {
     id: CHATGPT_ID,
-    name: 'ChatGPT',
+    name: PROVIDER_NAMES.chatgpt,
     signInURL: 'https://chatgpt.com/auth/login',
     url: 'https://chatgpt.com/?temporary-chat=true',
     hosts: ['chatgpt.com'],
@@ -49,7 +50,7 @@ export const PROVIDERS: Readonly<Record<RawProviderId, ProviderConfig>> = Object
   },
   mistral: {
     id: MISTRAL_ID,
-    name: 'Mistral Vibe',
+    name: PROVIDER_NAMES.mistral,
     signInURL: 'https://chat.mistral.ai/login',
     url: 'https://chat.mistral.ai/work/temporary-chat',
     hosts: ['chat.mistral.ai'],
@@ -63,7 +64,7 @@ export const PROVIDERS: Readonly<Record<RawProviderId, ProviderConfig>> = Object
   },
   gemini: {
     id: GEMINI_ID,
-    name: 'Gemini',
+    name: PROVIDER_NAMES.gemini,
     signInURL: 'https://gemini.google.com/app',
     url: 'https://gemini.google.com/app',
     hosts: ['gemini.google.com'],

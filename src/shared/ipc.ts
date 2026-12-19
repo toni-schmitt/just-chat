@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import * as z from 'zod';
 import { conversationIdSchema, providerIdSchema, type ConversationId } from './ids.ts';
 import {
   appearanceModeSchema,
@@ -10,11 +10,11 @@ import {
   MAX_CONVERSATION_MESSAGES,
   pageIssueSchema,
   providerOverlaySchema,
-  publicStateSchema,
+  shellStateSchema,
   type Bounds,
   type ComposerControlOption,
   type ConversationRecord,
-  type PublicState,
+  type ShellState,
 } from './models.ts';
 import { liveFrameHeightSchema } from './widget-constants.ts';
 
@@ -128,25 +128,25 @@ const actionPayloadSchemas = {
 export type ActionName = keyof typeof actionPayloadSchemas;
 
 export interface ActionMap {
-  state: { payload: undefined; result: PublicState };
+  state: { payload: undefined; result: ShellState };
   appearance: {
     payload: z.infer<(typeof actionPayloadSchemas)['appearance']>;
-    result: PublicState;
+    result: ShellState;
   };
-  new: { payload: z.infer<(typeof actionPayloadSchemas)['new']>; result: PublicState };
-  resume: { payload: z.infer<(typeof actionPayloadSchemas)['resume']>; result: PublicState };
-  screen: { payload: z.infer<(typeof actionPayloadSchemas)['screen']>; result: PublicState };
+  new: { payload: z.infer<(typeof actionPayloadSchemas)['new']>; result: ShellState };
+  resume: { payload: z.infer<(typeof actionPayloadSchemas)['resume']>; result: ShellState };
+  screen: { payload: z.infer<(typeof actionPayloadSchemas)['screen']>; result: ShellState };
   'provider-sign-out': {
     payload: z.infer<(typeof actionPayloadSchemas)['provider-sign-out']>;
-    result: PublicState;
+    result: ShellState;
   };
   read: { payload: z.infer<(typeof actionPayloadSchemas)['read']>; result: ConversationRecord };
   'claude-sign-in': {
     payload: z.infer<(typeof actionPayloadSchemas)['claude-sign-in']>;
-    result: PublicState;
+    result: ShellState;
   };
   source: { payload: z.infer<(typeof actionPayloadSchemas)['source']>; result: undefined };
-  send: { payload: z.infer<(typeof actionPayloadSchemas)['send']>; result: PublicState };
+  send: { payload: z.infer<(typeof actionPayloadSchemas)['send']>; result: ShellState };
   stop: { payload: z.infer<(typeof actionPayloadSchemas)['stop']>; result: undefined };
   'widget-control': {
     payload: z.infer<(typeof actionPayloadSchemas)['widget-control']>;
@@ -158,30 +158,33 @@ export interface ActionMap {
   };
   'control-select': {
     payload: z.infer<(typeof actionPayloadSchemas)['control-select']>;
-    result: PublicState;
+    result: ShellState;
   };
-  panel: { payload: z.infer<(typeof actionPayloadSchemas)['panel']>; result: PublicState };
-  check: { payload: undefined; result: PublicState };
-  reload: { payload: undefined; result: PublicState };
-  rename: { payload: z.infer<(typeof actionPayloadSchemas)['rename']>; result: PublicState };
-  delete: { payload: z.infer<(typeof actionPayloadSchemas)['delete']>; result: PublicState };
-  export: { payload: z.infer<(typeof actionPayloadSchemas)['export']>; result: PublicState };
-  folder: { payload: undefined; result: PublicState };
-  policy: { payload: z.infer<(typeof actionPayloadSchemas)['policy']>; result: PublicState };
-  'setup-start': { payload: undefined; result: PublicState };
-  'setup-welcome': { payload: undefined; result: PublicState };
+  panel: { payload: z.infer<(typeof actionPayloadSchemas)['panel']>; result: ShellState };
+  check: { payload: undefined; result: ShellState };
+  reload: { payload: undefined; result: ShellState };
+  rename: { payload: z.infer<(typeof actionPayloadSchemas)['rename']>; result: ShellState };
+  delete: {
+    payload: z.infer<(typeof actionPayloadSchemas)['delete']>;
+    result: ShellState & { deleted: boolean };
+  };
+  export: { payload: z.infer<(typeof actionPayloadSchemas)['export']>; result: ShellState };
+  folder: { payload: undefined; result: ShellState };
+  policy: { payload: z.infer<(typeof actionPayloadSchemas)['policy']>; result: ShellState };
+  'setup-start': { payload: undefined; result: ShellState };
+  'setup-welcome': { payload: undefined; result: ShellState };
   'setup-connect': {
     payload: z.infer<(typeof actionPayloadSchemas)['setup-connect']>;
-    result: PublicState;
+    result: ShellState;
   };
-  'setup-close': { payload: undefined; result: PublicState };
-  'setup-retry': { payload: undefined; result: PublicState };
+  'setup-close': { payload: undefined; result: ShellState };
+  'setup-retry': { payload: undefined; result: ShellState };
   'setup-link': {
     payload: z.infer<(typeof actionPayloadSchemas)['setup-link']>;
-    result: PublicState;
+    result: ShellState;
   };
-  'setup-confirm': { payload: undefined; result: PublicState };
-  'setup-finish': { payload: undefined; result: PublicState };
+  'setup-confirm': { payload: undefined; result: ShellState };
+  'setup-finish': { payload: undefined; result: ShellState };
 }
 
 export type ParsedActionRequest = {
@@ -323,21 +326,23 @@ export const historyActionArgsSchema = z.union([
   z.tuple([z.enum(['close', 'folder']), z.undefined().optional()]),
 ]);
 
-interface HistoryRecordItem {
-  id: ConversationId;
-  title: string;
-  updatedAt: string;
-  preview: string;
-  providerName: string;
-  count: number;
-}
-
-export interface HistoryRecordsPayload {
-  query: string;
-  total: number;
-  records: HistoryRecordItem[];
-  selected: ConversationId | null;
-}
+export const historyRecordsSchema = z.object({
+  query: z.string(),
+  total: z.number().int().nonnegative(),
+  records: z.array(
+    z.object({
+      id: conversationIdSchema,
+      provider: providerIdSchema,
+      title: z.string(),
+      updatedAt: z.string(),
+      count: z.number().int().nonnegative(),
+      opening: z.string().max(120),
+      preview: z.string(),
+    }),
+  ),
+  selected: conversationIdSchema.nullable(),
+});
+export type HistoryRecordsPayload = z.infer<typeof historyRecordsSchema>;
 
 export type ShortcutCommand = 'search' | 'new' | 'toolbar';
 
@@ -364,7 +369,7 @@ interface ParkProviderPayload {
 }
 
 export interface RendererEventPayloads {
-  readonly [IPC_CHANNELS.appState]: PublicState;
+  readonly [IPC_CHANNELS.appState]: ShellState;
   readonly [IPC_CHANNELS.appMountProvider]: MountProviderPayload;
   readonly [IPC_CHANNELS.appWidgetLayout]: WidgetLayoutEventPayload;
   readonly [IPC_CHANNELS.appParkProvider]: ParkProviderPayload;
@@ -748,12 +753,13 @@ export type JustChatInvoke = <K extends ActionName>(
   ...args: ActionMap[K]['payload'] extends undefined ? [] : [payload: ActionMap[K]['payload']]
 ) => Promise<ActionMap[K]['result']>;
 
+const deletionSchema = z.object({ deleted: z.boolean() });
 const controlOptionsResultSchema = z.object({
   options: z.array(composerControlOptionSchema),
 });
 
-function parsePublicStateResult(raw: unknown): PublicState {
-  const parsed = publicStateSchema.safeParse(raw);
+function parseShellStateResult(raw: unknown): ShellState {
+  const parsed = shellStateSchema.safeParse(raw);
   if (!parsed.success) throw new Error('Invalid application state reply.');
   return parsed.data;
 }
@@ -780,36 +786,36 @@ type ActionResultParsers = {
 };
 
 const actionResultParsers: ActionResultParsers = {
-  state: parsePublicStateResult,
-  appearance: parsePublicStateResult,
-  new: parsePublicStateResult,
-  resume: parsePublicStateResult,
-  screen: parsePublicStateResult,
-  'provider-sign-out': parsePublicStateResult,
+  state: parseShellStateResult,
+  appearance: parseShellStateResult,
+  new: parseShellStateResult,
+  resume: parseShellStateResult,
+  screen: parseShellStateResult,
+  'provider-sign-out': parseShellStateResult,
   read: parseConversationRecordResult,
-  'claude-sign-in': parsePublicStateResult,
+  'claude-sign-in': parseShellStateResult,
   source: parseUndefinedResult,
-  send: parsePublicStateResult,
+  send: parseShellStateResult,
   stop: parseUndefinedResult,
   'widget-control': parseUndefinedResult,
   'control-options': parseControlOptionsResult,
-  'control-select': parsePublicStateResult,
-  panel: parsePublicStateResult,
-  check: parsePublicStateResult,
-  reload: parsePublicStateResult,
-  rename: parsePublicStateResult,
-  delete: parsePublicStateResult,
-  export: parsePublicStateResult,
-  folder: parsePublicStateResult,
-  policy: parsePublicStateResult,
-  'setup-start': parsePublicStateResult,
-  'setup-welcome': parsePublicStateResult,
-  'setup-connect': parsePublicStateResult,
-  'setup-close': parsePublicStateResult,
-  'setup-retry': parsePublicStateResult,
-  'setup-link': parsePublicStateResult,
-  'setup-confirm': parsePublicStateResult,
-  'setup-finish': parsePublicStateResult,
+  'control-select': parseShellStateResult,
+  panel: parseShellStateResult,
+  check: parseShellStateResult,
+  reload: parseShellStateResult,
+  rename: parseShellStateResult,
+  delete: raw => ({ ...parseShellStateResult(raw), ...deletionSchema.parse(raw) }),
+  export: parseShellStateResult,
+  folder: parseShellStateResult,
+  policy: parseShellStateResult,
+  'setup-start': parseShellStateResult,
+  'setup-welcome': parseShellStateResult,
+  'setup-connect': parseShellStateResult,
+  'setup-close': parseShellStateResult,
+  'setup-retry': parseShellStateResult,
+  'setup-link': parseShellStateResult,
+  'setup-confirm': parseShellStateResult,
+  'setup-finish': parseShellStateResult,
 };
 
 export function parseActionResult<K extends ActionName>(
@@ -821,7 +827,7 @@ export function parseActionResult<K extends ActionName>(
 
 export interface JustChatBridge {
   readonly invoke: JustChatInvoke;
-  readonly subscribe: (callback: (state: PublicState) => void) => () => void;
+  readonly subscribe: (callback: (state: ShellState) => void) => () => void;
   readonly platform: string;
   readonly onMountProvider: (callback: (payload: MountProviderPayload) => void) => () => void;
   readonly onUnmountProvider: (callback: () => void) => () => void;

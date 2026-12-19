@@ -12,6 +12,7 @@
     <link rel="stylesheet" href="./theme.css" />
     <link rel="stylesheet" href="./styles.css" />
     <link rel="stylesheet" href="./shell.css" />
+    <link rel="stylesheet" href="./landscape.css" />
     <link rel="stylesheet" href="./home.css" />
     <link rel="stylesheet" href="./chat.css" />
     <link rel="stylesheet" href="./settings.css" />
@@ -19,9 +20,20 @@
     <script type="module" src="./app.js"></script>
   </head>
   <body>
+    <div id="launch" role="progressbar" aria-label="Opening Just Chat">
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <circle cx="16" cy="12" r="7.5" fill="#ed956e" stroke="none" />
+        <path d="M2 15Q16 12 30 15M2 19Q16 16 30 19M6 23Q16 21 26 23M11 27H21" />
+      </svg>
+      <span></span>
+    </div>
     <div class="setup-titlebar" aria-hidden="true" hidden></div>
     <header class="shell-bar" hidden>
-      <img class="shell-mark" src="../../assets/icon.png" alt="" width="28" height="28" />
+      <svg class="shell-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <circle cx="16" cy="12" r="7.5" fill="#ed956e" stroke="none" />
+        <path d="M2 15Q16 12 30 15M2 19Q16 16 30 19M6 23Q16 21 26 23M11 27H21" stroke-width="2.1" />
+      </svg>
+      <img class="active-provider provider-icon" alt="" width="26" height="26" hidden />
       <h1 id="toolbar-title">Just Chat</h1>
       <div class="shell-actions">
         <button class="shell-tool" data-action="home" id="new-chat" hidden>
@@ -39,7 +51,7 @@
             aria-pressed="true"
             title="Show Unified view"
           >
-            Unified
+            <span data-icon="unified"></span>Unified
           </button>
           <button
             type="button"
@@ -49,7 +61,7 @@
             aria-pressed="false"
             title="Show Original view"
           >
-            Original
+            <span data-icon="browser"></span>Original
           </button>
         </div>
         <button
@@ -70,6 +82,16 @@
           Continue in new chat<span data-icon="arrow"></span>
         </button>
         <button class="shell-tool shell-primary" data-action="providers" hidden>Sign in</button>
+        <button class="shell-tool" id="history-toggle" data-action="history" aria-expanded="false">
+          <span data-icon="history"></span>Search History
+          <kbd id="search-shortcut" aria-hidden="true"></kbd>
+        </button>
+        <button class="shell-tool" data-action="theme" hidden>
+          <span class="to-dusk" title="Switch to Dusk"><span data-icon="moon"></span>Dusk</span>
+          <span class="to-sunrise" title="Switch to Sunrise"
+            ><span data-icon="sun"></span>Sunrise</span
+          >
+        </button>
         <button
           class="shell-tool shell-settings"
           data-action="privacy"
@@ -78,21 +100,23 @@
         >
           <span data-icon="settings"></span>
         </button>
-        <button class="shell-tool" id="history-toggle" data-action="history" aria-expanded="false">
-          <span data-icon="search"></span>Search History
-          <kbd id="search-shortcut" aria-hidden="true"></kbd>
-        </button>
       </div>
     </header>
     <div class="shell-body">
       <div class="shell-content">
         <section id="chat-options" class="shell-panel" aria-label="Chat details and actions" hidden>
           <div id="session-options">
-            <p id="provider-instruction"></p>
-            <p id="provider-retention"></p>
+            <header class="session-summary">
+              <h2 id="session-heading"></h2>
+              <div><span data-icon="drive"></span><span id="save-status"></span></div>
+              <img id="session-flower" alt="" />
+            </header>
+            <div class="session-copy">
+              <p id="provider-instruction"></p>
+              <p id="provider-retention"></p>
+            </div>
             <div class="panel-controls">
-              <span id="save-status"></span>
-              <button class="shell-tool" data-action="check">
+              <button class="shell-tool shell-primary" data-action="check">
                 <span data-icon="shield"></span>Check private mode
               </button>
               <button class="shell-tool" data-action="reload">
@@ -111,6 +135,9 @@
         <main id="chat-workspace" hidden aria-labelledby="toolbar-title"></main>
       </div>
     </div>
+    <button class="shell-tool scene-switch" data-action="background" hidden>
+      <span data-icon="picture"></span>Background
+    </button>
     <dialog id="claude-link-dialog" aria-labelledby="claude-link-title">
       <form id="claude-sign-in">
         <h2 id="claude-link-title">Paste sign-in link</h2>

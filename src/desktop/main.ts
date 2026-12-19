@@ -25,7 +25,7 @@ import {
   type WebContents,
   type WebPreferences,
 } from 'electron';
-import { z } from 'zod';
+import * as z from 'zod';
 import { sourceURL } from '../shared/answer-format.ts';
 import {
   CHATGPT_ID,
@@ -77,8 +77,8 @@ import {
   type ConversationRecord,
   type CurrentSessionState,
   type PublicState,
-  type RecordSummary,
   type SetupState,
+  type ShellState,
   type SnapshotMessage,
 } from '../shared/models.ts';
 import {
@@ -118,6 +118,7 @@ import {
 } from './archive.ts';
 import { createDownloadedPreview } from './downloaded-preview.ts';
 import { createHistory, type HistoryController } from './history.ts';
+import { HistoryIndex } from './history-index.ts';
 import { requestDecision } from './network-policy.ts';
 import { acceptsPreview, csvPreview, MAX_PREVIEW_BYTES, PreviewError } from './preview-file.ts';
 import { Reply } from './reply.ts';
@@ -274,7 +275,7 @@ interface GuestMountRequest {
   readonly partition: string;
   readonly src: string;
   attaching?: boolean;
-  readonly finish: (contents: WebContents) => void;
+  readonly attached: (contents: WebContents) => void;
 }
 
 const archive = new Archive(chats);
@@ -287,7 +288,7 @@ let current: LiveSession | null = null;
 let screen: AppScreen = 'setup';
 let setup: SetupState = { step: 'welcome', confirmed: [] };
 let auth: AuthSession | null = null;
-let records: RecordSummary[] = [];
+const historyIndex = new HistoryIndex();
 let noticeId = 0;
 let notice = '';
 let lastError = '';
@@ -378,6 +379,11 @@ function controlTarget(id: ConversationId): LiveSession {
 }
 
 function publicState(): PublicState {
+  return { ...shellState(), records: historyIndex.records };
+}
+
+// History has a separate channel. Keep the archive out of streaming updates.
+function shellState(): ShellState {
   const lastMsg = current?.record.messages.at(-1);
   const retry = current ? retryKind(current, failedTurn(current)) : null;
   const needsResend = Boolean(
@@ -394,7 +400,7 @@ function publicState(): PublicState {
     lastMsg?.role === 'user' &&
     lastMsg.content === editableQuestion(current, current.submittedText),
   );
-  const currentState: PublicState['current'] = current
+  const currentState: ShellState['current'] = current
     ? {
         id: current.record.id,
         sessionId: current.sessionId,
@@ -454,7 +460,6 @@ function publicState(): PublicState {
 
   return {
     providers: Object.values(PROVIDERS),
-    records,
     screen,
     noticeId,
     notice,
@@ -477,20 +482,18 @@ function publicState(): PublicState {
 
 function publish(): void {
   if (win && !win.isDestroyed() && shellContents && !shellContents.isDestroyed()) {
-    shellContents.send(IPC_CHANNELS.appState, publicState());
+    shellContents.send(IPC_CHANNELS.appState, shellState());
     history?.update();
   }
 }
 
 async function refresh(): Promise<void> {
-  records = await archive.list();
+  await historyIndex.load(archive, true);
   publish();
 }
 
 function updateSavedRecord(record: ConversationRecord): void {
-  records = [recordSummary(record), ...records.filter(item => item.id !== record.id)].sort((a, b) =>
-    b.updatedAt.localeCompare(a.updatedAt),
-  );
+  historyIndex.save(recordSummary(record));
   publish();
 }
 
@@ -595,9 +598,14 @@ ipcMain.on(IPC_CHANNELS.appFocusProvider, event => {
 });
 
 ipcMain.on(IPC_CHANNELS.appHistoryToggle, (event, rawOpen: unknown, rawAnchor: unknown) => {
-  if (!isLocalSender(event) || screen === 'setup' || auth || !history) return;
+  if (!isLocalSender(event)) return;
   const parsed = historyToggleArgsSchema.safeParse([rawOpen, rawAnchor]);
   if (!parsed.success) return;
+  if (screen === 'setup' || auth || !history) {
+    // The shell may still be waiting for an open request sent before sign-in.
+    event.sender.send(IPC_CHANNELS.appHistoryVisibility, false);
+    return;
+  }
   const [open, anchor] = parsed.data;
   void history.setOpen(open, { anchor, restoreFocus: !open });
 });
@@ -608,6 +616,8 @@ ipcMain.on(IPC_CHANNELS.appHistoryAction, (event, rawName: unknown, rawValue: un
 
 function shellShortcut(command: ShortcutCommand): void {
   if (!win || win.isDestroyed() || !shellContents || shellContents.isDestroyed()) return;
+  // Reveal the shell before New chat tries to focus a provider card.
+  if (command === 'new') void history?.setOpen(false);
   shellContents.focus();
   shellContents.send(IPC_CHANNELS.appShortcut, command);
 }
@@ -2679,7 +2689,8 @@ function detachView(): void {
     current = null;
     clearTimeout(old.delivery?.timer);
     old.reply.reset();
-    shellContents?.send(IPC_CHANNELS.appUnmountProvider);
+    if (shellContents && !shellContents.isDestroyed())
+      shellContents.send(IPC_CHANNELS.appUnmountProvider);
     if (!old.contents.isDestroyed()) old.contents.close();
   }
 }
@@ -2951,44 +2962,58 @@ function configureNavigation(
 // The private page lives in one Chromium guest for the whole conversation.
 // Only the local shell may attach the blank guest requested by the main process.
 let guestRequest: GuestMountRequest | null = null;
-function attachProviderGuest(provider: ProviderConfig, ses: Session): Promise<WebContents> {
+function attachProviderGuest(
+  provider: ProviderConfig,
+  ses: Session,
+  record: ConversationRecord,
+): Promise<LiveSession> {
   const shellTarget = requireShellContents();
-  return new Promise<WebContents>((resolve, reject) => {
+  return new Promise<LiveSession>((resolve, reject) => {
     const src = `about:blank#${randomUUID()}`;
     const partition = `persist:just-chat-${provider.id}`;
-    const timer = setTimeout(() => {
+    const previous = screen;
+    function failed(): void {
+      if (guestRequest?.src !== src) return;
       guestRequest = null;
-      shellTarget.send(IPC_CHANNELS.appUnmountProvider);
+      clearTimeout(timer);
+      if (current?.record === record) {
+        detachView();
+        screen = previous;
+        publish();
+      } else if (!shellTarget.isDestroyed()) shellTarget.send(IPC_CHANNELS.appUnmountProvider);
       reject(new Error('The private chat could not open.'));
-    }, 10000);
+    }
+    const timer = setTimeout(failed, 10000);
     guestRequest = {
       provider,
       ses,
       partition,
       src,
-      finish(contents) {
-        clearTimeout(timer);
-        resolve(contents);
+      attached(contents) {
+        const target = createSession(contents, record);
+        contents.once('destroyed', failed);
+        contents.once('did-finish-load', () => {
+          if (guestRequest?.src !== src) return;
+          guestRequest = null;
+          clearTimeout(timer);
+          contents.removeListener('destroyed', failed);
+          resolve(target);
+        });
+        // The local editor can take a draft while Chromium starts the blank
+        // page. Navigation and subsequent actions still wait for it to load.
+        current = target;
+        screen = 'provider';
+        notice = '';
+        lastError = '';
+        setVisible();
+        publish();
       },
     };
     shellTarget.send(IPC_CHANNELS.appMountProvider, { src, partition });
   });
 }
 
-async function openProvider(
-  providerId: ProviderId,
-  existingId?: ConversationId,
-): Promise<PublicState> {
-  const provider = providerFor(providerId);
-  if (existingId) {
-    const preflight = await archive.get(existingId);
-    if (preflight.provider !== providerId) throw new Error('Conversation provider mismatch.');
-  }
-  await closeView();
-  const record = existingId ? await archive.get(existingId) : newConversation(providerId);
-  if (record.provider !== providerId) throw new Error('Conversation provider mismatch.');
-  const ses = await providerSession(provider);
-  const contents = await attachProviderGuest(provider, ses);
+function createSession(contents: WebContents, record: ConversationRecord): LiveSession {
   const target: LiveSession = {
     contents,
     record,
@@ -3000,7 +3025,7 @@ async function openProvider(
     liveKeys: {},
     sending: false,
     generating: false,
-    reply: new Reply(provider.id, notify => {
+    reply: new Reply(record.provider, notify => {
       if (current !== target) return;
       saveReplyStatus(target);
       publish();
@@ -3083,12 +3108,24 @@ async function openProvider(
       return this.overflows.get(this.record.id) ?? null;
     },
   };
-  current = target;
-  screen = 'provider';
-  notice = '';
-  lastError = '';
-  setVisible();
-  publish();
+  return target;
+}
+
+async function openProvider(
+  providerId: ProviderId,
+  existingId?: ConversationId,
+): Promise<ShellState> {
+  const provider = providerFor(providerId);
+  if (existingId) {
+    const preflight = await archive.get(existingId);
+    if (preflight.provider !== providerId) throw new Error('Conversation provider mismatch.');
+  }
+  await closeView();
+  const record = existingId ? await archive.get(existingId) : newConversation(providerId);
+  if (record.provider !== providerId) throw new Error('Conversation provider mismatch.');
+  const ses = await providerSession(provider);
+  const target = await attachProviderGuest(provider, ses, record);
+  const { contents } = target;
   contents.on('before-input-event', (event, input) => {
     handleShellShortcut(event, input, true);
   });
@@ -3292,7 +3329,7 @@ async function openProvider(
   void contents.loadURL(provider.url, { userAgent: ua }).catch((error: unknown) => {
     if (current === target && errorCode(error) !== 'ERR_ABORTED') loadFailed();
   });
-  return publicState();
+  return shellState();
 }
 
 // Chromium's user stylesheet also works on providers with a strict style CSP.
@@ -4592,6 +4629,7 @@ async function openAuth(id: ProviderId): Promise<void> {
     loading: true,
     error: '',
   };
+  void history?.setOpen(false);
   auth = target;
   const contents = view.webContents;
   configureNavigation(contents, provider, ses);
@@ -4659,14 +4697,14 @@ const actionHandlers: ActionHandlers = {
     await updateSetup({ step: 'connect', confirmed: setup.confirmed });
     setVisible();
     publish();
-    return publicState();
+    return shellState();
   },
   'setup-welcome': async () => {
     if (screen !== 'setup' || auth) throw new Error('Return to setup first.');
     await updateSetup({ step: 'welcome', confirmed: setup.confirmed });
     setVisible();
     publish();
-    return publicState();
+    return shellState();
   },
   'setup-connect': async payload => {
     if (screen === 'setup' && setup.step !== 'connect') {
@@ -4675,20 +4713,20 @@ const actionHandlers: ActionHandlers = {
     await openAuth(payload.provider);
     setVisible();
     publish();
-    return publicState();
+    return shellState();
   },
   'setup-close': () => {
     closeAuth();
     setVisible();
     publish();
-    return publicState();
+    return shellState();
   },
   'setup-retry': async () => {
     if (!auth) throw new Error('Open a provider first.');
     await openAuth(auth.provider);
     setVisible();
     publish();
-    return publicState();
+    return shellState();
   },
   'setup-link': payload => {
     if (auth?.id !== payload.id || auth.provider !== CLAUDE_ID) {
@@ -4700,7 +4738,7 @@ const actionHandlers: ActionHandlers = {
     void contents.loadURL(url, { userAgent: providerUserAgent(contents) }).catch(() => undefined);
     setVisible();
     publish();
-    return publicState();
+    return shellState();
   },
   'setup-confirm': async () => {
     if (!auth || auth.loading || auth.error || auth.view.webContents.isLoadingMainFrame()) {
@@ -4729,7 +4767,7 @@ const actionHandlers: ActionHandlers = {
     closeAuth();
     setVisible();
     publish();
-    return publicState();
+    return shellState();
   },
   'setup-finish': async () => {
     if (screen !== 'setup' || auth || setup.step !== 'connect' || !setup.confirmed.length) {
@@ -4739,14 +4777,15 @@ const actionHandlers: ActionHandlers = {
     screen = 'home';
     setVisible();
     publish();
-    return publicState();
+    history?.warm();
+    return shellState();
   },
-  state: () => publicState(),
+  state: () => shellState(),
   appearance: async payload => {
     await saveAppearance(userData, payload.mode);
     nativeTheme.themeSource = payload.mode;
     publish();
-    return publicState();
+    return shellState();
   },
   new: payload => {
     if (!liveCheck && !setup.confirmed.includes(payload.provider)) {
@@ -4771,7 +4810,7 @@ const actionHandlers: ActionHandlers = {
     screen = payload.screen;
     setVisible();
     publish();
-    return publicState();
+    return shellState();
   },
   'provider-sign-out': async payload => {
     if (screen !== 'privacy' || auth) throw new Error('Open Settings first.');
@@ -4785,7 +4824,7 @@ const actionHandlers: ActionHandlers = {
       message: `Sign out of ${provider.name} in Just Chat?`,
       detail: `This clears your ${provider.name} sign-in from Just Chat on this computer.${closesChat ? ' It also closes your open chat and discards any draft.' : ''} Your saved chats stay in History.`,
     });
-    if (answer.response !== 1) return publicState();
+    if (answer.response !== 1) return shellState();
     if (current?.record.provider === provider.id) await closeView();
     const ses = getSession(provider);
     await ses.clearStorageData();
@@ -4796,7 +4835,7 @@ const actionHandlers: ActionHandlers = {
       confirmed: setup.confirmed.filter(id => id !== provider.id),
     });
     publish();
-    return publicState();
+    return shellState();
   },
   read: async payload => {
     try {
@@ -4828,7 +4867,7 @@ const actionHandlers: ActionHandlers = {
         'Could not open the link. Check your connection and try a new Claude sign-in link.',
       );
     }
-    return publicState();
+    return shellState();
   },
   source: async payload => {
     const url = sourceURL(payload.url);
@@ -4921,7 +4960,7 @@ const actionHandlers: ActionHandlers = {
       const currentDelivery = (session: LiveSession): ActiveDelivery | null => session.delivery;
       const active = currentDelivery(target);
       if (active !== delivery && (!target.deliveryIssue || active?.missing)) {
-        return publicState();
+        return shellState();
       }
       const msg = errorMessage(error);
       if (msg !== 'The private chat didn’t respond.') {
@@ -4955,7 +4994,7 @@ const actionHandlers: ActionHandlers = {
         }, DELIVERY_TIMEOUT_MS);
       }
     }
-    return publicState();
+    return shellState();
   },
   'widget-control': async payload => {
     const target = current;
@@ -4993,7 +5032,7 @@ const actionHandlers: ActionHandlers = {
     const target = controlTarget(payload.id);
     const label = payload.label.trim().slice(0, 120);
     await providerCommand(target, 'control-select', { kind: payload.kind, label });
-    return publicState();
+    return shellState();
   },
   panel: async payload => {
     const target = current;
@@ -5004,11 +5043,11 @@ const actionHandlers: ActionHandlers = {
     const key = payload.key ?? '';
     const showResult = mode === 'result' || mode === 'inline';
     if (showResult && (!target.verified || !Object.values(target.liveKeys).includes(key))) {
-      if (mode === 'inline') return publicState();
+      if (mode === 'inline') return shellState();
       throw new Error('This answer is no longer available live.');
     }
-    if (showResult && target.panel === mode && target.resultKey === key) return publicState();
-    if (mode === 'original' && target.panel === 'original') return publicState();
+    if (showResult && target.panel === mode && target.resultKey === key) return shellState();
+    if (mode === 'original' && target.panel === 'original') return shellState();
     if (mode === 'inline' && target.panel === 'inline' && !target.fileOpening) {
       // Switch bindings in one provider command. Parking the guest here
       // blanks every earlier preview until the provider answers.
@@ -5039,21 +5078,21 @@ const actionHandlers: ActionHandlers = {
           if (!target.contents.isDestroyed()) {
             await target.contents.removeInsertedCSS(cssKey).catch(() => undefined);
           }
-          return publicState();
+          return shellState();
         }
         target.resultStyle = cssKey;
       }
-      if (!isSameSessionDocument(target)) return publicState();
+      if (!isSameSessionDocument(target)) return shellState();
       if (!isVerified(target) || !Object.values(target.liveKeys).includes(key)) {
         closePanel(target);
         setVisible();
         publish();
-        return publicState();
+        return shellState();
       }
       try {
         target.resultKey = key;
         await providerCommand(target, 'result', { key, inline: mode === 'inline' });
-        if (!isStillPendingPanel(target)) return publicState();
+        if (!isStillPendingPanel(target)) return shellState();
         if (!isVerified(target)) throw new Error('Private mode could not be verified.');
         target.panel = mode;
       } catch (error: unknown) {
@@ -5080,10 +5119,10 @@ const actionHandlers: ActionHandlers = {
           await target.contents.removeInsertedCSS(styleKey);
         }
         if (target.resultStyle === styleKey) target.resultStyle = null;
-        if (!isSameSessionDocument(target)) return publicState();
+        if (!isSameSessionDocument(target)) return shellState();
       }
       if (!isSameSessionDocument(target) || target.contents.isDestroyed()) {
-        return publicState();
+        return shellState();
       }
       target.panel = 'original';
     } else if (mode === 'recovery' && (!isVerified(target) || !isComposerReady(target))) {
@@ -5091,22 +5130,22 @@ const actionHandlers: ActionHandlers = {
         const styleKey = target.resultStyle;
         await target.contents.removeInsertedCSS(styleKey);
         if (target.resultStyle === styleKey) target.resultStyle = null;
-        if (!isSameSessionDocument(target)) return publicState();
+        if (!isSameSessionDocument(target)) return shellState();
       }
       if (!isSameSessionDocument(target) || (isVerified(target) && isComposerReady(target))) {
-        return publicState();
+        return shellState();
       }
       target.panel = 'recovery';
     }
     setVisible();
     publish();
-    return publicState();
+    return shellState();
   },
   check: () => {
     if (current && !current.pendingNavigation && !current.signInNavigation) {
       current.contents.send(IPC_CHANNELS.providerCheck);
     }
-    return publicState();
+    return shellState();
   },
   reload: async () => {
     if (current) {
@@ -5125,7 +5164,7 @@ const actionHandlers: ActionHandlers = {
       current.contents.reload();
       publish();
     }
-    return publicState();
+    return shellState();
   },
   rename: async payload => {
     const title = payload.title.trim().slice(0, 160);
@@ -5166,7 +5205,7 @@ const actionHandlers: ActionHandlers = {
       saved = await applyRename();
     }
     updateSavedRecord(saved);
-    return publicState();
+    return shellState();
   },
   delete: async payload => {
     const record = await archive.get(payload.id);
@@ -5179,7 +5218,7 @@ const actionHandlers: ActionHandlers = {
       message: 'Delete this saved chat?',
       detail: `This deletes “${record.title}” from this computer.${deletingOpenChat ? ' You’ll also lose any unsaved text in this chat.' : ''} ${providerFor(record.provider).name} may still have a copy.`,
     });
-    if (answer.response !== 1) return publicState();
+    if (answer.response !== 1) return { ...shellState(), deleted: false };
     const targetSession = current;
     if (targetSession?.record.id === record.id) {
       // Deleting this copy does not authorize discarding changes to other chats.
@@ -5249,10 +5288,10 @@ const actionHandlers: ActionHandlers = {
       detachView();
       screen = 'home';
     }
-    records = records.filter(item => item.id !== record.id);
+    historyIndex.remove(record.id);
     publish();
     setVisible();
-    return publicState();
+    return { ...shellState(), deleted: true };
   },
   export: async payload => {
     await flushRecordForRead(payload.id);
@@ -5291,15 +5330,15 @@ const actionHandlers: ActionHandlers = {
           : 'Chat exported as Markdown.',
       );
     }
-    return publicState();
+    return shellState();
   },
   folder: async () => {
     await shell.openPath(archive.directory);
-    return publicState();
+    return shellState();
   },
   policy: async payload => {
     await shell.openExternal(providerFor(payload.provider).policy);
-    return publicState();
+    return shellState();
   },
 };
 
@@ -5397,9 +5436,9 @@ ipcMain.handle(IPC_CHANNELS.appAction, (event, action: unknown, payload: unknown
   return operation;
 });
 
-// Match --bg in the shell while Chromium paints its first frame.
+// Match the shell paper while Chromium paints its first frame.
 function windowBackground(): string {
-  return nativeTheme.shouldUseDarkColors ? '#1c1e22' : '#faf9f6';
+  return nativeTheme.shouldUseDarkColors ? '#18243b' : '#fffaef';
 }
 
 async function createWindow(): Promise<void> {
@@ -5409,6 +5448,7 @@ async function createWindow(): Promise<void> {
     minWidth: 980,
     minHeight: 660,
     title: 'Just Chat',
+    show: false,
     ...checkWindowOptions,
     icon: appIcon,
     backgroundColor: windowBackground(),
@@ -5476,12 +5516,7 @@ async function createWindow(): Promise<void> {
       contents.close();
       return;
     }
-    // Let the guest finish its initial blank navigation before loading the provider.
-    contents.once('did-finish-load', () => {
-      if (guestRequest !== request) return;
-      guestRequest = null;
-      request.finish(contents);
-    });
+    request.attached(contents);
   });
 
   createdShellView.setBackgroundColor(windowBackground());
@@ -5509,7 +5544,7 @@ async function createWindow(): Promise<void> {
     distRoot,
     archive,
     () => ({
-      records,
+      records: historyIndex.records,
       selected:
         screen === 'archive'
           ? historySelection
@@ -5521,6 +5556,8 @@ async function createWindow(): Promise<void> {
       createdShellContents.send(IPC_CHANNELS.appHistorySelect, id);
     },
     () => shell.openPath(archive.directory),
+    () => historyIndex.load(archive),
+    fail,
   );
   createdShellContents.on('before-input-event', (event, input) => {
     handleShellShortcut(event, input);
@@ -5530,7 +5567,18 @@ async function createWindow(): Promise<void> {
     event.preventDefault();
   });
   createdWin.on('close', requestShutdown);
-  await createdShellContents.loadFile(localPagePath);
+  // BaseWindow has no ready-to-show event. The local document has its own
+  // launch surface, so there is no need to show an empty native window first.
+  if (!hiddenCheck && !visualCheck && !reviewCheck) {
+    createdShellContents.once('dom-ready', () => {
+      if (!createdWin.isDestroyed() && !shutdownInProgress) createdWin.show();
+    });
+  }
+  const shellReady = createdShellContents.loadFile(localPagePath);
+  // Start the empty search page alongside Home. Neither page waits for
+  // the other, and the archive stays on disk until History is opened.
+  if (screen === 'home') history.warm();
+  await shellReady;
   publish();
 }
 
@@ -5540,9 +5588,14 @@ app
     if (!app.isPackaged && !hiddenCheck && process.platform === 'darwin') {
       app.dock?.setIcon(appIcon);
     }
-    setup = await readSetup(userData);
+    const [savedSetup, appearance] = await Promise.all([
+      readSetup(userData),
+      readAppearance(userData),
+      archive.init(),
+    ]);
+    setup = savedSetup;
     screen = liveCheck || setup.step === 'complete' ? 'home' : 'setup';
-    nativeTheme.themeSource = await readAppearance(userData);
+    nativeTheme.themeSource = appearance;
     nativeTheme.on('updated', () => {
       if (win && !win.isDestroyed()) {
         win.setBackgroundColor(windowBackground());
@@ -5550,8 +5603,6 @@ app
       }
       auth?.view.setBackgroundColor(windowBackground());
     });
-    await archive.init();
-    await refresh();
     Menu.setApplicationMenu(
       Menu.buildFromTemplate([
         {

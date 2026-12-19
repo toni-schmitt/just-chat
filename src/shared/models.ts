@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import * as z from 'zod';
 import { validateFormat, type AnswerFormatNode } from './answer-format.ts';
 import {
   conversationIdSchema,
@@ -115,6 +115,7 @@ export interface RecordSummary {
   createdAt: string;
   updatedAt: string;
   count: number;
+  opening: string;
   preview: string;
 }
 
@@ -174,9 +175,8 @@ export interface CurrentSessionState {
   retryKind: 'continuation' | 'message' | null;
 }
 
-export interface PublicState {
+export interface ShellState {
   providers: ProviderConfig[];
-  records: RecordSummary[];
   screen: AppScreen;
   noticeId: number;
   notice: string;
@@ -186,6 +186,10 @@ export interface PublicState {
   setup: SetupState;
   auth: AuthViewState | null;
   current: CurrentSessionState | null;
+}
+
+export interface PublicState extends ShellState {
+  records: RecordSummary[];
 }
 
 const providerConfigSchema: z.ZodType<ProviderConfig> = z.object({
@@ -296,16 +300,6 @@ export const conversationRecordSchema: z.ZodType<ConversationRecord> = z.object(
   messages: chatMessagesSchema,
 });
 
-const recordSummarySchema: z.ZodType<RecordSummary> = z.object({
-  id: conversationIdSchema,
-  provider: providerIdSchema,
-  title: z.string(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-  count: z.number(),
-  preview: z.string(),
-});
-
 const authViewStateSchema: z.ZodType<AuthViewState> = z.object({
   id: z.string(),
   provider: providerIdSchema,
@@ -395,9 +389,8 @@ const currentSessionStateSchema: z.ZodType<CurrentSessionState> =
     return base;
   });
 
-export const publicStateSchema: z.ZodType<PublicState> = z.object({
+export const shellStateSchema: z.ZodType<ShellState> = z.object({
   providers: z.array(providerConfigSchema),
-  records: z.array(recordSummarySchema),
   screen: z.enum(['setup', 'home', 'provider', 'archive', 'privacy']),
   noticeId: z.number().int().nonnegative(),
   notice: z.string(),
