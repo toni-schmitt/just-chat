@@ -150,6 +150,21 @@ export async function checkPreviewKeyboard(
   );
   await tab();
   await until(() => evalBool(shell, focused), 'Tab reaches the Unified composer');
+
+  // The slot can keep its cached height after the live preview disappears.
+  const marker =
+    "document.querySelector('.widget-content').shadowRoot.querySelector('[data-live-frame]')";
+  await evalVoid(
+    shell,
+    `${marker}.style.display = 'none'; window.dispatchEvent(new Event('resize'))`,
+  );
+  await focusReply(0, 'Enter');
+  assert.ok(
+    await evalBool(shell, "document.activeElement === document.querySelector('.inline-result')"),
+    'activating a hidden guide leaves focus on its reply',
+  );
+  await evalVoid(shell, `${marker}.style.display = ''; window.dispatchEvent(new Event('resize'))`);
+
   // The provider removes the first answer during activation. Reopening it
   // used to close the selected answer before the missing one could open.
   await evalVoid(
@@ -268,6 +283,17 @@ export async function checkPreviewKeyboard(
   );
   await clickLiveWidget(guest, shell, last, button);
   assert.equal(await evalString(last, `${button}.textContent`), '1');
+
+  // A valid request can arrive after the provider changes the sandbox.
+  const target = "document.querySelector('[data-message-id=laptop] iframe')";
+  const slot = await evalString(guest, `${target}.dataset.jcFrameSlot`);
+  assert.ok(slot);
+  await evalVoid(guest, `${target}.blur(); ${target}.sandbox.remove('allow-scripts')`);
+  guest.send(IPC_CHANNELS.providerFocusWidget, { key: session.resultKey, slot });
+  assert.ok(
+    await evalBool(guest, `document.activeElement !== ${target}`),
+    'a guide with a changed sandbox cannot take focus',
+  );
 }
 
 export async function checkHomeHistoryKeyboard(shell: WebContents, until: UntilFn): Promise<void> {
