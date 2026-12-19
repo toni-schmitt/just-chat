@@ -66,25 +66,41 @@ export async function checkPreviewKeyboard(
   await focusReply(0, 'Space');
   await until(() => guest.focusedFrame === first, 'Space focuses the earlier running guide');
   assert.equal(session.panelVersion, version, 'keyboard focus does not reopen a reply');
-  guest.debugger.attach('1.3');
-  try {
-    for (const type of ['rawKeyDown', 'keyUp']) {
-      await guest.debugger.sendCommand('Input.dispatchKeyEvent', {
-        type,
-        key: 'Tab',
-        code: 'Tab',
-        windowsVirtualKeyCode: 9,
-      });
+  const tab = async (): Promise<void> => {
+    guest.debugger.attach('1.3');
+    try {
+      for (const type of ['rawKeyDown', 'keyUp']) {
+        await guest.debugger.sendCommand('Input.dispatchKeyEvent', {
+          type,
+          key: 'Tab',
+          code: 'Tab',
+          windowsVirtualKeyCode: 9,
+        });
+      }
+    } finally {
+      guest.debugger.detach();
     }
-  } finally {
-    guest.debugger.detach();
-  }
+  };
+  await tab();
   await until(
     () => evalBool(first, `document.activeElement === ${button}`),
     'Tab enters the guide',
   );
   await focusReply(1, 'Enter');
   await until(() => guest.focusedFrame === second, 'Enter focuses the later guide');
+  // The earlier click left Chromium's tab order at the last button.
+  await tab();
+  await until(
+    () => evalBool(second, `document.hasFocus() && document.activeElement === ${button}`),
+    'Tab enters a previously used guide from the start',
+  );
+  await tab();
+  await until(() => guest.focusedFrame !== second, 'Tab leaves the last control');
+  assert.ok(
+    await evalBool(guest, "document.activeElement.matches('body,iframe[data-jc-live-frame]')"),
+  );
+  if (guest.focusedFrame === guest.mainFrame) await tab();
+  await until(() => evalBool(shell, focused), 'Tab reaches the Unified composer');
   // The provider removes the first answer during activation. Reopening it
   // used to close the selected answer before the missing one could open.
   await evalVoid(

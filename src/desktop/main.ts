@@ -3331,6 +3331,11 @@ const resultCSS = `
     background:var(--still-surface) !important; z-index:2147483647 !important;
     pointer-events:auto !important;
   }
+  /* Tab should leave the guide for Unified Chat, skipping the covered
+     provider controls. The adapter still needs them when we type in chat. */
+  html:has(${liveFrame}:focus) body :not(${liveFrame}, :has(${liveFrame})) {
+    interactivity: inert !important;
+  }
   ${liveFrame} {
     display:block !important; position:fixed !important; inset:attr(data-jc-frame-top px, 0px) 0 auto !important;
     width:100% !important; height:attr(data-jc-live-frame px) !important; box-sizing:border-box !important;

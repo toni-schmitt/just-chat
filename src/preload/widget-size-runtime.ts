@@ -108,11 +108,23 @@ export function observeWidgetSize(token: string, maximum: number, canRelay: bool
     }
   }
 
+  // Chromium remembers the last clicked control when a frame loses focus.
+  // Restart Tab at the top on entry, leaving any active editor alone.
+  function startTabOrder(): void {
+    if (document.activeElement !== document.body) return;
+    const root = document.documentElement;
+    const temporary = !root.hasAttribute('tabindex');
+    if (temporary) root.tabIndex = -1;
+    root.focus({ preventScroll: true });
+    if (temporary) root.removeAttribute('tabindex');
+  }
+
   listenForWidget(token, {
     start() {
       restoreTheme = themeWidgetDocument(true);
       size.observe(document.body);
       size.observe(document.documentElement);
+      window.addEventListener('focus', startTabOrder);
       window.addEventListener('resize', reportSize, true);
       document.addEventListener('transitionend', motionEnded, true);
       document.addEventListener('animationend', motionEnded, true);
@@ -127,6 +139,7 @@ export function observeWidgetSize(token: string, maximum: number, canRelay: bool
     stop() {
       size.disconnect();
       cancelGrowthCheck();
+      window.removeEventListener('focus', startTabOrder);
       window.removeEventListener('resize', reportSize, true);
       document.removeEventListener('transitionend', motionEnded, true);
       document.removeEventListener('animationend', motionEnded, true);
