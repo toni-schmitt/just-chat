@@ -829,13 +829,17 @@ if (
 
   function showResult(key: string, inline: boolean): void {
     stopResult(inline);
+    // The requested reply is now the selection. If opening it fails, report
+    // it once with the surviving guide, never as a detached earlier reply.
+    const selected = earlierFrames.get(key);
+    if (selected) releaseFrame(selected.entry);
     const node = adapter.showResult(key, inline);
     resultKey = key;
     if (!inline) return;
     resultNode = node;
     checkEarlierFrames();
     for (const [otherKey, { root, entry }] of earlierFrames) {
-      if (key === otherKey || root === node || node.contains(entry.node)) {
+      if (root === node || node.contains(entry.node)) {
         releaseFrame(entry);
         continue;
       }
