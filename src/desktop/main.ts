@@ -551,9 +551,14 @@ ipcMain.on(IPC_CHANNELS.appFocusProvider, event => {
 });
 
 ipcMain.on(IPC_CHANNELS.appHistoryToggle, (event, rawOpen: unknown, rawAnchor: unknown) => {
-  if (!isLocalSender(event) || screen === 'setup' || auth || !history) return;
+  if (!isLocalSender(event)) return;
   const parsed = historyToggleArgsSchema.safeParse([rawOpen, rawAnchor]);
   if (!parsed.success) return;
+  if (screen === 'setup' || auth || !history) {
+    // The shell may still be waiting for an open request sent before sign-in.
+    event.sender.send(IPC_CHANNELS.appHistoryVisibility, false);
+    return;
+  }
   const [open, anchor] = parsed.data;
   void history.setOpen(open, { anchor, restoreFocus: !open });
 });
@@ -4459,6 +4464,7 @@ async function openAuth(id: ProviderId): Promise<void> {
     loading: true,
     error: '',
   };
+  void history?.setOpen(false);
   auth = target;
   const contents = view.webContents;
   configureNavigation(contents, provider, ses);

@@ -362,8 +362,33 @@ export async function checkSavedChats(
     Object.defineProperty(dialog, 'showSaveDialog', save);
     Object.defineProperty(dialog, 'showMessageBox', confirm);
   }
-  await click('[data-action="providers"]');
+  // The user can request History while the saved chat's sign-in page is opening.
+  await evalVoid(
+    shell,
+    `document.querySelector('[data-action="providers"]').click();
+     document.querySelector('#history-toggle').click();`,
+  );
   await until(() => state().auth?.provider === CHATGPT_ID, 'sign in to the saved provider');
+  const historyClosed = () =>
+    !view.getVisible() &&
+    evalBool(
+      shell,
+      `!document.body.classList.contains('history-open') &&
+        document.querySelector('#history-toggle[aria-expanded=false]:not([aria-busy])') !== null`,
+    );
+  await until(historyClosed, 'sign-in closes an overlapping History request');
+  // A request sent before the shell sees the new state can reach main after sign-in starts.
+  assert.ok(
+    await evalBool(
+      shell,
+      `(() => {
+        const toggle = document.querySelector('#history-toggle');
+        toggle.click();
+        return toggle.getAttribute('aria-busy') === 'true';
+      })()`,
+    ),
+  );
+  await until(historyClosed, 'a declined History request clears its busy state');
   await dispatch('setup-close');
   for (const chat of chats) await archive.remove(chat.id);
   await refresh();
