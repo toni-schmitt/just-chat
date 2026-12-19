@@ -74,6 +74,7 @@ export async function checkPreviewKeyboard(
   const secondKey = session.resultKey;
   const version = session.panelVersion;
   const button = "document.querySelector('button')";
+  await clickLiveWidget(guest, shell, first, button);
   await clickLiveWidget(guest, shell, second, button);
   const stale = [
     ['previous-session', firstVersion, firstKey],
@@ -88,14 +89,12 @@ export async function checkPreviewKeyboard(
       await window.justChat.invoke('state');
     })()`,
   );
+  await evalVoid(guest, 'void 0');
   assert.ok(guest.focusedFrame === second, 'stale focus requests leave the active guide alone');
   const focusReply = async (index: number, key: string): Promise<void> => {
     await evalVoid(shell, `document.querySelectorAll('.inline-result')[${String(index)}].focus()`);
     press(shell, key);
   };
-  await focusReply(0, 'Space');
-  await until(() => guest.focusedFrame === first, 'Space focuses the earlier running guide');
-  assert.equal(session.panelVersion, version, 'keyboard focus does not reopen a reply');
   const tab = async (): Promise<void> => {
     guest.debugger.attach('1.3');
     try {
@@ -111,11 +110,29 @@ export async function checkPreviewKeyboard(
       guest.debugger.detach();
     }
   };
-  await tab();
-  await until(
-    () => evalBool(first, `document.activeElement === ${button}`),
-    'Tab enters the guide',
-  );
+  // Both documents remember a click on their last button. Send Tab as
+  // soon as the document receives focus, without waiting for a layout.
+  for (const [index, frame, key] of [
+    [0, first, 'Enter'],
+    [1, second, 'Space'],
+    [0, first, 'Space'],
+  ] as const) {
+    await evalVoid(
+      frame,
+      `window.entered = new Promise(resolve => {
+        const timer = setTimeout(() => resolve(false), 5000);
+        window.addEventListener('focus', () => { clearTimeout(timer); resolve(true) }, { once: true });
+      }); void 0`,
+    );
+    await focusReply(index, key);
+    assert.ok(await evalBool(frame, 'window.entered'), `${key} enters the requested guide`);
+    await tab();
+    await until(
+      () => evalBool(frame, `document.hasFocus() && document.activeElement === ${button}`),
+      'an immediate Tab starts at the first control in the requested guide',
+    );
+    assert.equal(session.panelVersion, version, 'keyboard focus does not reopen a reply');
+  }
   await tab();
   await until(
     () => evalBool(second, `document.hasFocus() && document.activeElement === ${button}`),
