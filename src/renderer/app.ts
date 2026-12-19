@@ -704,7 +704,16 @@ function measureProvider(): void {
   }
   const separate = isSeparatePanel(view.panel);
   const liveKeys = new Set(Object.values(view.liveKeys));
-  if (focusKey && (!liveKeys.has(focusKey) || unavailable.has(focusKey))) focusKey = '';
+  // A slow preview must not take focus back after the user moves on.
+  if (
+    focusKey &&
+    (separate ||
+      covered ||
+      !liveKeys.has(focusKey) ||
+      unavailable.has(focusKey) ||
+      document.activeElement?.closest('.inline-result')?.getAttribute('data-key') !== focusKey)
+  )
+    focusKey = '';
   // An old card can reserve its height while the provider finishes a turn.
   // It must not expose a strip of the guest or shift the surviving frames.
   const liveSlots = slots.filter(slot => liveKeys.has(slot.dataset['key'] ?? ''));

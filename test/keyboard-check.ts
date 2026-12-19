@@ -216,28 +216,46 @@ export async function checkPreviewKeyboard(
   // A slow guide can finish after the transcript settles without changing
   // the size of its wrapper. Enter must not strand the next guide.
   const third = await add('watch');
-  await evalVoid(shell, "document.querySelector('[data-mode=original]').click()");
-  await until(() => session.panel === 'original', 'switch to Original before a delayed guide');
-  await evalVoid(second, `window.savedButton = ${button}; document.body.replaceChildren()`);
-  await restoreAndFocus();
-  await until(
-    () =>
-      session.resultKey === secondKey &&
-      evalBool(
-        second,
-        "document.documentElement.dataset.jcFrame === 'live' && !document.body.firstChild",
-      ),
-    'the requested guide is still loading',
-  );
-  await evalVoid(
-    shell,
-    'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))',
-  );
-  await evalVoid(second, 'document.body.append(window.savedButton); delete window.savedButton');
-  await until(
-    async () => guest.focusedFrame === second && (await liveWidgetFrame(guest, shell)) === third,
-    'the next guide returns without a resize while the first keeps keyboard focus',
-  );
+  for (const destination of ['guide', 'composer']) {
+    await evalVoid(shell, "document.querySelector('[data-mode=original]').click()");
+    await until(() => session.panel === 'original', 'switch to Original before a delayed guide');
+    await evalVoid(second, `window.savedButton = ${button}; document.body.replaceChildren()`);
+    await restoreAndFocus();
+    await until(
+      () =>
+        session.resultKey === secondKey &&
+        evalBool(
+          second,
+          "document.documentElement.dataset.jcFrame === 'live' && !document.body.firstChild",
+        ),
+      'the requested guide is still loading',
+    );
+    await evalVoid(
+      shell,
+      'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))',
+    );
+    if (destination === 'composer') {
+      await evalVoid(shell, `${draft}.focus()`);
+      press(shell, 'a');
+      await until(() => evalBool(shell, `${draft}.value === 'a'`), 'type while the guide loads');
+    }
+    await evalVoid(second, 'document.body.append(window.savedButton); delete window.savedButton');
+    await until(
+      async () => (await liveWidgetFrame(guest, shell)) === third,
+      'the next guide returns without a resize',
+    );
+    if (destination === 'guide') {
+      assert.ok(guest.focusedFrame === second, 'the first guide keeps keyboard focus');
+    } else {
+      press(shell, 'b');
+      await until(
+        () => evalBool(shell, `${focused} && ${draft}.value === 'ab'`),
+        'the guide finishes loading without interrupting typing',
+      );
+      press(shell, 'Backspace');
+      press(shell, 'Backspace');
+    }
+  }
   assert.equal(await evalString(second, `${button}.textContent`), '2');
   await clickLiveWidget(guest, shell, third, button);
   assert.equal(await evalString(third, `${button}.textContent`), '1');
