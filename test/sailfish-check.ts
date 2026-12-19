@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { WebContents } from 'electron';
 import { z } from 'zod';
 import { type PrivateCheckContext } from '../src/desktop/test-hooks.ts';
+import { clickElement, clickLiveWidget } from './claude-sailfish.ts';
 import {
   evalBool,
   evalNumber,
@@ -14,6 +15,7 @@ import {
   evalVoid,
 } from './eval-helpers.ts';
 import { captureGuideImages } from './guide-images.ts';
+import { liveWidgetFrame } from './inline-result.ts';
 
 const pointSchema = z.object({ x: z.number(), y: z.number() });
 const responseInfoSchema = z.object({
@@ -90,9 +92,14 @@ export async function verifySailfish(
     writes.add(writing);
   });
 
-  const prompt = (
+  const guide = (
     await readFile(new URL('./sailfish-gesture-guide.md', import.meta.url), 'utf8')
   ).trimEnd();
+  const previewOnly = process.argv.includes('--embedded-only');
+  const prompt = previewOnly
+    ? guide +
+      '\nUse a self-contained, runnable HTML preview in the chat. Add Left edge and Right edge buttons, a phone diagram that responds to them and a reference table. Keep the example compact.'
+    : guide;
   const wheel = async (delta: number, count: number, inside = true): Promise<void> => {
     const point = await evalSchema(
       shell,
@@ -172,12 +179,109 @@ export async function verifySailfish(
       return;
     }
 
-    const deadline = Date.now() + 360000;
+    const exerciseGuide = async (hasEmbedded: boolean, key: string): Promise<void> => {
+      mark('control');
+      const projection =
+        "document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot";
+      const projected = await evalBool(shell, `Boolean(${projection})`);
+      if (!projected) throw new Error('The guide fell back to the provider browser surface.');
+      if (
+        hasEmbedded &&
+        !(await evalBool(shell, `${projection}.querySelector('[data-embedded-widget]') !== null`))
+      ) {
+        throw new Error('Embedded preview missing from the unified card.');
+      }
+      const guest = current()?.contents;
+      if (!guest) throw new Error('The active chat disappeared before interaction.');
+      const frame = await liveWidgetFrame(guest, shell);
+      const rootSelector = frame ? 'document.body' : projection;
+      const buttons = await evalSchema(
+        frame ?? shell,
+        `[...${rootSelector}.querySelectorAll('button,[role=tab],[role=radio],summary')].filter(b => !b.disabled && b.checkVisibility()).map(b => (b.innerText || b.getAttribute('aria-label') || b.textContent || '').trim()).filter(Boolean)`,
+        z.array(z.string()),
+      );
+      const labels = buttons.filter(label =>
+        /home|lock|edge|app|notification|banner|gesture/i.test(label),
+      );
+      if (!labels.length) throw new Error('The test answer had no recognizable gesture control.');
+      const sourceState = (): Promise<string> =>
+        evalString(
+          frame ?? shell,
+          `(() => { const root = ${rootSelector}; return (root.innerText || root.textContent) + Array.from(root.querySelectorAll('button,[role=tab],details'), n => [n.className, n.getAttribute('aria-selected'), n.getAttribute('aria-pressed'), n.open]).join('|'); })()`,
+        );
+      let changed = false;
+      for (const label of labels.slice(0, 8)) {
+        const before = await sourceState();
+        const control = `[...${rootSelector}.querySelectorAll('button,[role=tab],[role=radio],summary')].find(b => (b.innerText || b.getAttribute('aria-label') || b.textContent || '').trim() === ${JSON.stringify(label)})`;
+        if (frame) await clickLiveWidget(guest, shell, frame, control);
+        else await clickElement(shell, control);
+        await delay(350);
+        if (before !== (await sourceState())) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) throw new Error('The gesture controls did not update the actual test answer.');
+      if (state().current?.resultKey !== key)
+        throw new Error('A different reply received the click.');
+      const position = (): Promise<number> =>
+        evalNumber(shell, "document.querySelector('.chat-scroll').scrollTop");
+      const scrollLimit = await evalNumber(
+        shell,
+        "document.querySelector('.chat-scroll').scrollHeight",
+      );
+      mark('scroll');
+      const positions: [number, number][] = [];
+      for (const [delta, inside] of [
+        [-124, false],
+        [90, true],
+        [-60, true],
+        [150, false],
+      ] as const) {
+        const a = await position();
+        await wheel(delta, Math.min(80, Math.ceil(scrollLimit / Math.abs(delta)) + 4), inside);
+        await delay(300);
+        positions.push([a, await position()]);
+      }
+      mark('decelerating scroll');
+      for (const sign of [-1, 1] as const) {
+        for (let amount = 120; amount > 1; amount *= 0.79) await wheel(sign * amount, 1);
+      }
+      events.push({ positions });
+      if (positions.slice(1).some(([a, b]) => Math.abs(b - a) < 200)) {
+        throw new Error(
+          `The transcript did not scroll through the answer: ${JSON.stringify(positions)}`,
+        );
+      }
+      mark('session controls');
+      for (let i = 0; i < 2; i++) {
+        await evalVoid(shell, "document.querySelector('#session-status').click()");
+        await delay(450);
+      }
+      const chatPosition = await position();
+      for (const nextScreen of ['home', 'privacy', 'provider'] as const) {
+        mark(nextScreen);
+        await dispatch('screen', { screen: nextScreen });
+        await delay(1300);
+      }
+      mark('idle');
+      await delay(1500);
+      if (Math.abs((await position()) - chatPosition) > 2) {
+        throw new Error('Returning to chat changed the reading position.');
+      }
+      const kind = frame ? 'live sandbox' : hasEmbedded ? 'filtered frame' : 'ordinary controls';
+      if (state().current?.resultKey !== key)
+        throw new Error('Returning selected a different reply.');
+      events.push({ interaction: kind, returned: true });
+      console.log('Sailfish control, scroll and return passed:', kind);
+    };
+
+    const responseTimeout = 10 * 60 * 1000;
+    let deadline = Date.now() + responseTimeout;
     let generationWheels = 0;
     let finishedAt: number | null = null;
     let askedForPreview = false;
     const embeddedCheck = process.argv.includes('--also-embedded');
-    let hasEmbedded = false;
     let readySince: number | null = null;
     let retried = false;
     let lastStatus = '';
@@ -203,7 +307,6 @@ export async function verifySailfish(
           const root = document.querySelector('[data-just-chat-result=inline]:popover-open');
           const docs = root ? [root] : [];
           const embeds = [...(root?.querySelectorAll('iframe') || [])].map(f => ({
-            origin: new URL(f.src || 'about:blank', location.href).origin,
             source: f.hasAttribute('srcdoc') ? 'srcdoc' : new URL(f.src || 'about:blank', location.href).protocol,
             sandbox: f.getAttribute('sandbox'), readable: Boolean(f.contentDocument?.body), title: f.title
           }));
@@ -217,10 +320,37 @@ export async function verifySailfish(
         })()`,
         responseInfoSchema,
       );
-      const local = await evalBool(
-        shell,
-        `Boolean(document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot?.querySelector(${JSON.stringify(info.embedded ? '[data-embedded-widget]' : '*')}))`,
+      // The first guide can still be on screen while the follow-up is
+      // loading. Its working controls say nothing about the new reply.
+      const guideIndex = chat.messages.findLastIndex(
+        m => m.role === 'assistant' && m.hasLiveResult,
       );
+      const lastQuestion = chat.messages.findLastIndex(m => m.role === 'user');
+      const currentReply =
+        guideIndex > lastQuestion &&
+        chat.panel === 'inline' &&
+        chat.resultKey === chat.liveKeys[guideIndex];
+      const local =
+        currentReply &&
+        (await evalBool(
+          shell,
+          `Boolean(document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot?.querySelector(${JSON.stringify(info.embedded ? '[data-embedded-widget]' : '*')}))`,
+        ));
+      // The guide can be the entire answer. The provider page cannot read
+      // inside an opaque sandbox, even when the user can already see it.
+      if (local && info.embedded && !chat.generating) {
+        const widget = await liveWidgetFrame(target.contents, shell);
+        if (widget) {
+          const contents = await evalSchema(
+            widget,
+            `({ text: document.body.innerText.length,
+              buttons: document.querySelectorAll('button,[role=tab],select,input,details').length })`,
+            responseInfoSchema.pick({ text: true, buttons: true }),
+          );
+          info.text += contents.text;
+          info.buttons += contents.buttons;
+        }
+      }
       const status = JSON.stringify([
         chat.generating,
         chat.panel,
@@ -235,9 +365,7 @@ export async function verifySailfish(
         lastStatus = status;
       }
       if (
-        (!askedForPreview ||
-          (chat.messages.at(-1)?.role === 'assistant' &&
-            chat.messages.filter(m => m.role === 'assistant').length >= 2)) &&
+        (!askedForPreview || chat.messages.filter(m => m.role === 'user').length >= 2) &&
         local &&
         (info.buttons || info.embedded) &&
         info.text > 100 &&
@@ -248,13 +376,17 @@ export async function verifySailfish(
         readySince = null;
       }
       if (readySince && Date.now() - readySince > 4000) {
+        if (chat.replyStatus !== 'complete') {
+          throw new Error('The guide appeared without a completed reply.');
+        }
         if (chat.messages.filter(m => m.role === 'user').length !== (askedForPreview ? 2 : 1)) {
           throw new Error('Duplicate or missing user turn.');
         }
-        if (!embeddedCheck || info.embedded) {
-          hasEmbedded = info.embedded > 0;
-          break;
-        }
+        // Test the result the provider returned before asking for a second format.
+        await exerciseGuide(info.embedded > 0, chat.resultKey);
+        if (previewOnly && !info.embedded)
+          throw new Error('ChatGPT did not return an embedded document.');
+        if (!embeddedCheck || info.embedded) break;
         if (askedForPreview) {
           throw new Error(
             'ChatGPT returned a second direct rendering instead of a separate embedded document.',
@@ -266,6 +398,7 @@ export async function verifySailfish(
           'Put that guide in a self-contained, runnable HTML preview in the chat. Keep its phone diagram, buttons, and reference table.',
         );
         askedForPreview = true;
+        deadline = Date.now() + responseTimeout;
         readySince = null;
         finishedAt = null;
         generationWheels = 0;
@@ -289,90 +422,6 @@ export async function verifySailfish(
       await delay(220);
     }
 
-    mark('control');
-    const rootSelector =
-      "document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot";
-    const projected = await evalBool(shell, `Boolean(${rootSelector})`);
-    if (!projected) throw new Error('The guide fell back to the provider browser surface.');
-    if (
-      hasEmbedded &&
-      !(await evalBool(shell, `${rootSelector}.querySelector('[data-embedded-widget]') !== null`))
-    ) {
-      throw new Error('Embedded preview missing from the unified card.');
-    }
-    const buttons = await evalSchema(
-      shell,
-      `[...${rootSelector}.querySelectorAll('button,[role=tab],[role=radio],summary')].filter(b => !b.disabled && b.checkVisibility()).map(b => (b.innerText || b.getAttribute('aria-label') || b.textContent || '').trim()).filter(Boolean)`,
-      z.array(z.string()),
-    );
-    const labels = buttons.filter(label =>
-      /home|lock|edge|app|notification|banner|gesture/i.test(label),
-    );
-    if (!labels.length) throw new Error('The test answer had no recognizable gesture control.');
-    const sourceState = (): Promise<string> =>
-      evalString(
-        shell,
-        `(() => { const root = ${rootSelector}; return (root.innerText || root.textContent) + Array.from(root.querySelectorAll('button,[role=tab],details'), n => [n.className, n.getAttribute('aria-selected'), n.getAttribute('aria-pressed'), n.open]).join('|'); })()`,
-      );
-    let changed = false;
-    for (const label of labels.slice(0, 8)) {
-      const before = await sourceState();
-      await evalVoid(
-        shell,
-        `[...${rootSelector}.querySelectorAll('button,[role=tab],[role=radio],summary')].find(b => (b.innerText || b.getAttribute('aria-label') || b.textContent || '').trim() === ${JSON.stringify(label)})?.click()`,
-      );
-      await delay(350);
-      if (before !== (await sourceState())) {
-        changed = true;
-        break;
-      }
-    }
-    if (!changed) throw new Error('The gesture controls did not update the actual test answer.');
-    const position = (): Promise<number> =>
-      evalNumber(shell, "document.querySelector('.chat-scroll').scrollTop");
-    const scrollLimit = await evalNumber(
-      shell,
-      "document.querySelector('.chat-scroll').scrollHeight",
-    );
-    mark('scroll');
-    const positions: [number, number][] = [];
-    for (const [delta, inside] of [
-      [-124, false],
-      [90, true],
-      [-60, true],
-      [150, false],
-    ] as const) {
-      const a = await position();
-      await wheel(delta, Math.min(80, Math.ceil(scrollLimit / Math.abs(delta)) + 4), inside);
-      await delay(300);
-      positions.push([a, await position()]);
-    }
-    mark('decelerating scroll');
-    for (const sign of [-1, 1] as const) {
-      for (let amount = 120; amount > 1; amount *= 0.79) await wheel(sign * amount, 1);
-    }
-    events.push({ positions });
-    if (positions.slice(1).some(([a, b]) => Math.abs(b - a) < 200)) {
-      throw new Error(
-        `The transcript did not scroll through the answer: ${JSON.stringify(positions)}`,
-      );
-    }
-    mark('session controls');
-    for (let i = 0; i < 2; i++) {
-      await evalVoid(shell, "document.querySelector('#session-status').click()");
-      await delay(450);
-    }
-    const chatPosition = await position();
-    for (const nextScreen of ['home', 'privacy', 'provider'] as const) {
-      mark(nextScreen);
-      await dispatch('screen', { screen: nextScreen });
-      await delay(1300);
-    }
-    mark('idle');
-    await delay(1500);
-    if (Math.abs((await position()) - chatPosition) > 2) {
-      throw new Error('Returning to chat changed the reading position.');
-    }
     const log = await evalSchema(shell, 'window.testPaintLog', z.array(paintLogEntrySchema));
     events.push({ layout: log });
     const start = events.find(e => e.phase === 'control')?.time ?? 0;
@@ -416,10 +465,13 @@ export async function verifySailfish(
     if (guest && !guest.isDestroyed()) {
       const sources = await evalSchema(
         guest,
-        "[...document.querySelectorAll('[data-just-chat-result=inline] iframe')].map(f => f.src)",
+        `[...document.querySelectorAll('[data-just-chat-result=inline] iframe')].map(f =>
+          f.contentDocument?.URL === 'about:blank'
+            ? f.contentDocument.querySelector('body > iframe:only-child')?.src ?? ''
+            : f.src)`,
         z.array(z.string()),
       ).catch((): string[] => []);
-      const subframes = guest.mainFrame.frames.filter(f =>
+      const subframes = guest.mainFrame.framesInSubtree.filter(f =>
         sources.some(
           src =>
             src.startsWith('https:') &&
@@ -431,7 +483,7 @@ export async function verifySailfish(
       for (const frame of subframes) {
         const info = await evalUnknown(
           frame,
-          `(() => ({ tags: [...new Set([...document.body.querySelectorAll('*')].map(n => n.localName))], buttons: document.querySelectorAll('button').length, nested: [...document.querySelectorAll('iframe')].map(f => f.hasAttribute('srcdoc') ? 'srcdoc' : new URL(f.src || 'about:blank', location.href).origin), themed: document.documentElement.hasAttribute('data-jc-frame'), length: document.body.innerText.length }))()`,
+          `(() => ({ tags: [...new Set([...document.body.querySelectorAll('*')].map(n => n.localName))], buttons: document.querySelectorAll('button').length, nested: [...document.querySelectorAll('iframe')].map(f => f.hasAttribute('srcdoc') ? 'srcdoc' : new URL(f.src || 'about:blank', location.href).protocol), themed: document.documentElement.hasAttribute('data-jc-frame'), length: document.body.innerText.length }))()`,
         ).catch(() => null);
         events.push({ embeddedDocument: info, exactURL: sources.includes(frame.url) });
         console.log('Generated document:', info, 'exact URL:', sources.includes(frame.url));

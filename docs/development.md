@@ -44,6 +44,16 @@ live in `test/`.
 - `npm run test:desktop` runs the desktop fixtures in a hidden window with an isolated profile.
   Add `-- --show-window` to watch. Screenshots and a report go to `.local/tooling/verification/`.
 
+Unified Chat can show running previews in several replies at once. Each supported sandboxed
+document stays in the provider guest, which is clipped to the space reserved for each preview.
+The preview uses the chat theme and reports size changes. Its scripts, canvas and input stay
+in the original document. Other controls and replies containing several frames use the
+filtered layout.
+
+The desktop fixtures exercise both paths across all four providers. They check that each
+selection survives theme and view changes, that replacing a reply with the same or a new ID
+keeps the other preview interactive, and that losing private mode closes every preview.
+
 ## Check live provider accounts
 
 Quit Just Chat first. This command **sends test prompts to your configured accounts** in fresh
@@ -57,11 +67,15 @@ node scripts/launch.ts --test-private-providers
 
 - `--provider=claude`, `--provider=chatgpt`, `--provider=mistral`, or `--provider=gemini`
   checks one provider.
-- `--provider=chatgpt --widget` exercises a generated gesture picker. Add `--also-embedded`
-  to check an HTML preview when the first answer uses ordinary controls.
+- `--widget` asks the selected providers for a gesture picker and checks its selection,
+  contrast and scrolling after returning to the chat.
+- `--widget-pair` also asks for a second picker in the same conversation, then clicks the
+  first one again and checks that the two selections are independent.
 - `--provider=claude --sailfish` checks task updates, the animated logo, and the Sailfish
   result, and reports whether Claude returned an HTML file or an inline widget.
-- `--provider=chatgpt --sailfish` runs the recorded Sailfish scroll regression. Add
+- `--provider=chatgpt --sailfish` runs the recorded Sailfish scroll regression.
+  Add `--also-embedded` to request an HTML preview if the first reply uses ordinary controls.
+  Use `--embedded-only` to request the preview in the first prompt or
   `--show-window --manual-scroll` to scroll by hand. To end the recording early, create an empty
   `finish` file in the recording directory printed by the app. With `--review-after-check`, the
   checked reply stays available for six minutes. Create `reveal` in the recording directory to

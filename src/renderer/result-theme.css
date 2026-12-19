@@ -47,10 +47,7 @@
   border: 1px solid var(--jc-outline, var(--border)) !important;
   box-shadow: 0 1px 2px var(--shadow) !important;
   padding: 6px 12px !important;
-  font-family:
-    system-ui,
-    -apple-system,
-    sans-serif !important;
+  font-family: var(--jc-font) !important;
   font-size: 13px !important;
   font-weight: 500 !important;
   line-height: 1.35 !important;
@@ -78,7 +75,7 @@
   outline-offset: 2px !important;
 }
 :where([data-just-chat-result='inline'], html[data-jc-frame]) :is(.markdown, .prose) {
-  font-family: system-ui, sans-serif !important;
+  font-family: var(--jc-font) !important;
   font-size: 15px !important;
   line-height: 1.65 !important;
 }
@@ -90,11 +87,91 @@ html[data-jc-frame] body {
   color-scheme: light dark !important;
   background-color: var(--still-surface) !important;
   color: var(--text) !important;
-  font-family: system-ui, sans-serif;
+  font-family: var(--jc-font);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Style the source document before measuring it. That keeps the typography
+   and controls consistent when multiple guides need the filtered layout. */
+:where(html[data-jc-frame] body) {
+  margin: 0;
+}
+html[data-jc-frame] body {
+  font: 15px/1.65 var(--jc-font) !important;
+  background-image: none !important;
+}
+html[data-jc-frame]
+  :is(p, li, summary, label, output, [role='status'], [data-jc-paper]):not(pre, code, kbd, samp) {
+  font-family: var(--jc-font) !important;
+}
+html[data-jc-frame] :is(h1, h2, h3, h4, h5, h6) {
+  font: 600 1em/1.28 var(--jc-font) !important;
+  letter-spacing: -0.025em !important;
+  margin: 1.05em 0 0.42em;
+}
+html[data-jc-frame] h1 {
+  font-size: 1.45em !important;
+}
+html[data-jc-frame] h2 {
+  font-size: 1.24em !important;
+}
+html[data-jc-frame] h3 {
+  font-size: 1.08em !important;
+}
+html[data-jc-frame] :is(body, main, header) > :is(h1, h2, h3):first-child {
+  margin-top: 0;
+}
+html[data-jc-frame] :is(button, [role='button'], [role='tab'], select, summary) {
+  cursor: pointer;
+}
+html[data-jc-frame] :is(button, [role='button'], [role='tab'])[data-jc-paper],
+[data-just-chat-result='inline'] button[data-d-component][data-variant][data-jc-paper] {
+  font: 500 13px/1.35 var(--jc-font) !important;
+  border-radius: 8px !important;
+}
+html[data-jc-frame] :is(button, [role='button'])[data-jc-paper='disabled'] {
+  cursor: not-allowed;
+}
+/* Filtered controls get this feedback in the chat's shadow root. */
+html[data-jc-frame='live']
+  :is(button, [role='button'], [role='tab']):is(
+    [data-jc-paper='control'],
+    [data-jc-paper='selected']
+  ):hover {
+  filter: brightness(0.94);
+}
+html[data-jc-frame='live']
+  :is(button, [role='button'], [role='tab']):is(
+    [data-jc-paper='control'],
+    [data-jc-paper='selected']
+  ):active {
+  filter: brightness(0.8);
+}
+html[data-jc-frame]
+  :is(
+    input:not([type]),
+    input:is([type='text'], [type='number'], [type='search']),
+    select,
+    textarea
+  ) {
+  background: var(--surface) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--field-border) !important;
+  border-radius: 8px !important;
+  padding: 6px 10px;
+  font: 14px/1.4 var(--jc-font) !important;
+}
+html[data-jc-frame] :is(input, select, textarea, button, summary):focus-visible {
+  outline: 2px solid var(--focus) !important;
+  outline-offset: 2px;
 }
 
 [data-just-chat-result='inline'] iframe {
   border: 0 !important;
+}
+/* Measure an unsized preview at the same width as its copy in the chat. */
+[data-just-chat-result='inline'] iframe:not([width]) {
+  width: 100%;
 }
 
 :where([data-just-chat-result='inline'], html[data-jc-frame]) [data-jc-layers~='before']::before,

@@ -23,7 +23,7 @@ import {
   evalUnknown,
   evalVoid,
 } from './eval-helpers.ts';
-import { checkGesture, gestureReplyIssue } from './gesture-check.ts';
+import { checkEarlierGesture, checkGesture, gestureReplyIssue } from './gesture-check.ts';
 import { verifyImageQuality, verifySailfish } from './sailfish-check.ts';
 import { verifyMatrix } from './sailfish-matrix.ts';
 
@@ -40,27 +40,45 @@ async function waitFor(
   throw new Error(typeof message === 'string' ? message : message());
 }
 
-async function verifyGesture(context: PrivateCheckContext): Promise<void> {
+async function requestGuide(
+  context: PrivateCheckContext,
+  provider: ProviderId,
+  followUp: boolean,
+): ReturnType<typeof checkGesture> {
   const { state, current, shellContents } = context;
+  const task = followUp
+    ? 'Keep the earlier guide intact and make a second, separate interactive tablet gesture guide in this reply.'
+    : 'Make an interactive phone gesture guide I can try right here.';
   const prompt =
-    'Make an interactive phone gesture guide I can try right here. Show two clickable buttons called Left edge and Right edge. Start with Left edge selected. Clicking a button should highlight that side of a phone diagram and display the exact status text Left edge selected or Right edge selected. Make the phone diagram about 600 pixels tall and put a practice tip below it. Please render the working visual directly in your answer.';
+    task +
+    ' Show two clickable buttons called Left edge and Right edge. Start with Left edge selected. Clicking a button should highlight that side of a device diagram and display the exact status text Left edge selected or Right edge selected. Make the diagram about 600 pixels tall and put a practice tip below it. Please render the working visual directly in your answer.';
+  const before = state().current?.messages.length ?? 0;
+  const earlier = current()?.resultKey;
   await submit(shellContents, prompt);
-  const issue = (): string => gestureReplyIssue(state().current);
+  const issue = (): string => {
+    const chat = state().current;
+    return gestureReplyIssue(chat && { ...chat, messages: chat.messages.slice(before) });
+  };
   const retryRequested = (): boolean =>
     state().current?.missingMessage === prompt && Boolean(current()?.accountChanged);
   await waitFor(() => !issue() || retryRequested(), 360000, issue);
   // Resend the fixed prompt only if the provider explicitly rejected the first attempt.
   if (retryRequested() && issue()) {
-    console.log('ChatGPT requested a resend after switching accounts.');
+    console.log(`${provider} requested a resend after switching accounts.`);
     await submit(shellContents, prompt);
     await waitFor(() => !issue(), 360000, issue);
   }
-  await waitFor(() => current()?.panel === 'inline', 15000, 'The inline result did not appear.');
+  await waitFor(
+    () => current()?.panel === 'inline' && current()?.resultKey !== earlier,
+    15000,
+    'The inline result did not appear in a new reply.',
+  );
   const output = path.join(context.developmentRoot, 'tooling', 'verification');
   await mkdir(output, { recursive: true });
-  await checkGesture(context, undefined, {
-    label: path.join(output, 'live-chatgpt-gesture.png'),
-    context: path.join(output, 'live-chatgpt-gesture-context.png'),
+  const name = `live-${provider}-gesture${followUp ? '-second' : ''}`;
+  return checkGesture(context, undefined, {
+    label: path.join(output, `${name}.png`),
+    context: path.join(output, `${name}-context.png`),
   });
 }
 
@@ -93,6 +111,8 @@ export async function verifyPrivateSessions(context: PrivateCheckContext): Promi
     .filter(arg => arg.startsWith('--provider='))
     .map(arg => parseProviderId(arg.slice(11)));
   const providers: readonly ProviderId[] = requested.length ? requested : PROVIDER_IDS;
+  const pair = process.argv.includes('--widget-pair');
+  const widget = pair || process.argv.includes('--widget');
 
   if (process.argv.includes('--controls')) {
     let ok = 0;
@@ -311,9 +331,16 @@ export async function verifyPrivateSessions(context: PrivateCheckContext): Promi
         await verifyImageQuality(context, submit);
       } else if (provider === CHATGPT_ID && process.argv.includes('--sailfish')) {
         await verifySailfish(context, submit);
-      } else if (provider === CHATGPT_ID && process.argv.includes('--widget')) {
-        await verifyGesture(context);
-        console.log('ChatGPT’s inline gesture control kept its selection on return to the chat.');
+      } else if (widget) {
+        const first = await requestGuide(context, provider, false);
+        console.log(`${provider} kept the selected gesture on return to the chat.`);
+        if (pair) {
+          const second = await requestGuide(context, provider, true);
+          const guest = context.current()?.contents;
+          if (!guest) throw new Error('The chat closed before checking the earlier guide.');
+          await checkEarlierGesture(guest, context.shellContents, first, second);
+          console.log(`${provider} kept both guides independently interactive.`);
+        }
       } else {
         const tablePrompt =
           'Can you show me a two-column table for phone gestures? Include a Left edge swipe and a Right edge swipe, with an example action for each. Display the table directly in the chat.';
@@ -383,7 +410,23 @@ export async function verifyPrivateSessions(context: PrivateCheckContext): Promi
         status: chat?.deliveryIssue ?? state().notice,
       });
       // Widget errors include projection diagnostics. Keep provider text out of these logs.
-      if (provider === CHATGPT_ID && process.argv.includes('--widget')) continue;
+      if (widget) {
+        const guest = context.current()?.contents;
+        if (guest && chat?.verified) {
+          const counts = await evalUnknown(
+            guest,
+            `(() => {
+            const result = document.querySelector('[data-just-chat-result=inline]');
+            if (!result) return null;
+            return {frames: result.querySelectorAll('iframe').length,
+              controls: result.querySelectorAll('button,[role=button],[role=tab],[role=radio],label').length,
+              code: result.querySelectorAll('pre,code').length};
+          })()`,
+          ).catch(() => null);
+          console.log('Gesture source counts', counts);
+        }
+        continue;
+      }
       const liveSession = context.current();
       if (chat?.verified && liveSession) {
         const diagnostics = await evalUnknown(

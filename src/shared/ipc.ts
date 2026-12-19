@@ -16,6 +16,7 @@ import {
   type ConversationRecord,
   type PublicState,
 } from './models.ts';
+import { liveFrameHeightSchema } from './widget-constants.ts';
 
 export const IPC_CHANNELS = {
   // Shell <-> Main
@@ -27,6 +28,8 @@ export const IPC_CHANNELS = {
   appParkProvider: 'app:park-provider',
   appShortcut: 'app:shortcut',
   appProviderBounds: 'app:provider-bounds',
+  appWidgetOffsets: 'app:widget-offsets',
+  appFocusWidget: 'app:focus-widget',
   appFocusProvider: 'app:focus-provider',
   appHistoryToggle: 'app:history-toggle',
   appHistoryVisibility: 'app:history-visibility',
@@ -57,6 +60,8 @@ export const IPC_CHANNELS = {
   providerSnapshotAccepted: 'provider:snapshot-accepted',
   providerFrameBound: 'provider:frame-bound',
   providerFrameFailed: 'provider:frame-failed',
+  providerWidgetOffsets: 'provider:widget-offsets',
+  providerFocusWidget: 'provider:focus-widget',
 } as const;
 
 const emptyPayloadSchema = z.custom<Record<string, never> | undefined>(value => {
@@ -341,11 +346,16 @@ interface MountProviderPayload {
   partition: string;
 }
 
+const widgetUpdateSchema = z.union([
+  z.string().max(1_600_000),
+  z.strictObject({ liveFrameHeight: liveFrameHeightSchema }),
+]);
+
 interface WidgetLayoutEventPayload {
   sessionId: string;
   version: number;
   key: string;
-  layout: string;
+  layout: z.infer<typeof widgetUpdateSchema> | { released: true };
 }
 
 interface ParkProviderPayload {
@@ -368,6 +378,30 @@ export interface RendererEventPayloads {
 export type VoidRendererEventChannel = typeof IPC_CHANNELS.appUnmountProvider;
 
 export const providerBoundsArgsSchema = z.tuple([z.string().min(1), boundsSchema]);
+const widgetKeySchema = z.string().min(1).max(256);
+export const widgetFocusArgsSchema = z.tuple([
+  z.string().min(1),
+  z.number().int().nonnegative(),
+  widgetKeySchema,
+]);
+export const providerFocusWidgetSchema = z.strictObject({
+  key: widgetKeySchema,
+  slot: z.string().min(1).max(60),
+});
+export const widgetOffsetsSchema = z
+  .array(
+    z.strictObject({
+      key: widgetKeySchema,
+      top: z.number().int().min(0).max(2_000_000),
+    }),
+  )
+  .max(MAX_CONVERSATION_MESSAGES)
+  .refine(offsets => new Set(offsets.map(({ key }) => key)).size === offsets.length);
+export const widgetOffsetsArgsSchema = z.tuple([
+  z.string().min(1),
+  z.number().int().nonnegative(),
+  widgetOffsetsSchema,
+]);
 export const historyToggleArgsSchema = z.tuple([z.boolean(), z.number()]);
 
 export const providerStatePayloadSchema = z.object({
@@ -605,7 +639,11 @@ export const providerFlushedPayloadSchema = z.object({
   skippedReason: z.string().max(64).optional(),
 });
 
-export const providerResultClosedPayloadSchema = z.string();
+export const providerResultClosedPayloadSchema = z.strictObject({
+  key: z.string().min(1).max(256),
+  retained: z.string().min(1).max(256).optional(),
+  detached: z.boolean().optional(),
+});
 export const providerFileOpeningPayloadSchema = z.object({
   key: z.string().min(1),
   kind: z.enum(['csv', 'document']),
@@ -617,7 +655,7 @@ export const providerFileReadyArgsSchema = z.tuple([
   z.string(),
 ]);
 export const providerFileEndedPayloadSchema = z.string();
-export const providerWidgetLayoutArgsSchema = z.tuple([z.string(), z.string().max(1_600_000)]);
+export const providerWidgetLayoutArgsSchema = z.tuple([z.string(), widgetUpdateSchema]);
 export const providerResultHeightArgsSchema = z.tuple([z.string(), z.number()]);
 const providerReplyDataSchema = z.object({
   options: z.array(z.unknown()).optional(),
@@ -634,7 +672,12 @@ export const providerFrameRequestArgsSchema = z.tuple([
   z.string().max(60),
   z.string(),
   z.string().nullable(),
-  z.string().optional(),
+  z.string(),
+  z.strictObject({
+    live: z.boolean(),
+    wrapped: z.boolean(),
+    index: z.number().int().nonnegative().nullable(),
+  }),
 ]);
 export const providerFrameConfirmArgsSchema = z.tuple([z.string(), z.string().max(60), z.string()]);
 
@@ -792,5 +835,7 @@ export interface JustChatBridge {
   readonly onHistoryPanel: (callback: (open: boolean) => void) => () => void;
   readonly historyAction: (...args: z.infer<typeof historyActionArgsSchema>) => void;
   readonly setProviderBounds: (id: string, bounds: Bounds) => void;
+  readonly setWidgetOffsets: (...args: z.infer<typeof widgetOffsetsArgsSchema>) => void;
+  readonly focusWidget: (...args: z.infer<typeof widgetFocusArgsSchema>) => void;
   readonly focusProvider: () => void;
 }

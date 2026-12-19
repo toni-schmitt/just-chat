@@ -100,6 +100,10 @@ function isStyledElement(el: Element): el is HTMLElement | SVGElement {
   return el instanceof HTMLElement || el instanceof SVGElement;
 }
 
+function setAttributeIfChanged(el: Element, key: string, value: string): void {
+  if (el.getAttribute(key) !== value) el.setAttribute(key, value);
+}
+
 // Reconcile in place so selecting text, focusing a button and scrolling do
 // not lose their position when the provider updates another part of the card.
 export function paintWidget(
@@ -121,6 +125,8 @@ export function paintWidget(
       [data-jc-paper=control]{--jc-fill:var(--surface);--jc-label:var(--text);--jc-outline:var(--field-border)}
       [data-jc-paper=selected]{--jc-fill:var(--accent);--jc-label:var(--accent-text);--jc-outline:var(--accent)}
       [data-jc-paper=disabled]{--jc-fill:var(--subtle);--jc-label:var(--muted);--jc-outline:var(--border)}
+      [data-icon-glyph]{-webkit-text-fill-color:transparent;background-image:var(--jc-glyph)!important;background-position:center;background-repeat:no-repeat;background-size:1em 1em}
+      :is([data-jc-paper=control],[data-jc-paper=selected],[data-jc-paper=disabled]) [data-icon-glyph]{mask:var(--jc-glyph) center/1em 1em no-repeat;background:var(--jc-label)!important}
       :is([data-jc-paper=control],[data-jc-paper=selected],[data-jc-paper=disabled]):not(.jc-diagram-btn,.jc-copy-btn){background:var(--jc-fill)!important;color:var(--jc-label)!important;border-color:var(--jc-outline)!important;box-shadow:inset 0 0 0 1px var(--jc-outline)!important}
       :is([data-jc-paper=control],[data-jc-paper=selected],[data-jc-paper=disabled]):not(.jc-diagram-btn,.jc-copy-btn) [data-jc-text]{color:var(--jc-label)!important}
       :is([data-jc-paper=control],[data-jc-paper=selected],[data-jc-paper=disabled]):not([role=switch],.jc-diagram-btn) :is([data-jc-paper=page],[data-jc-paper=card]){background-color:transparent!important}
@@ -284,7 +290,7 @@ export function paintWidget(
         for (const key of widgetAttributes) {
           const value = attrs[key];
           if (typeof value === 'string') {
-            if (pre.getAttribute(key) !== value) pre.setAttribute(key, value);
+            setAttributeIfChanged(pre, key, value);
           } else {
             pre.removeAttribute(key);
           }
@@ -295,6 +301,23 @@ export function paintWidget(
       return wrap;
     }
 
+    if (item.embedded && layout.liveFrameHeight) {
+      // The matching sandbox is positioned over this space by the shell.
+      // Nothing from its document is inserted into the local DOM.
+      let marker: HTMLDivElement;
+      if (existing instanceof HTMLDivElement && existing.hasAttribute('data-live-frame')) {
+        marker = existing;
+      } else {
+        marker = document.createElement('div');
+        marker.setAttribute('data-embedded-widget', '');
+        marker.setAttribute('data-live-frame', '');
+        marker.style.height = 'var(--live-frame-height)';
+        if (existing) existing.replaceWith(marker);
+        else parent.append(marker);
+      }
+      return marker;
+    }
+
     const tag = file ? 'button' : item.tag;
     if (depth > 60 || !(widgetHTML.includes(tag) || widgetSVG.includes(tag) || tag === 'input')) {
       throw new Error('Unsupported layout');
@@ -303,6 +326,7 @@ export function paintWidget(
     if (
       existing instanceof Element &&
       existing.localName === tag &&
+      !existing.hasAttribute('data-live-frame') &&
       existing.hasAttribute('data-jc-source-chip') === (item.sourceChip === true) &&
       !existing.classList.contains('jc-code')
     ) {
@@ -316,15 +340,16 @@ export function paintWidget(
     }
 
     el.toggleAttribute('data-standard-prose', item.standardProse === true);
+    if (el instanceof HTMLButtonElement && el.type !== 'button') el.type = 'button';
     if (file && el instanceof HTMLButtonElement) {
-      el.type = 'button';
       const link = attrs['role'] === 'link';
-      el.className = link ? 'answer-file answer-file-link' : 'answer-file';
-      if (attrs['id']) el.id = attrs['id'];
+      setAttributeIfChanged(el, 'class', link ? 'answer-file answer-file-link' : 'answer-file');
+      if (attrs['id']) setAttributeIfChanged(el, 'id', attrs['id']);
       else el.removeAttribute('id');
       const meta = typeof item.fileMeta === 'string' && item.fileMeta ? item.fileMeta : 'HTML';
       if (link) {
-        el.textContent = `Preview ${file}`;
+        const label = `Preview ${file}`;
+        if (el.textContent !== label) el.textContent = label;
       } else if (
         el.dataset['jcFileTitle'] !== file ||
         el.dataset['jcFileMeta'] !== meta ||
@@ -355,12 +380,15 @@ export function paintWidget(
       el.removeAttribute('style');
       el.removeAttribute('aria-disabled');
       elementWidgetStyles.delete(el);
-      el.disabled = typeof attrs['disabled'] === 'string' || attrs['aria-disabled'] === 'true';
+      el.toggleAttribute(
+        'disabled',
+        typeof attrs['disabled'] === 'string' || attrs['aria-disabled'] === 'true',
+      );
       actions.set(el, item.control);
       return el;
     }
 
-    el.classList.remove('answer-file');
+    el.classList.toggle('answer-file', false);
     el.toggleAttribute('data-embedded-widget', item.embedded === true);
     el.toggleAttribute('data-jc-table', item.jcTable === true);
     el.toggleAttribute('data-jc-table-wrap', item.jcTableWrap === true);
@@ -371,17 +399,17 @@ export function paintWidget(
       typeof item.jcPaper === 'string' &&
       ['page', 'card', 'control', 'selected', 'disabled'].includes(item.jcPaper)
     ) {
-      el.setAttribute('data-jc-paper', item.jcPaper);
+      setAttributeIfChanged(el, 'data-jc-paper', item.jcPaper);
     } else {
       el.removeAttribute('data-jc-paper');
     }
     if (typeof item.jcText === 'string' && ['ink', 'muted'].includes(item.jcText)) {
-      el.setAttribute('data-jc-text', item.jcText);
+      setAttributeIfChanged(el, 'data-jc-text', item.jcText);
     } else {
       el.removeAttribute('data-jc-text');
     }
     if (typeof item.diagramBar === 'string')
-      el.setAttribute('data-jc-diagram-bar', item.diagramBar);
+      setAttributeIfChanged(el, 'data-jc-diagram-bar', item.diagramBar);
     else el.removeAttribute('data-jc-diagram-bar');
     el.classList.toggle('jc-citation', item.citation === true);
 
@@ -392,16 +420,15 @@ export function paintWidget(
         (!['clip-path', 'mask', 'marker-start', 'marker-mid', 'marker-end'].includes(key) ||
           localPaint.test(value))
       ) {
-        if (el.getAttribute(key) !== value) el.setAttribute(key, value);
+        setAttributeIfChanged(el, key, value);
       } else {
         el.removeAttribute(key);
       }
     }
 
     if (item.diagramAction && el instanceof HTMLElement) {
-      if (el instanceof HTMLButtonElement) el.type = 'button';
-      el.className = 'jc-diagram-btn';
-      el.dataset['jcDiagramAction'] = item.diagramAction;
+      setAttributeIfChanged(el, 'class', 'jc-diagram-btn');
+      setAttributeIfChanged(el, 'data-jc-diagram-action', item.diagramAction);
       el.toggleAttribute('data-jc-active', item.diagramPressed === true);
       for (const attr of [
         'style',
@@ -425,9 +452,9 @@ export function paintWidget(
       }
       if (item.control) {
         actions.set(el, item.control);
-        el.setAttribute('data-jc-control', String(item.control));
+        setAttributeIfChanged(el, 'data-jc-control', String(item.control));
         if (!['button', 'input', 'textarea', 'select', 'summary'].includes(tag)) {
-          el.tabIndex = 0;
+          if (el.tabIndex !== 0) el.tabIndex = 0;
         }
       } else {
         el.removeAttribute('data-jc-control');
@@ -435,7 +462,7 @@ export function paintWidget(
       return el;
     }
 
-    el.classList.remove('jc-diagram-btn');
+    el.classList.toggle('jc-diagram-btn', false);
     el.removeAttribute('data-jc-diagram-action');
     el.removeAttribute('data-jc-active');
     const styleEntry = styles[item.style];
@@ -455,31 +482,25 @@ export function paintWidget(
         if (key === 'position' && value === 'fixed') value = 'absolute';
         if (el.style.getPropertyValue(key) !== value) el.style.setProperty(key, value);
       }
+      // Use the glyph as a mask inside themed controls. An earlier reply
+      // can switch palettes without receiving another provider layout.
+      const glyph =
+        typeof item.glyph === 'string' &&
+        /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(item.glyph)
+          ? item.glyph
+          : '';
+      if (glyph) el.style.setProperty('--jc-glyph', `url("${glyph}")`);
+      else if (el.hasAttribute('data-icon-glyph')) el.style.removeProperty('--jc-glyph');
+      el.toggleAttribute('data-icon-glyph', Boolean(glyph));
     }
-    if (
-      isStyledElement(el) &&
-      typeof item.glyph === 'string' &&
-      /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(item.glyph)
-    ) {
-      el.style.color = 'transparent';
-      el.style.backgroundImage = `url("${item.glyph}")`;
-      el.style.backgroundPosition = 'center';
-      el.style.backgroundRepeat = 'no-repeat';
-      el.style.backgroundSize = '1em 1em';
-    } else if (isStyledElement(el) && el.hasAttribute('data-icon-glyph')) {
-      for (const property of ['background-position', 'background-repeat', 'background-size']) {
-        el.style.removeProperty(property);
-      }
-    }
-    el.toggleAttribute('data-icon-glyph', Boolean(item.glyph));
     if (tag === 'use' && typeof item.href === 'string' && /^#[\w:.-]+$/.test(item.href)) {
-      el.setAttribute('href', item.href);
+      setAttributeIfChanged(el, 'href', item.href);
     }
     if (el instanceof HTMLAnchorElement) {
       if (item.href) links.add(el);
       const url = !item.file ? sourceURL(item.href) : undefined;
       if (url) {
-        el.href = url;
+        setAttributeIfChanged(el, 'href', url);
         el.onclick = event => {
           event.preventDefault();
           void window.justChat.invoke('source', { url }).catch(() => undefined);
@@ -498,10 +519,13 @@ export function paintWidget(
       }
       if (el.getAttribute('src') !== item.raster) el.src = item.raster;
     }
-    if (el instanceof HTMLOptionElement && typeof item.selected === 'boolean') {
+    if (
+      el instanceof HTMLOptionElement &&
+      typeof item.selected === 'boolean' &&
+      el.selected !== item.selected
+    ) {
       el.selected = item.selected;
     }
-    if (el instanceof HTMLButtonElement) el.type = 'button';
     if (el instanceof HTMLTextAreaElement) {
       const nextVal = input?.value ?? '';
       if (el.value !== nextVal && shadow.activeElement !== el) el.value = nextVal;
@@ -515,21 +539,21 @@ export function paintWidget(
       ) {
         throw new Error('Unsupported input');
       }
-      el.type = input.type;
-      el.min = input.min;
-      el.max = input.max;
-      el.step = input.step;
+      setAttributeIfChanged(el, 'type', input.type);
+      if (el.min !== input.min) el.min = input.min;
+      if (el.max !== input.max) el.max = input.max;
+      if (el.step !== input.step) el.step = input.step;
       if (el.value !== input.value && shadow.activeElement !== el) el.value = input.value;
-      el.checked = input.checked;
+      if (el.checked !== input.checked) el.checked = input.checked;
     }
     if (item.control) {
       actions.set(el, item.control);
-      el.setAttribute('data-jc-control', String(item.control));
+      setAttributeIfChanged(el, 'data-jc-control', String(item.control));
       if (
         (el instanceof HTMLElement || el instanceof SVGElement) &&
         !['button', 'input', 'textarea', 'select', 'summary'].includes(tag)
       ) {
-        el.tabIndex = 0;
+        if (el.tabIndex !== 0) el.tabIndex = 0;
       }
     } else {
       el.removeAttribute('data-jc-control');

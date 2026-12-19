@@ -1,39 +1,55 @@
 import { writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
-import type { NativeImage, WebContents } from 'electron';
+import type { NativeImage, WebContents, WebFrameMain } from 'electron';
 import { z } from 'zod';
 import type { PrivateCheckContext } from '../src/desktop/test-hooks.ts';
 import type { CurrentSessionState } from '../src/shared/models.ts';
-import { errorMessage, evalBool, evalSchema, evalVoid } from './eval-helpers.ts';
+import { clickAt, clickLiveWidget, controlPoint } from './claude-sailfish.ts';
+import { liveWidgetFrame } from './inline-result.ts';
+import { errorMessage, evalBool, evalNumber, evalSchema, evalVoid } from './eval-helpers.ts';
 
 export function gestureReplyIssue(
   chat: Pick<CurrentSessionState, 'messages' | 'generating' | 'sending' | 'replyStatus'> | null,
 ): string {
   if (!chat) return 'The chat closed before the gesture check.';
-  if (chat.sending || chat.generating) return 'ChatGPT was still working on the gesture guide.';
+  if (chat.sending || chat.generating)
+    return 'The provider was still working on the gesture guide.';
   if (chat.replyStatus && chat.replyStatus !== 'complete')
-    return `ChatGPT did not finish the guide (${chat.replyStatus}).`;
-  if (!chat.messages.some(m => m.role === 'assistant')) return 'ChatGPT did not return a reply.';
+    return `The provider did not finish the guide (${chat.replyStatus}).`;
+  if (!chat.messages.some(m => m.role === 'assistant'))
+    return 'The provider did not return a reply.';
   if (!chat.messages.some(m => m.role === 'assistant' && m.hasLiveResult))
-    return 'ChatGPT replied without an interactive result.';
+    return 'The provider replied without an interactive result.';
   return '';
 }
 
-// The provider page supplies the layout. The projected control in the transcript receives input.
-const controls = `
-  const slot = document.querySelector('.inline-result[data-live][data-projected]');
+// Gemini may repeat the first guide in the follow-up alongside the second.
+// Pair the target controls and their status within the same embedded document.
+function gestureControls(key?: string): string {
+  const selector = key
+    ? `[...document.querySelectorAll('.inline-result[data-projected]')].find(el => el.dataset.key === ${JSON.stringify(key)})`
+    : "document.querySelector('.inline-result[data-live][data-projected]')";
+  return `
+  const native = document.documentElement.hasAttribute('data-jc-frame');
+  const slot = ${selector};
   const host = slot?.querySelector('.widget-content');
-  const root = host?.shadowRoot;
+  const root = native ? document : host?.shadowRoot;
   const visible = el => el?.checkVisibility({ visibilityProperty: true, opacityProperty: true });
   const buttons = [...root?.querySelectorAll('button,[role=button],[role=tab],[role=radio],label') ?? []].filter(visible);
-  const find = side => buttons.find(el => el.innerText?.toLowerCase().replace(/\\s+/g, ' ').includes(side + ' edge'));
-  const left = find('left'), right = find('right');
-  const lines = [...root?.children ?? []].flatMap(el => (el.innerText || '').split('\\n')).map(line => line.trim());
+  const named = (el, side) => el.innerText?.toLowerCase().replace(/\\s+/g, ' ').includes(side + ' edge');
+  const right = buttons.findLast(el => named(el, 'right'));
+  const guide = right?.closest('[data-embedded-widget]') ?? root;
+  const left = buttons.find(el => guide.contains(el) && named(el, 'left'));
+  const content = guide instanceof HTMLElement ? [guide] : [...guide?.children ?? []];
+  const lines = content.flatMap(el => (el.innerText || '').split('\\n')).map(line => line.trim());
   const rightStatus = /^right edge (?:is )?selected[.!]?$/i;
   const selected = lines.some(line => rightStatus.test(line));
   const initial = lines.some(line => /^left edge (?:is )?selected[.!]?$/i.test(line));
 `;
+}
+
+const controls = gestureControls();
 
 const rect = z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() });
 const rgb = z.tuple([z.number(), z.number(), z.number()]);
@@ -89,9 +105,9 @@ const buttonScript = `(() => {
   context.fillStyle = getComputedStyle(text).color; context.fillRect(0, 0, 1, 1);
   const fg = color();
   const dark = Math.min(luminance(bg), luminance(fg)), light = Math.max(luminance(bg), luminance(fg));
-  const clip = slot.closest('.chat-scroll').getBoundingClientRect();
+  const clip = native ? new DOMRect(0,0,innerWidth,innerHeight) : slot.closest('.chat-scroll').getBoundingClientRect();
   return { x, y, selected, initial,
-    hit: document.elementFromPoint(x, y) === host && right.contains(root.elementFromPoint(x, y)) &&
+    hit: (native || document.elementFromPoint(x, y) === host) && right.contains(root.elementFromPoint(x, y)) &&
       label.left >= clip.left && label.right <= clip.right && label.top >= clip.top && label.bottom <= clip.bottom && label.width > 0 && label.height > 0,
     bg, fg, contrast: (light + 0.05) / (dark + 0.05),
     label: { x: Math.floor(label.left), y: Math.floor(label.top), width: Math.ceil(label.width), height: Math.ceil(label.height) }
@@ -118,23 +134,32 @@ async function stable<T>(
   throw new Error(`${failure} Last sample: ${JSON.stringify(previous)}`);
 }
 
-async function locateButton(shell: WebContents, timeout: number, returning = false) {
+async function locateButton(
+  shell: WebContents,
+  timeout: number,
+  returning = false,
+  guest?: WebContents,
+) {
   let last: z.infer<typeof buttonSchema> | undefined;
   let present = false;
   return stable(
     async () => {
-      const sample = await evalSchema(shell, buttonScript, buttonSchema.nullable());
+      const frame = guest ? await liveWidgetFrame(guest, shell) : null;
+      const sample = await evalSchema(frame ?? shell, buttonScript, buttonSchema.nullable());
       present = sample !== null;
       if (sample) last = sample;
       if (sample && !sample.hit) {
         await evalVoid(
-          shell,
+          frame ?? shell,
           `(() => { ${controls} right?.scrollIntoView({ block: 'center', behavior: 'instant' }); })()`,
         );
         return null;
       }
+      // An embedded guide can render its controls before its status line.
+      // Wait for the text in this guide before asserting the starting side.
+      if (sample && !sample.initial && !sample.selected) return null;
       if (returning && (!sample?.selected || sample.initial)) return null;
-      return sample;
+      return sample && { button: sample, frame };
     },
     () => {
       if (!last)
@@ -144,9 +169,11 @@ async function locateButton(shell: WebContents, timeout: number, returning = fal
       if (!present) return `The gesture controls disappeared. Last seen: ${JSON.stringify(last)}`;
       const reason = !last.hit
         ? 'Right edge was present but could not be clicked or read.'
-        : returning && (!last.selected || last.initial)
-          ? 'The widget lost its selection on return to the chat.'
-          : 'The gesture controls did not settle.';
+        : !last.initial && !last.selected
+          ? 'The guide did not show the requested gesture status.'
+          : returning && (!last.selected || last.initial)
+            ? 'The widget lost its selection on return to the chat.'
+            : 'The gesture controls did not settle.';
       return `${reason} Current control sample: ${JSON.stringify(last)}`;
     },
     timeout,
@@ -158,11 +185,55 @@ interface GestureOutput {
   context: string;
 }
 
+// Capture the pixels the shell actually displays. A guest capture may
+// include the offscreen part of a tall frame or fail when that part is clipped.
+function visibleBounds(
+  shell: WebContents,
+  bounds: z.infer<typeof rect>,
+  live: boolean,
+  split: boolean,
+) {
+  return evalSchema(
+    shell,
+    `(() => {
+    const live = ${String(live)};
+    const host = document.querySelector(live
+      ? '.provider-surface[data-live-frame] webview:not([inert])'
+      : '.inline-result[data-live] .widget-content');
+    if (!host) return null;
+    const region = live ? document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot?.querySelector('[data-live-frame]') : host;
+    if (!region) return null;
+    const s = host.closest('.chat-scroll'), clip = s.getBoundingClientRect(), widget = region.getBoundingClientRect();
+    const box = ${JSON.stringify(bounds)};
+    // The guest spans the chat column. Provider padding can inset the
+    // marker horizontally, but it only determines the vertical position.
+    const column = host.getBoundingClientRect();
+    const x = Math.round(box.x + (live ? column.left : 0)), y = Math.round(box.y + (live ? widget.top : 0));
+    const end = x + box.width, bottom = y + box.height;
+    if (${String(split)} && bottom - y > clip.height) return 'separate';
+    if (y < clip.top || bottom > clip.bottom) {
+      s.scrollTop += (y + bottom - clip.top - clip.bottom) / 2;
+      return null;
+    }
+    if (x < Math.floor(column.left) || end > Math.ceil(column.right) || y < Math.floor(widget.top) || bottom > Math.ceil(widget.bottom)
+      || x < clip.left || end > clip.right || end <= x || bottom <= y) return null;
+    for (const px of [x + 0.5, (x + end) / 2, end - 0.5]) {
+      for (const py of [y + 0.5, (y + bottom) / 2, bottom - 0.5]) {
+        if (document.elementFromPoint(px, py) !== host) return null;
+      }
+    }
+    return { x, y, width: box.width, height: box.height };
+  })()`,
+    z.union([rect, z.literal('separate')]).nullable(),
+  );
+}
+
 // The controls and status can be far apart. Capture tight rows of the projected
 // guide so the evidence never needs a screenshot of the conversation or window.
 async function captureGestureRow(
   shell: WebContents,
   row: 'buttons' | 'left' | 'right' | 'status',
+  frame: WebFrameMain | null,
 ): Promise<NativeImage[]> {
   const script = `(() => {
     ${controls}
@@ -171,7 +242,7 @@ async function captureGestureRow(
     const targets = row === 'left' ? [left] : row === 'right' ? [right] : [left, right];
     let boxes = targets.map(el => el.getBoundingClientRect());
     if (row === 'status') {
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      const walker = document.createTreeWalker(guide, NodeFilter.SHOW_TEXT);
       let status;
       while (walker.nextNode()) {
         const node = walker.currentNode;
@@ -181,37 +252,26 @@ async function captureGestureRow(
         }
       }
       // A status split across spans needs its enclosing element.
-      status ??= [...root.querySelectorAll('*')].reverse().find(el =>
+      status ??= [...guide.querySelectorAll('*')].reverse().find(el =>
         visible(el) && rightStatus.test(el.innerText?.trim()));
       if (!status) return null;
       const range = document.createRange();
       range.selectNodeContents(status);
       boxes = [range.getBoundingClientRect()];
     }
-    const s = slot.closest('.chat-scroll'), clip = s.getBoundingClientRect(), widget = host.getBoundingClientRect();
     const x = Math.floor(Math.min(...boxes.map(b => b.left))), y = Math.floor(Math.min(...boxes.map(b => b.top)));
     const end = Math.ceil(Math.max(...boxes.map(b => b.right))), bottom = Math.ceil(Math.max(...boxes.map(b => b.bottom)));
-    if (row === 'buttons' && bottom - y > clip.height) return 'separate';
-    if (y < clip.top || bottom > clip.bottom) {
-      s.scrollTop += (y + bottom - clip.top - clip.bottom) / 2;
-      return null;
-    }
-    if (x < Math.floor(widget.left) || end > Math.ceil(widget.right) || y < Math.floor(widget.top) || bottom > Math.ceil(widget.bottom)
-      || x < clip.left || end > clip.right || end <= x || bottom <= y) return null;
-    for (const px of [x + 0.5, (x + end) / 2, end - 0.5]) {
-      for (const py of [y + 0.5, (y + bottom) / 2, bottom - 0.5]) {
-        if (document.elementFromPoint(px, py) !== host) return null;
-      }
-    }
     return { x, y, width: end - x, height: bottom - y };
   })()`;
-  const measure = () =>
-    evalSchema(shell, script, z.union([rect, z.literal('separate')]).nullable());
+  const measure = async () => {
+    const box = await evalSchema(frame ?? shell, script, rect.nullable());
+    return box && visibleBounds(shell, box, Boolean(frame), row === 'buttons');
+  };
   const bounds = await stable(measure, `Could not isolate the gesture ${row} in the transcript.`);
   if (bounds === 'separate') {
     return [
-      ...(await captureGestureRow(shell, 'left')),
-      ...(await captureGestureRow(shell, 'right')),
+      ...(await captureGestureRow(shell, 'left', frame)),
+      ...(await captureGestureRow(shell, 'right', frame)),
     ];
   }
   const image = await shell.capturePage(bounds);
@@ -220,10 +280,14 @@ async function captureGestureRow(
   return [image];
 }
 
-async function saveGestureContext(shell: WebContents, output: string): Promise<void> {
+async function saveGestureContext(
+  shell: WebContents,
+  output: string,
+  frame: WebFrameMain | null,
+): Promise<void> {
   const rows = [
-    ...(await captureGestureRow(shell, 'buttons')),
-    ...(await captureGestureRow(shell, 'status')),
+    ...(await captureGestureRow(shell, 'buttons', frame)),
+    ...(await captureGestureRow(shell, 'status', frame)),
   ];
   const width = Math.max(...rows.map(image => image.getSize().width));
   const height = rows.reduce((total, image) => total + image.getSize().height, 0);
@@ -246,15 +310,18 @@ async function saveGestureContext(shell: WebContents, output: string): Promise<v
 export async function checkGestureContrast(
   shell: WebContents,
   output?: GestureOutput,
+  guest?: WebContents,
 ): Promise<void> {
-  await locateButton(shell, 10000, true);
+  const { frame } = await locateButton(shell, 10000, true, guest);
   let evidence: Buffer | undefined;
   const sample = await stable(async () => {
-    const button = await evalSchema(shell, buttonScript, buttonSchema.nullable());
+    const button = await evalSchema(frame ?? shell, buttonScript, buttonSchema.nullable());
     if (!button?.hit || !button.selected || button.initial) return null;
-    const shot = await shell.capturePage(button.label);
+    const label = await visibleBounds(shell, button.label, Boolean(frame), false);
+    if (!label || label === 'separate') return null;
+    const shot = await shell.capturePage(label);
     if (shot.isEmpty()) return null;
-    const after = await evalSchema(shell, buttonScript, buttonSchema.nullable());
+    const after = await evalSchema(frame ?? shell, buttonScript, buttonSchema.nullable());
     if (!isDeepStrictEqual(button, after)) return null;
     const bitmap = shot.toBitmap();
     let darkest = 255,
@@ -276,7 +343,7 @@ export async function checkGestureContrast(
   if (output && evidence) {
     try {
       await writeFile(output.label, evidence);
-      await saveGestureContext(shell, output.context);
+      await saveGestureContext(shell, output.context, frame);
     } catch (error: unknown) {
       failures.push(`Could not save gesture evidence: ${errorMessage(error)}`);
     }
@@ -294,7 +361,17 @@ const positionSchema = z.object({
   selected: z.boolean(),
 });
 
-export async function checkGestureScroll(shell: WebContents): Promise<void> {
+export async function checkGestureScroll(
+  shell: WebContents,
+  frame?: WebFrameMain | null,
+): Promise<void> {
+  const frameTop = frame?.top
+    ? await evalNumber(
+        frame.top,
+        "document.querySelector('[data-just-chat-result=inline] iframe[data-jc-live-frame]')?.getBoundingClientRect().top",
+      )
+    : 0;
+  if (!Number.isFinite(frameTop)) throw new Error('The active preview lost its frame.');
   const position = () =>
     stable(
       () =>
@@ -303,10 +380,13 @@ export async function checkGestureScroll(shell: WebContents): Promise<void> {
           `(() => {
     ${controls}
     if (!host) return null;
-    const s = slot.closest('.chat-scroll'), clip = s.getBoundingClientRect(), box = host.getBoundingClientRect();
+    const surface = ${String(Boolean(frame))} && document.querySelector('.provider-surface[data-live-frame] webview');
+    const target = surface || host, anchor = surface ? root.querySelector('[data-live-frame]') : slot;
+    if (!anchor || (${String(Boolean(frame))} && !surface)) return null;
+    const s = slot.closest('.chat-scroll'), clip = s.getBoundingClientRect(), box = (surface ? anchor : host).getBoundingClientRect();
     const x = box.left + box.width / 2, y = (Math.max(box.top, clip.top) + Math.min(box.bottom, clip.bottom)) / 2;
     return { top: box.top - clip.top, height: box.height, viewport: s.clientHeight, scroll: s.scrollTop,
-      offset: box.top - slot.getBoundingClientRect().top, hit: document.elementFromPoint(x, y) === host,
+      offset: target.getBoundingClientRect().top + ${String(frameTop)} - anchor.getBoundingClientRect().top, hit: document.elementFromPoint(x, y) === target,
       selected: selected && !initial };
   })()`,
           positionSchema.nullable(),
@@ -330,7 +410,10 @@ export async function checkGestureScroll(shell: WebContents): Promise<void> {
         `The live control lost its place in the transcript: ${JSON.stringify({ target, origin, view })}`,
       );
     }
-    if (!view.selected) throw new Error('Scrolling changed the selected gesture.');
+    const selected = frame
+      ? await evalBool(frame, `(() => { ${controls} return selected && !initial; })()`)
+      : view.selected;
+    if (!selected) throw new Error('Scrolling changed the selected gesture.');
   }
   console.log(
     travel > 0
@@ -339,35 +422,59 @@ export async function checkGestureScroll(shell: WebContents): Promise<void> {
   );
 }
 
+interface CheckedGuide {
+  key: string;
+  frame: WebFrameMain | null;
+}
+
+export async function checkEarlierGesture(
+  guest: WebContents,
+  shell: WebContents,
+  first: CheckedGuide,
+  second: CheckedGuide,
+): Promise<void> {
+  if (first.key === second.key) throw new Error('The provider reused the first answer.');
+  const matches = (guide: CheckedGuide, left: boolean): Promise<boolean> =>
+    evalBool(
+      guide.frame ?? shell,
+      `(() => { ${gestureControls(guide.key)} return Boolean(right && left && ${left ? 'initial && !selected' : 'selected && !initial'}); })()`,
+    );
+  if (!(await matches(first, false)))
+    throw new Error('The first guide lost its selection after the follow-up.');
+  const left = `(() => { ${gestureControls(first.key)} return left; })()`;
+  if (first.frame) await clickLiveWidget(guest, shell, first.frame, left);
+  else await clickAt(shell, await controlPoint(shell, left));
+  await stable(
+    async () => ((await matches(first, true)) && (await matches(second, false))) || null,
+    'Using the first guide did not leave the second guide selected.',
+  );
+}
+
 export async function checkGesture(
-  { shellContents: shell, dispatch }: Pick<PrivateCheckContext, 'shellContents' | 'dispatch'>,
+  {
+    shellContents: shell,
+    dispatch,
+    current,
+  }: Pick<PrivateCheckContext, 'shellContents' | 'dispatch' | 'current'>,
   // ChatGPT can finish the text minutes before controls replace the placeholder.
   timeout = 210000,
   output?: GestureOutput,
-): Promise<void> {
-  const button = await locateButton(shell, timeout);
+): Promise<CheckedGuide> {
+  const guest = current()?.contents;
+  const { button, frame } = await locateButton(shell, timeout, false, guest);
   if (!button.initial || button.selected)
     throw new Error(
       `The generated widget did not start on Left edge. Initial control sample: ${JSON.stringify(button)}`,
     );
-  shell.debugger.attach();
-  try {
-    for (const type of ['mousePressed', 'mouseReleased']) {
-      await shell.debugger.sendCommand('Input.dispatchMouseEvent', {
-        type,
-        x: button.x,
-        y: button.y,
-        button: 'left',
-        clickCount: 1,
-      });
-    }
-  } finally {
-    shell.debugger.detach();
+  if (frame && guest) {
+    await clickLiveWidget(guest, shell, frame, `(() => { ${controls} return right; })()`);
+  } else {
+    await clickAt(shell, { x: button.x, y: button.y });
   }
   await stable(
     async () =>
       (await evalBool(
-        shell,
+        frame ?? shell,
         `(() => { ${controls} return Boolean(right && selected && !initial); })()`,
       )) || null,
     'Clicking Right edge did not change the gesture status.',
@@ -379,6 +486,9 @@ export async function checkGesture(
     'The widget stayed visible on Home.',
   );
   await dispatch('screen', { screen: 'provider' });
-  await checkGestureContrast(shell, output);
-  await checkGestureScroll(shell);
+  await checkGestureContrast(shell, output, guest);
+  await checkGestureScroll(shell, frame);
+  const key = current()?.resultKey;
+  if (!key) throw new Error('The guide is no longer in the conversation.');
+  return { key, frame };
 }

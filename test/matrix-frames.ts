@@ -70,6 +70,39 @@ export interface MatrixCaptureController {
   finish(): Promise<CaptureMetrics>;
 }
 
+// The provider surface may span several previews, including one in an
+// earlier reply while the latest is still loading. Check the outer bounds
+// and make sure the gaps between sandboxes belong to the chat.
+export const UNEXPECTED_PROVIDER_SCRIPT = `(() => {
+  const views = [...document.querySelectorAll('webview')].filter(el =>
+    el.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
+  if (!views.length) return false;
+  const view = views[0];
+  const scroll = view.closest('.chat-scroll');
+  if (views.length !== 1 || !scroll || !view.matches('.provider-surface[data-live-frame] webview[data-mounted=inline]:not([inert])')) return true;
+  const box = view.getBoundingClientRect(), clip = scroll.getBoundingClientRect();
+  const areas = [];
+  for (const slot of scroll.querySelectorAll('.inline-result[data-projected]')) {
+    const marker = slot.querySelector('.widget-content')?.shadowRoot?.querySelector('[data-live-frame]');
+    if (!marker) continue;
+    const column = slot.getBoundingClientRect(), area = marker.getBoundingClientRect();
+    // The transcript keeps the old height while a replacement is checked.
+    // A reservation outside the guest cannot expose the provider.
+    if (area.top >= box.bottom || area.bottom <= box.top) continue;
+    if (!area.height || area.top < column.top - 1 || area.bottom > column.bottom + 1 ||
+        Math.abs(box.left - column.left) > 1 || Math.abs(box.width - column.width) > 1) return true;
+    areas.push(area);
+  }
+  if (!box.width || !box.height || !areas.length || Math.abs(box.top - areas[0].top) > 1 ||
+      Math.abs(box.bottom - areas.at(-1).bottom) > 1) return true;
+  if (areas.length > 1 && getComputedStyle(view.parentElement).clipPath === 'none') return true;
+  for (let i = 1; i < areas.length; i++) {
+    const top = Math.max(clip.top, areas[i-1].bottom), bottom = Math.min(clip.bottom, areas[i].top);
+    if (bottom - top > 2 && document.elementFromPoint(box.left + box.width / 2, (top + bottom) / 2) === view) return true;
+  }
+  return false;
+})()`;
+
 const TRACK_LAYOUT_SCRIPT = `(() => {
   const samples = [];
   let raf, previous;
@@ -83,7 +116,7 @@ const TRACK_LAYOUT_SCRIPT = `(() => {
       Boolean(widget?.hasAttribute('data-projected')),
       Math.round(rect?.y || 0),
       Math.round(rect?.height || 0),
-      Boolean(scroll?.querySelector('webview')?.checkVisibility({ opacityProperty: true, visibilityProperty: true })),
+      ${UNEXPECTED_PROVIDER_SCRIPT},
     ];
     if (!previous || state.some((n, i) => n !== previous[i])) samples.push({ time: Date.now(), state });
     previous = state;
@@ -376,7 +409,7 @@ export async function startCapture(
         'projected',
         'widgetTop',
         'widgetHeight',
-        'providerVisible',
+        'unexpectedProviderVisible',
       ],
     });
     await writeFile(

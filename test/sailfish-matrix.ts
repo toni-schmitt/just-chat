@@ -6,17 +6,23 @@ import type { WebContents } from 'electron';
 import { z } from 'zod';
 import { type PrivateCheckContext } from '../src/desktop/test-hooks.ts';
 import { type ProviderId } from '../src/shared/ids.ts';
+import { clickLiveWidget } from './claude-sailfish.ts';
 import {
   errorMessage,
   evalBool,
   evalNumber,
   evalSchema,
-  evalSchemaOrNull,
   evalString,
   evalVoid,
   type EvalTarget,
 } from './eval-helpers.ts';
-import { startCapture, type CaptureMetrics, type ScrollResults } from './matrix-frames.ts';
+import { liveWidgetFrame } from './inline-result.ts';
+import {
+  startCapture,
+  UNEXPECTED_PROVIDER_SCRIPT,
+  type CaptureMetrics,
+  type ScrollResults,
+} from './matrix-frames.ts';
 
 const SNAPSHOT_SCRIPT = `(side => {
   const visible = el => el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
@@ -35,12 +41,14 @@ const SNAPSHOT_SCRIPT = `(side => {
   }
 
   const tags = {}, shadow = [], uses = [], blocks = [], structure = [], visuals = [], controls = [], frames = [];
+  let liveOffset = null;
   function inspect(el) {
     if (el.nodeType === 3) { if (el.data.trim()) blocks.push(el.data.trim()); return; }
     if (el.nodeType !== 1 || el.matches('script,style,noscript,template,.chat-code-head,.chat-sources,.answer-actions,[hidden],[aria-hidden="true"],.katex-html')) return;
     const css = getComputedStyle(el);
     if (css.display === 'none' || css.visibility === 'hidden') return;
     const tag = el.localName;
+    if (side === 'shell' && el.hasAttribute('data-live-frame')) liveOffset = blocks.length;
     tags[tag] = (tags[tag] || 0) + 1;
     if (el.shadowRoot) shadow.push(el.localName);
     if (tag === 'use') uses.push((el.getAttribute('href') || el.getAttribute('xlink:href') || '').split('?')[0].slice(0, 140));
@@ -62,7 +70,7 @@ const SNAPSHOT_SCRIPT = `(side => {
   for (const root of roots) inspect(root);
   return {
     roots: roots.length, tags, shadow, uses, blocks, structure, visuals, controls, frames,
-    native: side === 'shell' && select('webview').length > 0,
+    liveOffset, native: side === 'shell' && ${UNEXPECTED_PROVIDER_SCRIPT},
     user: side === 'shell' ? select('.chat-turn.user .transcript-text').map(el => el.innerText.trim()) : [],
     busy: side === 'shell' && Boolean(select('.chat-thread.writing').length),
   };
@@ -85,6 +93,7 @@ const snapshotDataSchema = z.object({
   visuals: z.array(z.unknown()),
   controls: z.array(z.unknown()),
   frames: z.array(snapshotFrameSchema),
+  liveOffset: z.number().int().nonnegative().nullable(),
   native: z.boolean(),
   user: z.array(z.string()),
   busy: z.boolean(),
@@ -100,6 +109,13 @@ const inspectFrame = (
   side: 'provider' | 'shell' | 'embedded',
 ): Promise<SnapshotData> =>
   evalSchema(frame, `${SNAPSHOT_SCRIPT}(${JSON.stringify(side)})`, snapshotDataSchema);
+
+function insertPreview(answer: SnapshotData, offset: number, part: SnapshotData): void {
+  answer.blocks.splice(offset, 0, ...part.blocks);
+  answer.structure.push(...part.structure);
+  answer.visuals.push(...part.visuals);
+  answer.controls.push(...part.controls);
+}
 
 const normalize = (text: string): string =>
   text.normalize('NFKC').replace(/[\s\u200b-\u200d\ufeff]+/gu, '');
@@ -168,8 +184,6 @@ interface MatrixRow {
   error?: string;
 }
 
-const choiceSchema = z.object({ label: z.string(), before: z.string() });
-
 async function check(
   context: PrivateCheckContext,
   submit: (shell: WebContents, text: string) => Promise<void>,
@@ -237,6 +251,9 @@ async function check(
         Date.now() - stableSince >
         (answers.some(m => m.hasLiveResult) && !projected ? 22000 : 8000)
       ) {
+        if (chat.replyStatus !== 'complete') {
+          throw new Error('The answer appeared without a completed reply.');
+        }
         settled = true;
         break;
       }
@@ -267,15 +284,18 @@ async function check(
       const part = await inspectFrame(frame, 'embedded');
       const location = foreign.find(f => !f.inspected);
       if (part.roots && location) {
-        reference.blocks.splice(location.textOffset + inserted, 0, ...part.blocks);
+        insertPreview(reference, location.textOffset + inserted, part);
         inserted += part.blocks.length;
         location.inspected = true;
-        reference.structure.push(...part.structure);
-        reference.visuals.push(...part.visuals);
-        reference.controls.push(...part.controls);
       }
     }
     const local = await inspectFrame(shell, 'shell');
+    const live = await liveWidgetFrame(source, shell);
+    if (local.liveOffset !== null) {
+      if (!live || local.native)
+        throw new Error('The preview did not fill its place in the reply.');
+      insertPreview(local, local.liveOffset, await inspectFrame(live, 'embedded'));
+    }
     local.embedded = await evalNumber(
       shell,
       "[...document.querySelectorAll('.widget-content')].reduce((n, el) => n + (el.shadowRoot?.querySelectorAll('[data-embedded-widget]').length || 0), 0)",
@@ -287,26 +307,19 @@ async function check(
     );
     // Exercise one answer-local state change when the provider supplied a
     // gesture choice. File/download actions are outside this control check.
-    const choice = await evalSchemaOrNull(
-      shell,
-      `(() => {
-        const root = document.querySelector('.widget-content')?.shadowRoot;
-        const buttons = [...(root?.querySelectorAll('button,[role=tab],summary') || [])];
-        const button = buttons.find(b => !b.disabled && /^(?:banners|notification banners|lock screen|right edge|quick events access)$/i.test(b.innerText.trim()) &&
-          b.getAttribute('aria-selected') !== 'true' && b.getAttribute('aria-pressed') !== 'true');
-        if (!button) return null;
-        const before = root.innerHTML; button.click();
-        return { label: button.innerText.trim(), before };
-      })()`,
-      choiceSchema,
-    );
-    if (choice) {
+    const root = live ? 'document.body' : "document.querySelector('.widget-content')?.shadowRoot";
+    const choice = `[...(${root}?.querySelectorAll('button,[role=tab],summary') || [])].find(b =>
+      !b.disabled && /^(?:banners|notification banners|lock screen|right edge|quick events access)$/i.test(b.innerText.trim()) &&
+      b.getAttribute('aria-selected') !== 'true' && b.getAttribute('aria-pressed') !== 'true')`;
+    const label = await evalString(live ?? shell, `${choice}?.innerText.trim()`);
+    if (label) {
+      const readState = () => evalString(live ?? shell, `${root}?.innerHTML ?? ''`);
+      const before = await readState();
+      if (live) await clickLiveWidget(source, shell, live, choice);
+      else await evalVoid(shell, `${choice}.click()`);
       await delay(1200);
-      const after = await evalString(
-        shell,
-        "document.querySelector('.widget-content')?.shadowRoot.innerHTML ?? ''",
-      );
-      row.interaction = { label: choice.label, changed: Boolean(after) && after !== choice.before };
+      const after = await readState();
+      row.interaction = { label, changed: Boolean(after) && after !== before };
     }
     capture.mark('scrolling');
     row.scroll = await capture.scroll();

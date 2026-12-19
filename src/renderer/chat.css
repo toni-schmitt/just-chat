@@ -752,6 +752,10 @@ button.chat-link:not(.chat-copy):hover {
   transform: translateZ(0);
   background: var(--still-surface);
 }
+.provider-surface[data-mounted='inline'][data-live-frame] {
+  top: calc(anchor(top) + var(--frame-offset));
+  height: var(--frame-height);
+}
 .provider-guest {
   display: flex;
   width: 100%;

@@ -10,7 +10,13 @@ import {
   type ProviderId,
 } from '../src/shared/ids.ts';
 import { checkBlockedDownload } from './attachment-check.ts';
-import { clickAt, COMPOSER_PROGRESS_SCRIPT, composerProgressSchema } from './claude-sailfish.ts';
+import {
+  clickAt,
+  clickElement,
+  clickLiveWidget,
+  COMPOSER_PROGRESS_SCRIPT,
+  composerProgressSchema,
+} from './claude-sailfish.ts';
 import {
   errorMessage,
   evalBool,
@@ -20,7 +26,7 @@ import {
   evalUnknown,
   evalVoid,
 } from './eval-helpers.ts';
-import { editInlineResult, type UntilFn } from './inline-result.ts';
+import { editInlineResult, liveWidgetFrame, type UntilFn } from './inline-result.ts';
 import { checkDiagramKeyboard } from './keyboard-check.ts';
 
 const pointSchema = z.object({ x: z.number(), y: z.number() });
@@ -39,6 +45,8 @@ const unifiedAuditSchema = z.object({
   codeHeaders: z.number(),
   oldCodeHeadGone: z.boolean(),
   codeLang: z.string().nullable(),
+  captionsClear: z.boolean(),
+  fixedRows: z.string(),
   tableAligned: z.boolean(),
   tableScrolled: z.boolean(),
   tableStyled: z.boolean(),
@@ -546,7 +554,7 @@ export async function checkFileAndDiagram(
   }
 
   if (provider === CHATGPT_ID || provider === CLAUDE_ID) {
-    const html = `<h1>Downloaded guide</h1><button onclick="this.textContent='Left edge'">Try the gesture</button><script>
+    const html = `<h1>Downloaded guide</h1><button onclick="if(event.isTrusted)this.textContent='Left edge'">Try the gesture</button><script>
       window.previewProof = { node: typeof require, bridge: typeof window.justChat, origin: self.origin };
       try { localStorage.setItem('test', 'test'); } catch (error) { previewProof.storage = error.name; }
       fetch('/network-test').then(() => previewProof.network = 'allowed', () => previewProof.network = 'blocked');
@@ -590,7 +598,7 @@ export async function checkFileAndDiagram(
         'failed download clears opening state and offers retry',
       );
     }
-    await evalVoid(shell, `${root}.querySelector('#download-card').click()`);
+    await clickElement(shell, `${root}.querySelector('#download-card')`);
     await until(
       () => current()?.panel === 'file' && Boolean(current()?.filePreview?.view.getVisible()),
       `${provider} downloaded HTML opens in Just Chat`,
@@ -609,14 +617,12 @@ export async function checkFileAndDiagram(
       storage: 'SecurityError',
       network: 'blocked',
     });
-    assert.equal(
-      await evalString(
-        preview,
-        "const control = document.querySelector('button'); control.click(); control.textContent",
-      ),
-      'Left edge',
+    await clickElement(preview, "document.querySelector('button')");
+    await until(
+      () => evalBool(preview, "document.querySelector('button').textContent === 'Left edge'"),
+      'the rendered file responds to a trusted click',
     );
-    await evalVoid(shell, "document.querySelector('#close-panel').click()");
+    await clickElement(shell, "document.querySelector('#close-panel')");
     await until(() => preview.isDestroyed(), 'returning closes the downloaded preview');
     await until(
       () => evalBool(shell, `Boolean(${root}?.querySelector('#download-card'))`),
@@ -648,6 +654,12 @@ async function checkUnifiedElements(
           <h3>Unified prose check</h3>
           <p>Check <code>inline_code()</code> and <a id="u-link" href="https://example.com/guide">Guide link</a> <sup class="citation"><a id="u-cite" href="https://example.com/source">1</a></sup></p>
           <blockquote>A clean native quote.</blockquote>
+          <div id="u-gesture-pair" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px">
+            <section><strong>System edge swipe</strong><p style="line-height:16px;margin:2px 0">Starts at the screen edge.</p><p style="line-height:16px;margin:2px 0">Handled by the home screen.</p></section>
+            <section><strong>Pulley menu</strong><p style="line-height:16px;margin:2px 0">Starts inside the app.</p><p style="line-height:16px;margin:2px 0">Handled by the current page.</p></section>
+          </div>
+          <p id="u-gesture-note">The pulley menu is not a system gesture.</p>
+          <div id="u-gesture-tracks" style="display:grid;grid-template-rows:20px 34px"><span>Home</span><span>Apps</span></div>
           <div id="u-code-wrap">
             <div id="u-old-code-head"><span>python</span><button type="button">Copy code</button></div>
             <div><pre><code class="language-python">def swipe(edge):\\n    return edge</code></pre></div>
@@ -744,6 +756,8 @@ async function checkUnifiedElements(
       const barBox = bar?.getBoundingClientRect();
       const diagBtns = ['#u-diag-copy', '#u-diag-code', '#u-diag-preview', '#u-diag-expand'].map(sel => bar?.querySelector(sel));
       const thBtn = sr.querySelector('#u-th-sort');
+      const captions = sr.querySelectorAll('#u-gesture-pair section p:last-child');
+      const note = sr.querySelector('#u-gesture-note').getBoundingClientRect();
       return {
         linkColor: getComputedStyle(link).color,
         linkFont: getComputedStyle(link).fontFamily,
@@ -751,6 +765,8 @@ async function checkUnifiedElements(
         codeHeaders: sr.querySelectorAll('#u-code-wrap .jc-code-head').length,
         oldCodeHeadGone: !sr.querySelector('#u-old-code-head'),
         codeLang: sr.querySelector('#u-code-wrap .jc-code-lang')?.textContent ?? null,
+        captionsClear: captions.length === 2 && [...captions].every(p => p.getBoundingClientRect().bottom <= note.top),
+        fixedRows: getComputedStyle(sr.querySelector('#u-gesture-tracks')).gridTemplateRows,
         tableAligned: Math.abs(tableWrap.getBoundingClientRect().left - tableWrap.parentElement.getBoundingClientRect().left) < 2,
         tableScrolled: tableWrap.scrollLeft > 0,
         tableStyled: Boolean(sr.querySelector('#u-wide-table table[data-jc-table]')),
@@ -784,6 +800,8 @@ async function checkUnifiedElements(
   assert.equal(audit.codeHeaders, 1, `${provider} renders one native code header`);
   assert.equal(audit.oldCodeHeadGone, true, `${provider} omits redundant provider code header`);
   assert.equal(audit.codeLang, 'python', `${provider} preserves code language`);
+  assert.ok(audit.captionsClear, `${provider} keeps both captions above the next paragraph`);
+  assert.equal(audit.fixedRows, '20px 34px', `${provider} keeps explicitly sized rows`);
   assert.equal(
     audit.tableAligned && audit.tableScrolled && audit.tableStyled,
     true,
@@ -874,6 +892,20 @@ async function checkUnifiedElements(
   await checkDiagramKeyboard(shell, until, root, provider);
 
   // Interactive switch, textarea, select, range slider forwarding
+  await evalVoid(
+    shell,
+    `(() => {
+    const root = ${root}, range = root.querySelector('#u-range');
+    let writes = 0;
+    const observer = new MutationObserver(records => { writes += records.length; });
+    observer.observe(range, {attributes:true});
+    window.checkRange = () => {
+      observer.disconnect();
+      delete window.checkRange;
+      return root.querySelector('#u-range') === range && range.isConnected && writes === 0;
+    };
+  })()`,
+  );
   await evalVoid(shell, `${root}.querySelector('#u-switch').click()`);
   await until(
     () =>
@@ -882,6 +914,18 @@ async function checkUnifiedElements(
         "document.querySelector('#u-switch').getAttribute('aria-checked') === 'true'",
       ),
     `${provider} forwards toggle switch click`,
+  );
+  await until(
+    () =>
+      evalBool(
+        shell,
+        `${root}.querySelector('#u-switch')?.getAttribute('aria-checked') === 'true'`,
+      ),
+    `${provider} updates the switch in the chat`,
+  );
+  assert.ok(
+    await evalBool(shell, 'window.checkRange()'),
+    'changing the switch leaves the existing range control untouched',
   );
   assert.equal(
     await evalBool(shell, "document.querySelector('.typing-row').hidden"),
@@ -1975,7 +2019,7 @@ async function checkClaudeVisualization(
       `Claude visual${query ? ' (wrapped)' : ''} is added to the inline result`,
       `(() => {
         const answer = document.querySelector('[data-just-chat-result=inline]');
-        answer.querySelector('#claude-visual')?.remove();
+        answer.querySelector('iframe').remove();
         const frame = document.createElement('iframe'); frame.id = 'claude-visual';
         frame.title = 'visualize: Sailfish 5 2 gesture map';
         frame.sandbox = 'allow-scripts';
@@ -1983,19 +2027,23 @@ async function checkClaudeVisualization(
         answer.append(frame);
       })()`,
     );
+    await until(async () => {
+      const frame = await liveWidgetFrame(guest, shell);
+      return Boolean(
+        frame &&
+        (await evalBool(
+          frame,
+          "Boolean(document.querySelector('#phone')) && document.querySelector('#claude-context')?.textContent === 'In app' && innerHeight >= 190 && innerHeight < 260",
+        )),
+      );
+    }, 'Claude’s visualization fits the diagram and button without an empty viewport below');
+    const frame = await liveWidgetFrame(guest, shell);
+    assert.ok(frame);
+    await clickLiveWidget(guest, shell, frame, "document.querySelector('#claude-context')");
     await until(
       () =>
-        evalBool(
-          shell,
-          `Boolean(${root}?.querySelector('#phone')) && ${root}.querySelector('#claude-context')?.textContent === 'In app'`,
-        ),
-      'Claude’s visualization appears inline',
-    );
-    await evalVoid(shell, `${root}.querySelector('#claude-context').click()`);
-    await until(
-      () =>
-        evalBool(shell, `${root}?.querySelector('#claude-context')?.textContent === 'Lock screen'`),
-      'the inline Claude control updates from the frame',
+        evalBool(frame, "document.querySelector('#claude-context')?.textContent === 'Lock screen'"),
+      `the inline Claude control updates in its own document${query ? ' (wrapped)' : ''}`,
     );
   }
   assert.equal(

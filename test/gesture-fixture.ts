@@ -3,14 +3,15 @@ import path from 'node:path';
 import { nativeImage } from 'electron';
 import type { SmokeContext } from '../src/desktop/test-hooks.ts';
 import { CHATGPT_ID } from '../src/shared/ids.ts';
-import { evalBool, evalVoid } from './eval-helpers.ts';
+import { evalBool, evalString, evalVoid } from './eval-helpers.ts';
 import {
+  checkEarlierGesture,
   checkGesture,
   checkGestureContrast,
   checkGestureScroll,
   gestureReplyIssue,
 } from './gesture-check.ts';
-import { editInlineResult, type UntilFn } from './inline-result.ts';
+import { editInlineResult, liveWidgetFrame, type UntilFn } from './inline-result.ts';
 
 export async function checkGestureFixture(context: SmokeContext, until: UntilFn): Promise<void> {
   const { current, state, dispatch, shellContents: shell } = context;
@@ -24,13 +25,22 @@ export async function checkGestureFixture(context: SmokeContext, until: UntilFn)
   await until(() => session.generating && session.panel === 'inline', 'streaming gesture guide');
   assert.match(gestureReplyIssue(state().current), /still working/);
   const guide = `
-    <style>button[aria-pressed=true] { background: #1f1f1f; color: white }</style>
+    <style>
+      button { font: 600 16px serif; border-radius: 100px; padding: 8px 12px }
+      button[aria-pressed=true] { background: #1f1f1f; color: white }
+      p { font-family: monospace }
+    </style>
     <button aria-pressed="true">Left edge</button>
     <button aria-pressed="false" style="width:260px;text-align:left"><span>Right edge</span></button>
     <div style="height:1300px">Phone</div>
-    <p>Left edge selected</p><p>Practice</p>
+    <p role="status">Left edge selected</p><p>Practice</p>
     <script>
       const [left, right] = document.querySelectorAll("button");
+      left.onclick = () => {
+        left.setAttribute("aria-pressed", "true");
+        right.setAttribute("aria-pressed", "false");
+        document.querySelector("p").textContent = "Left edge selected";
+      };
       right.onclick = () => {
         left.setAttribute("aria-pressed", "false");
         right.setAttribute("aria-pressed", "true");
@@ -97,6 +107,17 @@ export async function checkGestureFixture(context: SmokeContext, until: UntilFn)
     context: path.join(folder, 'fixture-gesture-context.png'),
   };
   await checkGesture(context, 10000, output);
+  const controlStyles = (root: string): string => `JSON.stringify(
+    [...${root}.querySelectorAll('button[aria-pressed]')].map(button => {
+      const style = getComputedStyle(button);
+      return [button.getAttribute('aria-pressed'), style.backgroundColor, style.color,
+        style.borderColor, style.borderRadius, style.fontSize, style.fontFamily, style.fontWeight,
+        getComputedStyle(button.parentElement.querySelector('[role=status]')).fontFamily];
+    }))`;
+  const chatStyles = await evalString(
+    shell,
+    controlStyles("document.querySelector('.inline-result[data-live] .widget-content').shadowRoot"),
+  );
   const label = nativeImage.createFromPath(output.label).getSize();
   const group = nativeImage.createFromPath(output.context).getSize();
   assert.ok(label.width > 0 && label.height > 0);
@@ -214,5 +235,140 @@ export async function checkGestureFixture(context: SmokeContext, until: UntilFn)
   await evalVoid(
     shell,
     'delete window.gestureLabel; delete window.gestureHost; delete window.gestureClicked',
+  );
+
+  // The same guide in an opaque sandbox must be clickable and readable in
+  // the composed window, including the status far below the selected label.
+  await editInlineResult(
+    guest,
+    until,
+    'replace the projected guide with a sandbox',
+    `(() => {
+    const frame = document.createElement('iframe');
+    frame.sandbox = 'allow-scripts';
+    frame.srcdoc = '<script>window.clicked=true</script>' + ${JSON.stringify(guide)};
+    document.querySelector('[data-just-chat-result] iframe').replaceWith(frame);
+  })()`,
+  );
+  await until(
+    () => evalBool(shell, "Boolean(document.querySelector('.provider-surface[data-live-frame]'))"),
+    'sandboxed gesture guide',
+  );
+  const first = await checkGesture(context, 10000, {
+    label: path.join(folder, 'live-frame-gesture-label.png'),
+    context: path.join(folder, 'live-frame-gesture-context.png'),
+  });
+  const live = await liveWidgetFrame(guest, shell);
+  assert.ok(live);
+  assert.equal(
+    await evalString(live, controlStyles('document')),
+    chatStyles,
+    'the same controls use Unified Chat styles in a running guide and a filtered one',
+  );
+  await evalVoid(guest, 'window.holdReply = true');
+  await dispatch('send', { id: session.record.id, text: 'Add a separate tablet gesture guide.' });
+  await until(
+    () => session.generating && session.panel === 'inline' && session.resultKey !== first.key,
+    'the second guide is in its own reply',
+  );
+  // Both replies have the same about:srcdoc URL. The click must address
+  // the correct frame even when Chromium lists the other target first.
+  const phone = '<script>window.clicked=true</script>' + guide;
+  const tablet = phone.replace('Phone', 'Tablet');
+  await editInlineResult(
+    guest,
+    until,
+    'finish the second guide',
+    `(() => {
+    const frame = document.createElement('iframe');
+    frame.sandbox = 'allow-scripts';
+    frame.srcdoc = ${JSON.stringify(tablet)};
+    document.querySelector('[data-just-chat-result=inline] iframe').replaceWith(frame);
+    window.finishReply();
+  })()`,
+  );
+  await until(
+    async () => !session.generating && Boolean(await liveWidgetFrame(guest, shell)),
+    'the second guide is ready',
+  );
+  const second = await checkGesture(context, 10000, {
+    label: path.join(folder, 'second-gesture-label.png'),
+    context: path.join(folder, 'second-gesture-context.png'),
+  });
+  await checkEarlierGesture(guest, shell, first, second);
+
+  // Gemini can include both guides in the follow-up. Both have identically
+  // named buttons. Only the phone has a status when the controls appear.
+  const delayedTablet =
+    tablet +
+    `<script>
+    const arrow = name => {
+      const icon = document.createElement('span');
+      icon.setAttribute('aria-hidden', 'true');
+      icon.style.cssText = "font: 20px/1 'Material Symbols Outlined', sans-serif; display: inline-block; width: 1em";
+      icon.textContent = name;
+      return icon;
+    };
+    left.prepend(arrow('west'));
+    right.append(arrow('east'));
+    for (const button of [left, right]) {
+      button.style.cssText = 'display:inline-flex;align-items:center;gap:6px';
+    }
+    const statusLine = document.querySelector('[role=status]');
+    statusLine.nextElementSibling.textContent = 'Practice heading west';
+    statusLine.textContent = '';
+    setTimeout(() => { statusLine.textContent = 'Left edge selected'; }, 1000);
+  </script>`;
+  await editInlineResult(
+    guest,
+    until,
+    'repeat the phone guide beside the tablet',
+    `(() => {
+    const tablet = document.querySelector('[data-just-chat-result=inline] iframe');
+    const phone = document.createElement('iframe');
+    phone.sandbox = 'allow-scripts';
+    phone.srcdoc = ${JSON.stringify(phone)};
+    const newTablet = phone.cloneNode();
+    newTablet.srcdoc = ${JSON.stringify(delayedTablet)};
+    tablet.replaceWith(phone, newTablet);
+  })()`,
+  );
+  const embeds =
+    "document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot?.querySelectorAll('[data-embedded-widget]')";
+  await until(() => evalBool(shell, `${embeds}?.length === 2`), 'both guides in the follow-up');
+  await checkGesture(context, 10000, {
+    label: path.join(folder, 'repeated-gesture-label.png'),
+    context: path.join(folder, 'repeated-gesture-context.png'),
+  });
+  assert.equal(
+    await evalString(shell, controlStyles(`${embeds}[1]`)),
+    chatStyles,
+    'a repeated guide uses the same typography and controls as the original',
+  );
+  assert.ok(
+    await evalBool(
+      shell,
+      `(() => {
+      const guide = ${embeds}[1];
+      const icons = [...guide.querySelectorAll('button span[aria-hidden=true]')];
+      return icons.length === 2 && icons.every((el, i) => {
+        if (el.scrollWidth > el.clientWidth + 1) return false;
+        if (!el.hasAttribute('data-icon-glyph')) return el.innerText === ['←', '→'][i];
+        const icon = getComputedStyle(el);
+        return icon.maskImage !== 'none' && icon.backgroundColor === getComputedStyle(el.closest('button')).color;
+      }) && guide.querySelector('p + p')?.innerText === 'Practice heading west';
+    })()`,
+    ),
+    'arrows fit beside their labels, loaded icons match the label color and ordinary directions remain text',
+  );
+  assert.ok(
+    await evalBool(
+      shell,
+      `(() => {
+    const [phone,tablet] = ${embeds};
+    return phone.querySelector('p')?.innerText === 'Left edge selected' && tablet.querySelector('p')?.innerText === 'Right edge selected';
+  })()`,
+    ),
+    'only the intended guide changed',
   );
 }

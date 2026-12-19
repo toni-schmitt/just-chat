@@ -2,22 +2,34 @@ import assert from 'node:assert/strict';
 import { nativeTheme } from 'electron';
 import { z } from 'zod';
 import type { SmokeContext } from '../src/desktop/test-hooks.ts';
-import { CHATGPT_ID, CLAUDE_ID, type ProviderId } from '../src/shared/ids.ts';
+import { CHATGPT_ID, CLAUDE_ID, GEMINI_ID, type ProviderId } from '../src/shared/ids.ts';
+import {
+  clickLiveWidget,
+  COMPOSER_PROGRESS_SCRIPT,
+  composerProgressSchema,
+} from './claude-sailfish.ts';
 import { evalBool, evalSchema, evalVoid } from './eval-helpers.ts';
-import { editInlineResult, type UntilFn } from './inline-result.ts';
+import { editInlineResult, liveWidgetFrame, type UntilFn } from './inline-result.ts';
 
 // Selection lives in a parent class. The status changes immediately, but the
 // drawing finishes later without a DOM mutation or resize.
 function gestureGuide(provider: ProviderId): string {
   const choices =
     provider === CHATGPT_ID
-      ? `button { position: relative; z-index: 0; background: transparent; color: #ededed }
+      ? `body { background: #0d0d0d; color: #ededed }
+       button { position: relative; z-index: 0; background: transparent; color: #ededed }
+       @media (prefers-color-scheme: light) { section button { background: #0d0d0d } }
        .west #left, .east #right { color: #0d0d0d }
        .west #left::before, .east #right::before {
          content: ""; position: absolute; inset: 0; z-index: -1; border-radius: 8px; background: #ededed;
        }`
-      : `button { background: white; color: black }
-       .west #left, .east #right { background: #222; color: white }`;
+      : `body { background: white; color: black }
+       button { background: white; color: black }
+       .west #left, .east #right { background: #222; color: white }
+       @media (prefers-color-scheme: dark) {
+         body, button { background: #222; color: white }
+         .west #left, .east #right { background: white; color: black }
+       }`;
   return `<!doctype html><meta charset="utf-8"><style>
   button { border-radius: 8px; padding: 8px }
   ${choices}
@@ -96,8 +108,37 @@ export async function checkWidgetSelection(
       answer.innerHTML = '<div class="markdown">Choose an edge.</div><iframe title="Gesture guide"></iframe>';
       const frame = answer.querySelector('iframe');
       frame.height = '460';
-      if (${String(nested || provider === CLAUDE_ID)}) frame.sandbox = 'allow-scripts';
+      frame.sandbox = 'allow-scripts';
       frame.srcdoc = ${JSON.stringify(html)};
+      // Two documents in one reply exercise the filtered, multi-frame path.
+      const legend = document.createElement('iframe');
+      legend.sandbox = 'allow-scripts';
+      legend.srcdoc = \`<style>
+        button { font:16px serif; border-radius:100px }
+        #legend-row { display:flex; width:100% }
+        [role=switch] { position:relative; margin-left:auto }
+        [role=switch]::after { content:""; position:absolute; width:14px; height:14px; background:white; border-radius:50% }
+      </style>
+      <div id="legend-row">
+        <button id="legend-key" data-state="off" onclick="this.dataset.state='on';this.textContent='Swipe inward'">Gesture legend</button>
+        <button role="switch" aria-checked="false">Labels</button>
+      </div>\`;
+      window.legendLayouts = [];
+      window.addEventListener('message', event => {
+        if (event.source === legend.contentWindow && typeof event.data?.layout === 'string') {
+          window.legendLayouts.push({ binding: event.data.jcWidget, layout: event.data.layout });
+        }
+      });
+      window.showLegend = () => {
+        if (!${String(nested || provider === CLAUDE_ID)}) {
+          const accessible = document.createElement('iframe');
+          accessible.height = frame.height;
+          accessible.title = frame.title;
+          accessible.srcdoc = frame.srcdoc;
+          frame.replaceWith(accessible);
+        }
+        answer.append(legend);
+      };
       document.querySelector('#messages').append(answer);
     }; void 0;`,
   );
@@ -118,9 +159,99 @@ export async function checkWidgetSelection(
   };
   await send('Show a gesture guide');
   const root = "document.querySelector('.inline-result .widget-content')?.shadowRoot";
+  // The provider initially paints the selection through a class on the
+  // group, sometimes using an empty ::before instead of a button fill.
+  const themedChoice = (scope: string, right: boolean): string => `(() => {
+    const area = ${scope};
+    const selected = area?.querySelector('#${right ? 'right' : 'left'}');
+    const idle = area?.querySelector('#${right ? 'left' : 'right'}');
+    if (!selected || !idle) return false;
+    const sample = document.createElement('span');
+    document.body.append(sample);
+    const matches = (button, fill, ink) => {
+      sample.style.cssText = 'background:var(--' + fill + ');color:var(--' + ink + ')';
+      const style = getComputedStyle(button), expected = getComputedStyle(sample);
+      return style.backgroundColor === expected.backgroundColor && style.color === expected.color &&
+        style.fontSize === '13px' && style.borderRadius === '8px';
+    };
+    const matchesTheme = matches(selected, 'accent', 'accent-text') && matches(idle, 'surface', 'text');
+    sample.remove();
+    return matchesTheme && area.querySelector('#status')?.textContent ===
+      '${right ? 'Right' : 'Left'} edge selected';
+  })()`;
+  await until(async () => Boolean(await liveWidgetFrame(guest, shell)), 'running gesture guide');
+  const picker = await liveWidgetFrame(guest, shell);
+  assert.ok(picker);
+  await until(() => evalBool(picker, themedChoice('document', false)), 'initial highlighted edge');
+  const previous = nativeTheme.themeSource;
+  try {
+    for (const mode of ['light', 'dark'] as const) {
+      const right = mode === 'light';
+      await dispatch('appearance', { mode });
+      await until(
+        () =>
+          evalBool(
+            picker,
+            `matchMedia('(prefers-color-scheme: ${mode})').matches && ${themedChoice('document', !right)}`,
+          ),
+        `the ${mode} guide keeps the previous choice`,
+      );
+      await clickLiveWidget(
+        guest,
+        shell,
+        picker,
+        `document.querySelector('#${right ? 'right' : 'left'}')`,
+      );
+      await until(
+        () => evalBool(picker, themedChoice('document', right)),
+        'the running guide moves its highlight with the selection',
+      );
+      await evalVoid(
+        picker,
+        `document.querySelector('#right').style.marginLeft = '${right ? '1px' : '0'}'`,
+      );
+      assert.ok(
+        await evalBool(picker, themedChoice('document', right)),
+        'a later change to one button preserves the group highlight',
+      );
+    }
+  } finally {
+    await dispatch('appearance', { mode: previous });
+  }
+  await evalVoid(guest, 'window.showLegend()');
   await until(
-    () => evalBool(shell, `Boolean(${root}?.querySelector('#right'))`),
-    `${provider} shows the guide`,
+    () =>
+      evalBool(
+        shell,
+        `Boolean(${root}?.querySelector('#right') && ${root}.textContent.includes('Gesture legend') &&
+      !document.querySelector('.provider-surface[data-live-frame]'))`,
+      ),
+    `${provider} shows both the guide and legend`,
+  );
+  assert.ok(
+    await evalBool(
+      guest,
+      `window.legendLayouts.length > 0 && window.legendLayouts.every(({binding, layout}, i, all) =>
+        binding !== all[i-1]?.binding || layout !== all[i-1]?.layout)`,
+    ),
+    'binding a sandbox does not deliver its initial layout twice',
+  );
+  await evalVoid(shell, `${root}.querySelector('#legend-key').click()`);
+  await until(
+    () => evalBool(shell, `${root}.querySelector('#legend-key')?.textContent === 'Swipe inward'`),
+    `${provider} routes the second control to the correct same-address frame`,
+  );
+  assert.ok(
+    await evalBool(
+      shell,
+      `(() => {
+      const key = ${root}.querySelector('#legend-key');
+      const thumb = ${root}.querySelector('[role=switch] > span[aria-hidden=true]');
+      return key.dataset.jcPaper === 'selected' && getComputedStyle(key).borderRadius === '8px' &&
+        getComputedStyle(key).fontSize === '13px' && thumb?.offsetWidth === 14;
+    })()`,
+    ),
+    'data-state choices use the chat style and the switch keeps its thumb',
   );
   const frame = guest.mainFrame.frames[0];
   const source = nested ? frame?.frames[0] : frame;
@@ -132,19 +263,22 @@ export async function checkWidgetSelection(
     const chosen = '${right ? 'right' : 'left'}', idle = '${right ? 'left' : 'right'}';
     function marked() {
       const active = root.querySelector('#' + chosen), inactive = root.querySelector('#' + idle);
+      if (root !== document || document.documentElement.hasAttribute('data-jc-frame')) {
+        return ${themedChoice(scope, right)};
+      }
       if (${String(nested)}) {
-        const box = active.querySelector(':scope > span');
-        const pill = root === document ? getComputedStyle(active, '::before') : box && getComputedStyle(box);
-        const idleInk = root === document ? 'rgb(237, 237, 237)' : getComputedStyle(root.host).color;
+        const pill = getComputedStyle(active, '::before');
         return pill?.backgroundColor === 'rgb(237, 237, 237)' &&
-          css(chosen).color === 'rgb(13, 13, 13)' && css(idle).color === idleInk &&
-          !inactive.querySelector(':scope > span');
+          css(chosen).color === 'rgb(13, 13, 13)' && css(idle).color === 'rgb(237, 237, 237)' &&
+          getComputedStyle(inactive, '::before').content === 'none';
       }
       if (${String(provider === CLAUDE_ID)}) {
         return active.getAttribute('aria-pressed') === 'true' && inactive.getAttribute('aria-pressed') === 'false' &&
           css(chosen).backgroundColor !== css(idle).backgroundColor;
       }
-      return css(chosen).backgroundColor === 'rgb(34, 34, 34)' && css(idle).backgroundColor === 'rgb(255, 255, 255)';
+      const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+      const black = 'rgb(34, 34, 34)', white = 'rgb(255, 255, 255)';
+      return css(chosen).backgroundColor === (dark ? white : black) && css(idle).backgroundColor === (dark ? black : white);
     }
     return marked() && root.querySelector('#status').textContent.includes('${right ? 'Right' : 'Left'} edge selected') &&
       css('${right ? 'b' : 'a'}').fill === 'rgb(55, 138, 221)' &&
@@ -189,6 +323,7 @@ export async function checkWidgetSelection(
         <style>
           #choices button {
             position: relative; z-index: 0; background: transparent; color: #ededed;
+            border-radius: 999px;
             transition: opacity 150ms, color 150ms;
           }
           #choices button::before {
@@ -220,17 +355,27 @@ export async function checkWidgetSelection(
       const buttons = area?.querySelectorAll('#choices button');
       if (buttons?.length !== 2) return false;
       const chosen = buttons[${String(selected)}], idle = buttons[${String(1 - selected)}];
-      const fill = button => area === document ? getComputedStyle(button, '::before').backgroundColor :
-        getComputedStyle(button.querySelector('[aria-hidden=true]')).backgroundColor;
-      const ink = (button, color) => getComputedStyle(button).color === color &&
-        getComputedStyle(button.lastElementChild).color === color;
-      return fill(chosen) === 'rgb(237, 237, 237)' && fill(idle) === 'rgba(0, 0, 0, 0)' &&
-        ink(chosen, 'rgb(13, 13, 13)') && ink(idle, area === document ? 'rgb(237, 237, 237)' : getComputedStyle(area.host).color);
+      if (area === document) {
+        return chosen.dataset.color === 'selected' && idle.dataset.color === 'default' &&
+          chosen.dataset.variant === 'solid' && idle.dataset.variant === 'plain';
+      }
+      const sample = document.createElement('span');
+      document.body.append(sample);
+      const matches = (button, fill, ink) => {
+        sample.style.cssText = 'background:var(--' + fill + ');color:var(--' + ink + ')';
+        const style = getComputedStyle(button), expected = getComputedStyle(sample);
+        return style.backgroundColor === expected.backgroundColor && style.color === expected.color &&
+          getComputedStyle(button.lastElementChild).color === expected.color && style.borderRadius === '8px' &&
+          !button.querySelector('[aria-hidden=true]');
+      };
+      const correct = matches(chosen,'accent','accent-text') && matches(idle,'surface','text');
+      sample.remove();
+      return correct;
     })()`;
     await until(() => evalBool(guest, matchesChoice('document')), 'source choice settles');
     await until(
       () => evalBool(shell, matchesChoice(root)),
-      'the filled choice and its label stay together',
+      'the selected component and its label follow the chat palette without a second fill',
     );
   };
   const checkLabels = async (selected: number): Promise<void> => {
@@ -254,7 +399,6 @@ export async function checkWidgetSelection(
     );
   };
   await checkChoice(0);
-  const previous = nativeTheme.themeSource;
   try {
     for (const mode of ['dark', 'light'] as const) {
       await dispatch('appearance', { mode });
@@ -359,4 +503,284 @@ export async function checkWidgetSelection(
   await settled(true);
   await checkLabels(0);
   await checkChoice(1);
+
+  // The earlier filtered documents no longer send layouts. Their painted
+  // backgrounds and labels must still change together with the chat.
+  try {
+    for (const mode of ['dark', 'light'] as const) {
+      await dispatch('appearance', { mode });
+      await until(
+        () => evalBool(shell, `matchMedia('(prefers-color-scheme: ${mode})').matches`),
+        `the chat uses the ${mode} palette`,
+      );
+      assert.ok(
+        await evalBool(
+          shell,
+          `(() => {
+            const area = ${root};
+            const pages = Array.from(area.querySelectorAll('[data-embedded-widget]'));
+            const sample = document.createElement('span');
+            sample.style.cssText = 'background:var(--still-surface);color:var(--text)';
+            document.body.append(sample);
+            const expected = getComputedStyle(sample);
+            const matches = pages.length === 2 && pages.every(page => {
+              const style = getComputedStyle(page);
+              return style.backgroundColor === expected.backgroundColor && style.color === expected.color;
+            }) && getComputedStyle(area.querySelector('#status')).color === expected.color;
+            sample.remove();
+            return matches;
+          })()`,
+        ),
+        `${provider} keeps the earlier guide and legend readable in ${mode} mode`,
+      );
+    }
+  } finally {
+    await dispatch('appearance', { mode: previous });
+  }
+  assert.ok(
+    await evalBool(
+      shell,
+      `(() => {
+        const area = ${root}, host = area.host;
+        const guide = area.querySelector('#status').closest('section');
+        const legend = area.querySelector('#legend-row');
+        const fits = () => [guide, legend].every(row =>
+          Math.abs(row.offsetWidth - row.closest('[data-embedded-widget]').clientWidth) <= 1
+        ) && Math.abs(legend.querySelector('[role=switch]').getBoundingClientRect().right -
+          legend.getBoundingClientRect().right) <= 1;
+        if (!fits()) return false;
+        const width = guide.offsetWidth, initial = host.style.width;
+        try {
+          host.style.width = (host.clientWidth - 48) + 'px';
+          return guide.offsetWidth < width && fits();
+        } finally {
+          host.style.width = initial;
+        }
+      })()`,
+    ),
+    'cached guides fit a resized column and keep right-aligned controls in view',
+  );
+
+  if (provider === GEMINI_ID) {
+    await evalVoid(
+      guest,
+      `window.fixtureStream = answer => {
+        answer.innerHTML = '<message-content><div class="markdown markdown-main-panel"><response-element><mini-app><div>Generating interactive visual<div class="opt-in-luminous-spinner" style="height:16px"></div></div></mini-app></response-element></div></message-content>';
+        document.querySelector('#messages').append(answer);
+        window.finishPreview = () => {
+          answer.querySelector('mini-app').innerHTML = '<div class="mini-app-placeholder"></div><div class="mini-app-container"><web-preview><iframe sandbox="allow-pointer-lock allow-popups allow-forms allow-popups-to-escape-sandbox allow-downloads allow-same-origin allow-scripts" src="https://fixture.scf.usercontent.goog/fixture-gemini-mini-app" title="Preview"></iframe></web-preview></div>';
+        };
+      }; void 0;`,
+    );
+    await send('Show a phone mini app');
+    const progress = () => evalSchema(shell, COMPOSER_PROGRESS_SCRIPT, composerProgressSchema);
+    await until(
+      async () => session.generating && (await progress()).visible,
+      'the Gemini visual continues loading after the text finishes',
+    );
+    const initial = await progress();
+    assert.ok(initial.single && initial.placed && initial.animated);
+    await until(
+      async () => session.generating && (await progress()).elapsed !== initial.elapsed,
+      'the clock advances while the visual is loading',
+    );
+    await evalVoid(guest, 'window.finishPreview()');
+    await until(
+      async () => !session.generating && Boolean(await liveWidgetFrame(guest, shell)),
+      'the Gemini loader becomes a live document in the same turn',
+    );
+    await until(
+      async () => session.reply.status === 'complete' && !(await progress()).visible,
+      'the clock disappears when the mini app reply completes',
+    );
+    const preview = await liveWidgetFrame(guest, shell);
+    assert.ok(preview);
+    assert.ok(preview.url.startsWith('blob:https://fixture.scf.usercontent.goog/'));
+    let blocked = false;
+    guest.once('will-frame-navigate', event => {
+      blocked = event.frame?.frameTreeNodeId === preview.frameTreeNodeId && event.defaultPrevented;
+    });
+    await evalVoid(preview, "location.assign('https://different.scf.usercontent.goog/preview')");
+    await until(
+      () => blocked && !preview.detached,
+      'the active mini app cannot navigate to another Gemini sandbox',
+    );
+    const edge = "document.querySelector('#edge')";
+    const selected = `${edge}.textContent === 'Right edge selected'`;
+    const initialEdge = `${edge}.textContent === 'Right edge'`;
+    await clickLiveWidget(guest, shell, preview, edge);
+    await until(() => evalBool(preview, selected), 'the Gemini mini app receives a trusted click');
+    // Both out-of-process frames have the same source URL. The provider
+    // replaces the loader with a separate document for each guide.
+    const firstKey = session.resultKey;
+    await send('Show a tablet mini app');
+    await until(
+      () =>
+        session.generating && evalBool(guest, "document.querySelectorAll('mini-app').length === 2"),
+      'Gemini starts the second mini app',
+    );
+    await evalVoid(guest, 'window.finishPreview()');
+    await until(
+      async () =>
+        !session.generating &&
+        session.resultKey !== firstKey &&
+        (await evalBool(
+          guest,
+          "document.querySelectorAll('iframe[data-jc-live-frame]:popover-open').length === 2",
+        )) &&
+        Boolean(await liveWidgetFrame(guest, shell)),
+      'both hosted mini apps are visible at the same time',
+    );
+    const tablet = await liveWidgetFrame(guest, shell);
+    assert.ok(tablet && tablet !== preview);
+    assert.ok(await evalBool(tablet, initialEdge));
+    await clickLiveWidget(guest, shell, tablet, edge);
+    await until(() => evalBool(tablet, selected), 'the second hosted guide receives its own press');
+    await evalVoid(guest, 'window.finishPreview()');
+    await until(async () => {
+      const replacement = await liveWidgetFrame(guest, shell);
+      if (!replacement || replacement === tablet || replacement === preview) return false;
+      return evalBool(replacement, initialEdge);
+    }, 'replacing the second mini app binds its new document');
+    assert.ok(await evalBool(preview, selected));
+    await clickLiveWidget(guest, shell, preview, edge);
+    await settled(true);
+    return;
+  }
+  if (provider !== CHATGPT_ID) return;
+  // The provider replaces a loading card with a new DOM node for the
+  // same reply. Scrolling up during generation must not redirect the
+  // binding to an older, already interactive guide.
+  await evalVoid(
+    guest,
+    `window.fixtureStream = answer => {
+      answer.dataset.messageAuthorRole = 'assistant';
+      answer.dataset.messageId = 'running-preview';
+      answer.innerHTML = '<div class="markdown">Phone gestures</div><button id="loading-guide">Loading</button><iframe title="Phone guide" src="about:blank" sandbox="allow-scripts allow-same-origin"></iframe>';
+      const stop = document.createElement('button');
+      stop.setAttribute('aria-label', 'Stop generating');
+      document.body.append(stop);
+      document.querySelector('#messages').append(answer);
+      window.replacePreview = () => {
+        const final = document.createElement('div');
+        final.dataset.messageAuthorRole = 'assistant';
+        final.dataset.messageId = answer.dataset.messageId;
+        final.innerHTML = '<div class="markdown">Phone gestures</div><iframe title="Phone guide" sandbox="allow-scripts allow-same-origin"></iframe>';
+        answer.replaceWith(final);
+        window.attachPreview = (host, pending = false) => {
+          const body = final.querySelector('iframe').contentDocument.body;
+          const child = body.ownerDocument.createElement('iframe');
+          child.sandbox = 'allow-scripts allow-same-origin';
+          child.src = 'https://' + host + '/fixture-gesture-preview' + (pending ? '?pending' : '');
+          body.replaceChildren(child);
+        };
+        stop.remove();
+      };
+    }; void 0;`,
+  );
+  await send('Show a runnable HTML preview');
+  await until(
+    () =>
+      evalBool(
+        shell,
+        "Boolean(document.querySelector('.inline-result[data-live] .widget-content')?.shadowRoot?.querySelector('#loading-guide'))",
+      ),
+    'the loading preview has its own layout',
+  );
+  const key = session.resultKey;
+  await evalVoid(shell, "document.querySelector('.chat-scroll').scrollTop = 0");
+  await until(
+    () =>
+      evalBool(
+        shell,
+        "document.querySelector('.inline-result[data-live]')?.getBoundingClientRect().top > document.querySelector('.chat-scroll').getBoundingClientRect().bottom",
+      ),
+    'the new preview is below the visible guide',
+  );
+  await evalVoid(guest, 'window.replacePreview()');
+  await until(
+    () => !session.generating && session.resultKey === key,
+    'keep the loading reply selected',
+  );
+  await evalVoid(guest, "window.attachPreview('web-sandbox.oaiusercontent.com.example.org')");
+  await until(
+    () =>
+      guest.mainFrame.framesInSubtree.some(
+        f => f.url.endsWith('.example.org/fixture-gesture-preview') && f.frames.length === 1,
+      ),
+    'the unrelated document inside the wrapper loads',
+  );
+  assert.equal(await liveWidgetFrame(guest, shell), null);
+  await evalVoid(guest, "window.attachPreview('guide.web-sandbox.oaiusercontent.com')");
+  await until(
+    async () =>
+      !session.generating &&
+      session.resultKey === key &&
+      Boolean(await liveWidgetFrame(guest, shell)),
+    'the finished HTML mounts in the same reply even below the fold',
+  );
+  const live = await liveWidgetFrame(guest, shell);
+  assert.ok(live);
+  assert.equal(live.parent?.parent?.url, 'about:blank');
+  assert.equal(
+    live.parent.url,
+    'https://guide.web-sandbox.oaiusercontent.com/fixture-gesture-preview',
+  );
+  await clickLiveWidget(guest, shell, live, "document.querySelector('#context')");
+  await until(
+    () => evalBool(live, "document.querySelector('#context').textContent === 'Home'"),
+    'a trusted click reaches the guide through both wrappers',
+  );
+  await evalVoid(live, "document.body.style.height = '90px'");
+  await until(
+    () => evalBool(live, 'innerHeight === 90 && document.compatMode === "BackCompat"'),
+    'a generated document without a doctype can shrink again',
+  );
+  // The same sandbox can finish loading before it has created its inner
+  // document. Neither the provider nor its blank container navigates.
+  await evalVoid(guest, "window.attachPreview('guide.web-sandbox.oaiusercontent.com', true)");
+  await until(
+    async () => Boolean((await liveWidgetFrame(guest, shell))?.url.endsWith('?pending')),
+    'the loading document inside the blank container is active',
+  );
+  const placeholder = await liveWidgetFrame(guest, shell);
+  assert.ok(placeholder);
+  await evalVoid(
+    placeholder,
+    `(() => {
+      const child = document.createElement('iframe');
+      child.sandbox = 'allow-scripts';
+      child.srcdoc = '<!doctype html><style>body{margin:0;height:810px}</style><button onclick="if(event.isTrusted)this.textContent=&quot;Done&quot;">Run</button>';
+      document.body.replaceChildren(child);
+    })()`,
+  );
+  await until(async () => {
+    const frame = await liveWidgetFrame(guest, shell);
+    return frame?.parent === placeholder && evalBool(frame, 'innerHeight === 810');
+  }, 'the late inner document reports its own full height');
+  const guideFrame = await liveWidgetFrame(guest, shell);
+  assert.ok(guideFrame);
+  await clickLiveWidget(guest, shell, guideFrame, "document.querySelector('button')");
+  await until(
+    () => evalBool(guideFrame, "document.querySelector('button').textContent === 'Done'"),
+    'a trusted click reaches the guide after the loading page creates its inner document',
+  );
+  await settled(true);
+  const wrapper = placeholder.parent;
+  assert.ok(wrapper);
+  let blockedSibling: boolean | undefined;
+  guest.once('will-frame-navigate', event => {
+    blockedSibling = event.frame?.parent === wrapper && event.defaultPrevented;
+    event.preventDefault();
+  });
+  await evalVoid(
+    wrapper,
+    `(() => {
+      const sibling = document.createElement('iframe');
+      sibling.src = 'https://guide.web-sandbox.oaiusercontent.com/fixture-gesture-preview';
+      document.body.append(sibling);
+    })()`,
+  );
+  await until(() => blockedSibling !== undefined, 'the wrapper attempted to open a second guide');
+  assert.ok(blockedSibling, 'the blank container only admits its single verified guide');
 }

@@ -1,6 +1,12 @@
+@font-face {
+  font-family: System;
+  src: local('Inter'), local('SF Pro Text'), local('Helvetica Neue');
+}
+
 :root {
   /* Electron sets the preferred scheme before creating the window. */
   color-scheme: light dark;
+  --jc-font: System, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --bg: light-dark(#faf9f6, #1c1e22);
   --surface: light-dark(#ffffff, #272a30);
   --subtle: light-dark(#eeefe9, #22252a);

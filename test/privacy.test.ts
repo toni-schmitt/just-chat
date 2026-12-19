@@ -19,7 +19,7 @@ import {
   type ProviderId,
 } from '../src/shared/ids.ts';
 import { isAuthURL, isProviderURL, providerFor } from '../src/shared/providers.ts';
-import { isWidgetDocument } from '../src/shared/widget-frames.ts';
+import { isInnerWidgetDocument, isWidgetDocument } from '../src/shared/widget-frames.ts';
 import { formattedReply, poem, program } from './answer-fixture.ts';
 import { linkPrompt } from './prompt-fixture.ts';
 
@@ -2075,6 +2075,7 @@ void test('long provider message IDs produce bounded collision-safe live keys th
 
 void test('only generated preview documents qualify for embedded layout binding', () => {
   assert.ok(isWidgetDocument('about:srcdoc', CHATGPT_ID));
+  assert.ok(isWidgetDocument('blob:null/guide', CHATGPT_ID));
   assert.ok(isWidgetDocument('blob:https://chatgpt.com/test-guide', CHATGPT_ID));
   assert.ok(isWidgetDocument('https://guide.web-sandbox.oaiusercontent.com/render', CHATGPT_ID));
   for (const url of [
@@ -2082,6 +2083,8 @@ void test('only generated preview documents qualify for embedded layout binding'
     'https://files.oaiusercontent.com/doc',
     'https://web-sandbox.oaiusercontent.com.example.org/',
     'blob:https://example.org/doc',
+    'blob:file:///doc.html',
+    'blob:unknown',
     'file:///doc.html',
   ]) {
     assert.equal(isWidgetDocument(url, CHATGPT_ID), false);
@@ -2095,6 +2098,17 @@ void test('only generated preview documents qualify for embedded layout binding'
   assert.equal(isWidgetDocument(host, CLAUDE_ID, 'Connector settings'), false);
   assert.equal(isWidgetDocument(host, CHATGPT_ID, 'visualize: Gesture map'), false);
   assert.equal(isWidgetDocument(`${host}.example.org`, CLAUDE_ID, 'visualize: Gesture map'), false);
+});
+
+void test('nested preview blobs require a known origin or an explicit sandbox URL', () => {
+  const host = 'https://guide.web-sandbox.oaiusercontent.com';
+  assert.ok(isInnerWidgetDocument(`blob:${host}/preview`, `${host}/guide`));
+  assert.ok(isInnerWidgetDocument('blob:null/preview', 'about:srcdoc'));
+  for (const outer of ['', 'invalid', 'about:srcdoc', 'data:text/html,', 'blob:null/guide', host]) {
+    for (const url of ['blob:file:///other', 'blob:unknown', 'blob:https://other.example/guide']) {
+      assert.equal(isInnerWidgetDocument(url, outer), false);
+    }
+  }
 });
 
 void test('empty aria-label attributes fall back to title, visible text, and download filename', () => {
