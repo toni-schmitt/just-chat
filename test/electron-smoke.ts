@@ -42,7 +42,11 @@ import {
 import { checkAccountControls } from './account-controls.ts';
 import { formattedReply, poem, program } from './answer-fixture.ts';
 import { checkAttachments, checkBlockedDownload } from './attachment-check.ts';
-import { COMPOSER_PROGRESS_SCRIPT, composerProgressSchema } from './claude-sailfish.ts';
+import {
+  clickElement,
+  COMPOSER_PROGRESS_SCRIPT,
+  composerProgressSchema,
+} from './claude-sailfish.ts';
 import {
   errorMessage,
   evalBool,
@@ -8749,14 +8753,22 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       `${errorMessage(error)} ${JSON.stringify({ slots, keys: state().current?.liveKeys, active: current()?.resultKey })}`,
     );
   });
-  await evalVoid(
-    shellContents,
-    "document.querySelector('.inline-result').scrollIntoView({ block: 'start' })",
-  );
-  await evalVoid(shellContents, "document.querySelector('.inline-result > button').click()");
+  // Both replies have rendered their own controls. The fallback button is hidden.
+  const gesture = (index: number) =>
+    `document.querySelectorAll('.inline-result')[${String(index)}]?.querySelector('.widget-content')?.shadowRoot?.querySelector('#gesture')`;
+  const selections = (first: string, second: string) =>
+    evalBool(
+      shellContents,
+      `${gesture(0)}?.textContent === ${JSON.stringify(first)} && ${gesture(1)}?.textContent === ${JSON.stringify(second)}`,
+    );
+  await until(() => selections('Left edge', 'Left edge'), 'both inline guides have controls');
+  await clickElement(shellContents, gesture(0));
   await until(
-    () => current()?.panel === 'inline' && current()?.resultKey === state().current?.liveKeys[1],
-    'first result becomes interactive again',
+    () =>
+      current()?.panel === 'inline' &&
+      current()?.resultKey === state().current?.liveKeys[1] &&
+      selections('Right edge', 'Left edge'),
+    'clicking the first guide changes only its selection',
   ).catch(async (error: unknown) => {
     const slots = await evalUnknown(
       shellContents,
@@ -8909,14 +8921,13 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     shellContents,
     "document.querySelector('.chat-scroll').scrollTop = document.querySelector('.chat-scroll').scrollHeight",
   );
-  await evalVoid(
-    shellContents,
-    "document.querySelectorAll('.inline-result')[1].querySelector('.widget-content')?.shadowRoot?.querySelector('#gesture')?.click()",
-  );
+  await clickElement(shellContents, gesture(1));
   await until(
     () =>
-      current()?.resultKey === state().current?.liveKeys[3] && (current()?.resultHeight ?? 0) > 0,
-    'latest result ready',
+      current()?.resultKey === state().current?.liveKeys[3] &&
+      (current()?.resultHeight ?? 0) > 0 &&
+      selections('Right edge', 'Right edge'),
+    'clicking the second guide preserves the first selection',
   ).catch(async (error: unknown) => {
     const geometry = await evalUnknown(
       shellContents,
