@@ -767,9 +767,19 @@ export async function checkLiveWidget(
   await evalVoid(guest, 'window.restoreIndicators()');
   await until(() => session.verified, 'verification restored after the preview check');
   if (provider !== CHATGPT_ID) return;
+  await until(
+    async () => session.panel === 'inline' && (await liveWidgetFrame(guest, shell)) === second,
+    'the remaining preview returns after verification',
+  );
   // Start loading a subframe in Original so the initial navigation check
   // runs before the preview is bound. The fixture delays the local response.
-  await dispatch('panel', { id: session.record.id, mode: 'original' });
+  await evalVoid(shell, "document.querySelector('[data-mode=original]').click()");
+  await until(
+    () =>
+      session.panel === 'original' &&
+      evalBool(guest, "!document.querySelector('iframe[data-jc-live-frame]')"),
+    'Original releases the preview before the nested navigation',
+  );
   await evalVoid(
     second,
     `(() => {
