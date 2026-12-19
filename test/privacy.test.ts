@@ -1623,34 +1623,37 @@ void test('ChatGPT waits for the real editor while guarding native sends during 
   assert.ok(page.isSendEvent({ type: 'keydown', key: 'Enter', target: editor }));
 });
 
-function delayedSend(t: TestContext) {
+function delayedSend(t: TestContext, provider: ProviderId = CHATGPT_ID) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
   const { document, window } = parseHTML(`<html><body>
-    <header><span>Temporary Chat</span></header>
-    <form><textarea id="prompt-textarea"></textarea>
-      <button type="submit" aria-label="Send" disabled>Send</button></form>
+    <header>${provider === CLAUDE_ID ? '<h1>Incognito chat</h1>' : '<span>Temporary Chat</span>'}</header>
+    <main></main>
+    <form><fieldset><textarea id="prompt-textarea" placeholder="Message"></textarea>
+      <button type="submit" aria-label="Send" disabled>Send</button></fieldset></form>
   </body></html>`);
-  const page = createAdapter(CHATGPT_ID, document, adapterWindow(window));
+  const location = { pathname: '/' };
+  const page = createAdapter(provider, document, { ...adapterWindow(window), location });
+  const transcript = document.querySelector('main');
   const editor = document.querySelector('textarea');
   const button = document.querySelector('button');
-  assert.ok(editor && button);
+  assert.ok(transcript && editor && button);
   const sent: string[] = [];
   button.addEventListener('click', () => sent.push(editor.value));
-  const unrelated = document.createElement('button');
-  unrelated.textContent = 'Send';
-  unrelated.addEventListener('click', () => sent.push('Wrong button'));
-  document.body.append(unrelated);
   const advance = async (ms: number) => {
     for (let elapsed = 0; elapsed < ms; elapsed += 50) {
       t.mock.timers.tick(50);
       await Promise.resolve();
     }
   };
-  return { document, page, editor, button, sent, advance };
+  return { document, page, location, transcript, editor, button, sent, advance };
 }
 
 void test('ChatGPT waits for its disabled Send button without resending or replacing later edits', async t => {
   const { document, page, editor, button, sent, advance } = delayedSend(t);
+  const unrelated = document.createElement('button');
+  unrelated.textContent = 'Send';
+  unrelated.addEventListener('click', () => sent.push('Wrong button'));
+  document.body.append(unrelated);
   const first = page.send('First question', Date.now() + 30000);
   await advance(1500);
   assert.deepEqual(sent, []);
@@ -1730,6 +1733,47 @@ void test('ChatGPT reports a missing or replaced editor as unavailable during st
   await closed;
   assert.deepEqual(sent, []);
 });
+
+void test('ChatGPT cancels a delayed first send when the conversation changes', async t => {
+  const { page, location, editor, button, sent, advance } = delayedSend(t);
+  const changed = assert.rejects(page.send('Old chat', Date.now() + 30000), /conversation changed/);
+  await advance(1500);
+  location.pathname = '/c/11111111-1111-4111-8111-111111111111';
+  button.disabled = false;
+  await advance(250);
+  await changed;
+  assert.equal(editor.value, 'Old chat');
+  assert.deepEqual(sent, []);
+});
+
+void test('ChatGPT cancels a delayed first send if a turn appears before the click', async t => {
+  const { page, transcript, button, sent, advance } = delayedSend(t);
+  const pending = assert.rejects(page.send('First question', Date.now() + 30000), /still loading/);
+  await advance(1500);
+  transcript.innerHTML = '<div data-message-author-role="user">Another question</div>';
+  button.disabled = false;
+  await advance(250);
+  await pending;
+  assert.deepEqual(sent, []);
+});
+
+for (const provider of [CLAUDE_ID, CHATGPT_ID]) {
+  void test(`${provider} keeps the usual Send timeout outside a fresh ChatGPT chat`, async t => {
+    const { page, transcript, editor, sent, advance } = delayedSend(t, provider);
+    if (provider === CHATGPT_ID) {
+      transcript.innerHTML = '<div data-message-author-role="user">Earlier question</div>';
+      assert.equal(page.messages().length, 1);
+    }
+    const pending = assert.rejects(
+      page.send('Question', Date.now() + 30000),
+      /Send is unavailable/,
+    );
+    await advance(1100);
+    await pending;
+    assert.equal(editor.value, '');
+    assert.deepEqual(sent, []);
+  });
+}
 
 void test('ChatGPT can decorate each Markdown URL between plain text nodes', async () => {
   const { document, window } = parseHTML(`<html><body>
