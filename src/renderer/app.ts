@@ -632,7 +632,7 @@ function placeLivePreviews(
 
 // Keyboard focus belongs to the running frame. Selecting its reply again
 // would close the current answer before the provider can move focus.
-function focusRunningWidget(key: string): boolean {
+function focusRunningWidget(key: string): void {
   const view = state?.screen === 'provider' ? state.current : null;
   const frame = placement?.frames.find(item => item.key === key);
   if (
@@ -643,10 +643,9 @@ function focusRunningWidget(key: string): boolean {
     !guest ||
     guest.inert
   )
-    return false;
+    return;
   guest.focus({ preventScroll: true });
   window.justChat.focusWidget(view.sessionId, frame.version, key);
-  return true;
 }
 
 function measureProvider(): void {
@@ -825,22 +824,55 @@ function measureProvider(): void {
     )
       best = latest;
   }
-  // A return from Original or a provider replacing an earlier document can
-  // require a new binding. Restore them in order, waiting for each layout.
-  if (!focusKey && restorePreviews.has(view.resultKey)) {
+  liveRegion.toggleAttribute('data-guest-target', separate);
+  if (
+    !target ||
+    previewId ||
+    covered ||
+    view.panelVersion < parkedVersion ||
+    (!view.verified && !['recovery', 'file', 'original'].includes(view.panel))
+  ) {
+    parkGuest();
+  } else {
+    const live = placeLivePreviews(separate ? [] : liveSlots, target, view);
+    const localLayout = !separate && !live;
+    const sourceMinimum = localLayout && view.provider === CLAUDE_ID ? chatScroll.clientHeight : 40;
+    guestHost.style.setProperty(
+      '--source-height',
+      `${String(Math.max(sourceMinimum, view.resultHeight || target.clientHeight))}px`,
+    );
+    guestHost.toggleAttribute('data-layout-source', localLayout);
+    guest.inert = localLayout;
+    setAttribute(guest, 'data-mounted', view.panel);
+    setAttribute(guestHost, 'data-mounted', view.panel);
+    if (
+      focusKey &&
+      view.resultKey === focusKey &&
+      widgetLayouts.get(focusKey)?.version === view.panelVersion
+    ) {
+      // Deliver Enter to the newly placed frame before binding another reply.
+      // A cached layout can still reserve space while its replacement loads.
+      preferredAt = chatScroll.scrollTop;
+      focusRunningWidget(focusKey);
+      focusKey = '';
+    }
+  }
+
+  // Restoration advances on each confirmed layout, even if focusing that
+  // guide did not change its size. Only one binding can load at a time.
+  if (restorePreviews.has(view.resultKey)) {
     best = view.resultKey;
   } else if (
     restorePreviews.size &&
     !separate &&
     !covered &&
-    !focusKey &&
     !view.generating &&
     (!view.resultKey ||
       (view.panel === 'inline' && widgetLayouts.get(view.resultKey)?.version === view.panelVersion))
   ) {
     for (const slot of liveSlots) {
       const key = slot.dataset['key'];
-      if (key && key !== view.resultKey && restorePreviews.has(key) && !unavailable.has(key)) {
+      if (key && restorePreviews.has(key) && !unavailable.has(key)) {
         best = key;
         break;
       }
@@ -868,39 +900,6 @@ function measureProvider(): void {
         switching = false;
         setTimeout(measureProvider, 0);
       });
-  }
-  liveRegion.toggleAttribute('data-guest-target', separate);
-  if (
-    !target ||
-    previewId ||
-    covered ||
-    view.panelVersion < parkedVersion ||
-    (!view.verified && !['recovery', 'file', 'original'].includes(view.panel))
-  ) {
-    parkGuest();
-    return;
-  }
-  const live = placeLivePreviews(separate ? [] : liveSlots, target, view);
-  const localLayout = !separate && !live;
-  const sourceMinimum = localLayout && view.provider === CLAUDE_ID ? chatScroll.clientHeight : 40;
-  guestHost.style.setProperty(
-    '--source-height',
-    `${String(Math.max(sourceMinimum, view.resultHeight || target.clientHeight))}px`,
-  );
-  guestHost.toggleAttribute('data-layout-source', localLayout);
-  guest.inert = localLayout;
-  setAttribute(guest, 'data-mounted', view.panel);
-  setAttribute(guestHost, 'data-mounted', view.panel);
-  if (focusKey && view.resultKey === focusKey) {
-    // The old layout can still reserve space while this binding loads.
-    const packet = widgetLayouts.get(focusKey);
-    if (
-      packet?.version === view.panelVersion &&
-      (!packet.layout?.liveFrameHeight || focusRunningWidget(focusKey))
-    ) {
-      preferredAt = chatScroll.scrollTop;
-      focusKey = '';
-    }
   }
 }
 

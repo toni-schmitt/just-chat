@@ -37,7 +37,14 @@ export async function checkPreviewKeyboard(
     window.fixtureStream = answer => {
       answer.dataset.messageAuthorRole = 'assistant';
       answer.innerHTML = '<div class="markdown">Choose an edge.</div><button type="button">Left edge</button><iframe title="Guide" sandbox="allow-scripts"></iframe>';
-      answer.querySelector('iframe').srcdoc = window.guide;
+      const frame = answer.querySelector('iframe');
+      frame.srcdoc = window.guide;
+      if (window.fixtureMessageId === 'tablet') {
+        const wrapper = document.createElement('div');
+        wrapper.style.cssText = 'height:150px;overflow:hidden';
+        frame.replaceWith(wrapper);
+        wrapper.append(frame);
+      }
       document.querySelector('#messages').append(answer);
     }; void 0`,
   );
@@ -64,6 +71,7 @@ export async function checkPreviewKeyboard(
   const firstKey = session.resultKey;
   const firstVersion = session.panelVersion;
   const second = await add('tablet');
+  const secondKey = session.resultKey;
   const version = session.panelVersion;
   const button = "document.querySelector('button')";
   await clickLiveWidget(guest, shell, second, button);
@@ -173,9 +181,37 @@ export async function checkPreviewKeyboard(
   await clickLiveWidget(guest, shell, second, button);
   assert.equal(await evalString(second, `${button}.textContent`), '2');
 
+  // A slow guide can finish after the transcript settles without changing
+  // the size of its wrapper. Enter must not strand the next guide.
+  const third = await add('watch');
+  await evalVoid(shell, "document.querySelector('[data-mode=original]').click()");
+  await until(() => session.panel === 'original', 'switch to Original before a delayed guide');
+  await evalVoid(second, `window.savedButton = ${button}; document.body.replaceChildren()`);
+  await restoreAndFocus();
+  await until(
+    () =>
+      session.resultKey === secondKey &&
+      evalBool(
+        second,
+        "document.documentElement.dataset.jcFrame === 'live' && !document.body.firstChild",
+      ),
+    'the requested guide is still loading',
+  );
+  await evalVoid(
+    shell,
+    'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))',
+  );
+  await evalVoid(second, 'document.body.append(window.savedButton); delete window.savedButton');
+  await until(
+    async () => guest.focusedFrame === second && (await liveWidgetFrame(guest, shell)) === third,
+    'the next guide returns without a resize while the first keeps keyboard focus',
+  );
+  assert.equal(await evalString(second, `${button}.textContent`), '2');
+  await clickLiveWidget(guest, shell, third, button);
+  assert.equal(await evalString(third, `${button}.textContent`), '1');
+
   // Activating a projected button beside a guide still needs the provider
   // to select the reply. Its removal must not briefly park the other guide.
-  const third = await add('watch');
   await evalVoid(
     guest,
     `document.querySelector('[data-just-chat-result=inline]').addEventListener('beforetoggle',
@@ -194,7 +230,7 @@ export async function checkPreviewKeyboard(
     'the earlier reply disappeared while its button was activated',
   );
   await clickLiveWidget(guest, shell, third, button);
-  assert.equal(await evalString(third, `${button}.textContent`), '1');
+  assert.equal(await evalString(third, `${button}.textContent`), '2');
   assert.ok(await evalBool(shell, 'window.stopCounting(); window.guideParks === 0'));
 
   // Drop a pending request when its reply goes away before binding.
