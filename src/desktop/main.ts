@@ -3332,9 +3332,9 @@ const resultCSS = `
     background:var(--still-surface) !important; z-index:2147483647 !important;
     pointer-events:auto !important;
   }
-  /* Tab should leave the guide for Unified Chat, skipping the covered
-     provider controls. The adapter still needs them when we type in chat. */
-  html:has(${liveFrame}:focus) body :not(${liveFrame}, :has(${liveFrame})) {
+  /* The browser drops :focus from the outer iframe when Tab passes from
+     one preview to the next. Keep covered controls out of the tab order. */
+  html[data-jc-widget-focus]:has(${liveFrame}) body :not(${liveFrame}, :has(${liveFrame})) {
     interactivity: inert !important;
   }
   ${liveFrame} {

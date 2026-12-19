@@ -327,6 +327,7 @@ if (
         ? [...embeddedFrames.values()].find(frame => frame.slot === slot)
         : held?.entry;
     if (root && entry?.liveHeight && entry.slot === slot && validPreview(root, entry)) {
+      document.documentElement.toggleAttribute('data-jc-widget-focus', true);
       entry.node.focus({ preventScroll: true });
       // Re-entering the same iframe can leave only its element focused.
       const child = entry.node.contentWindow;
@@ -795,6 +796,7 @@ if (
   function stopResult(keepWidgets = false): void {
     closeFile();
     if (!keepWidgets) {
+      document.documentElement.removeAttribute('data-jc-widget-focus');
       for (const { entry } of earlierFrames.values()) releaseFrame(entry);
       offsets.clear();
     }
@@ -1319,6 +1321,9 @@ if (
       const parsed = providerCommandRequestSchema.safeParse(rawRequest);
       if (!parsed.success) return;
       const request = parsed.data;
+      // The adapter may need to focus the provider's editor or its menus.
+      if (request.action !== 'result')
+        document.documentElement.removeAttribute('data-jc-widget-focus');
       try {
         switch (request.action) {
           case 'stop':
