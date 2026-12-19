@@ -298,7 +298,7 @@ chatScroll.append(guestHost);
 
 let guest: WebviewElement | null = null;
 let lastBounds = '';
-let lastWidgetOffsets = '';
+let placement: { signature: string; frames: { key: string; version: number }[] } | null = null;
 let authRegion: HTMLElement | null = null;
 let measuredSession = '';
 let switching = false;
@@ -488,7 +488,7 @@ const visibility = new IntersectionObserver(measureProvider, {
 });
 
 function parkGuest(): void {
-  lastWidgetOffsets = '';
+  placement = null;
   guestHost.removeAttribute('data-mounted');
   guestHost.removeAttribute('data-layout-source');
   guestHost.removeAttribute('data-live-frame');
@@ -553,13 +553,13 @@ function placeLivePreviews(
       bounds = slot.getBoundingClientRect();
     if (!box.height || !box.width || box.top < bounds.top - 1 || box.bottom > bounds.bottom + 1)
       return [];
-    return [{ key, box }];
+    return [{ key, box, version: packet.version }];
   });
   const firstFrame = liveFrames[0];
   guestHost.toggleAttribute('data-live-frame', Boolean(firstFrame));
   if (!firstFrame) {
     guestHost.style.removeProperty('clip-path');
-    lastWidgetOffsets = '';
+    placement = null;
     return false;
   }
   // Clip the provider guest to the exact strips occupied by its previews.
@@ -581,27 +581,30 @@ function placeLivePreviews(
     });
     guestHost.style.clipPath = `path("${strips.join(' ')}")`;
   } else guestHost.style.removeProperty('clip-path');
-  const next = JSON.stringify([view.panelVersion, offsets]);
-  if (next !== lastWidgetOffsets) {
-    lastWidgetOffsets = next;
+  const signature = JSON.stringify([view.panelVersion, offsets]);
+  if (signature !== placement?.signature) {
     window.justChat.setWidgetOffsets(view.sessionId, view.panelVersion, offsets);
   }
+  placement = { signature, frames: liveFrames };
   return true;
 }
 
 // Keyboard focus belongs to the running frame. Selecting its reply again
 // would close the current answer before the provider can move focus.
 function focusRunningWidget(key: string): boolean {
-  const packet = widgetLayouts.get(key);
+  const view = state?.screen === 'provider' ? state.current : null;
+  const frame = placement?.frames.find(item => item.key === key);
   if (
-    !packet?.layout?.liveFrameHeight ||
+    !view?.verified ||
+    view.sessionId !== measuredSession ||
+    view.panel !== 'inline' ||
+    !frame ||
     !guest ||
-    guest.inert ||
-    guest.dataset['mounted'] !== 'inline'
+    guest.inert
   )
     return false;
   guest.focus({ preventScroll: true });
-  window.justChat.focusWidget(measuredSession, packet.version, key);
+  window.justChat.focusWidget(view.sessionId, frame.version, key);
   return true;
 }
 
@@ -632,6 +635,7 @@ function measureProvider(): void {
   }
   if (measuredSession !== view.sessionId) {
     measuredSession = view.sessionId;
+    placement = null;
     preferredKey = '';
     focusKey = '';
     newestKey = '';
@@ -877,7 +881,12 @@ chatScroll.addEventListener('activate-result', event => {
     void invoke('panel', { id: state.current.id, mode: 'result', key }).catch(() => undefined);
     return;
   }
-  if (focusRunningWidget(key)) return;
+  // A reserved space can outlive its frame during a provider update.
+  // Leave focus on that slot until there is a visible guide to enter.
+  if (widgetLayouts.get(key)?.layout?.liveFrameHeight) {
+    focusRunningWidget(key);
+    return;
+  }
   focusKey = key;
   preferredKey = key;
   preferredAt = chatScroll.scrollTop;
