@@ -4692,7 +4692,21 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   }
   await beginDraft(CLAUDE_ID, '', true);
   await until(cards, 'Escape works as soon as the draft accepts input');
-  assert.equal(state().current?.provider, CLAUDE_ID);
+  const parked = current();
+  assert.ok(parked?.record.provider === CLAUDE_ID);
+  await click(`.launcher-choice[data-provider="${CLAUDE_ID}"]`);
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        `document.activeElement.id === 'chat-draft' &&
+          document.activeElement.value === ${JSON.stringify(carriedDraft)}`,
+      ),
+    'choosing the same provider restores the focused draft',
+  );
+  assert.equal(state().current?.sessionId, parked.sessionId, 'the same card reuses the session');
+  await click('.change-provider');
+  await until(cards, 'back to cards after reusing the session');
   assert.equal(state().records.length, before, 'switching did not send or archive the draft');
   for (const provider of PROVIDER_IDS) {
     await checkReplyTimer(provider, context, until, record => openSavedChat(context, record));

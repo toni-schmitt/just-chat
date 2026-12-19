@@ -17,6 +17,12 @@ const focused =
   "document.activeElement.id === 'chat-draft' && document.activeElement.checkVisibility()";
 
 export async function checkHomeHistoryKeyboard(shell: WebContents, until: UntilFn): Promise<void> {
+  const backOnToolbar = () =>
+    evalBool(
+      shell,
+      `!document.body.classList.contains('history-open') &&
+        document.activeElement.id === 'history-toggle'`,
+    );
   const open = async () => {
     press(shell, 'k', true);
     await until(
@@ -36,19 +42,27 @@ export async function checkHomeHistoryKeyboard(shell: WebContents, until: UntilF
       ),
     'New chat closes History and focuses the first visible provider',
   );
+  // Send Escape in the same task, before the visibility acknowledgement arrives.
+  assert.ok(
+    await evalBool(
+      shell,
+      `(() => {
+        const toggle = document.querySelector('#history-toggle');
+        toggle.click();
+        if (toggle.getAttribute('aria-busy') !== 'true') return false;
+        const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+        document.activeElement.dispatchEvent(escape);
+        return escape.defaultPrevented && !toggle.hasAttribute('aria-busy');
+      })()`,
+    ),
+    'Escape cancels a pending History request',
+  );
+  await until(backOnToolbar, 'cancelling History returns focus to the toolbar');
   await open();
   // A native shortcut can move focus back to the shell under the overlay.
   shell.focus();
   press(shell, 'Escape');
-  await until(
-    () =>
-      evalBool(
-        shell,
-        `!document.body.classList.contains('history-open') &&
-          document.activeElement.id === 'history-toggle'`,
-      ),
-    'Escape in the shell dismisses an open History panel',
-  );
+  await until(backOnToolbar, 'Escape in the shell dismisses an open History panel');
 }
 
 export async function checkOptionsKeyboard(
