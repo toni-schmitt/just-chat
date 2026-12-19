@@ -664,7 +664,7 @@ function measureProvider(): void {
   }
   const separate = isSeparatePanel(view.panel);
   const liveKeys = new Set(Object.values(view.liveKeys));
-  if (focusKey && !liveKeys.has(focusKey)) focusKey = '';
+  if (focusKey && (!liveKeys.has(focusKey) || unavailable.has(focusKey))) focusKey = '';
   // An old card can reserve its height while the provider finishes a turn.
   // It must not expose a strip of the guest or shift the surviving frames.
   const liveSlots = slots.filter(slot => liveKeys.has(slot.dataset['key'] ?? ''));
@@ -812,6 +812,7 @@ function measureProvider(): void {
     !switching &&
     !switchingPanel &&
     best !== view.resultKey &&
+    !unavailable.has(best) &&
     liveKeys.has(best)
   ) {
     switching = true;
@@ -849,10 +850,16 @@ function measureProvider(): void {
   guest.inert = localLayout;
   guest.setAttribute('data-mounted', view.panel);
   guestHost.setAttribute('data-mounted', view.panel);
-  if (focusKey && view.resultKey === focusKey && target.hasAttribute('data-projected')) {
-    preferredAt = chatScroll.scrollTop;
-    focusRunningWidget(focusKey);
-    focusKey = '';
+  if (focusKey && view.resultKey === focusKey) {
+    // The old layout can still reserve space while this binding loads.
+    const packet = widgetLayouts.get(focusKey);
+    if (
+      packet?.version === view.panelVersion &&
+      (!packet.layout?.liveFrameHeight || focusRunningWidget(focusKey))
+    ) {
+      preferredAt = chatScroll.scrollTop;
+      focusKey = '';
+    }
   }
 }
 
@@ -877,6 +884,7 @@ chatScroll.addEventListener('activate-result', event => {
   if (!(target instanceof HTMLElement)) return;
   const key = target.dataset['key'];
   if (!key) return;
+  focusKey = '';
   if (widgetLayouts.get(key)?.originalOnly && state?.current?.verified) {
     void invoke('panel', { id: state.current.id, mode: 'result', key }).catch(() => undefined);
     return;
