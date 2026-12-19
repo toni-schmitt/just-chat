@@ -37,6 +37,7 @@ import {
   type AppearanceMode,
   type ConversationRecord,
   type PublicState,
+  type ShellState,
 } from '../src/shared/models.ts';
 import { checkAccountControls } from './account-controls.ts';
 import { formattedReply, poem, program } from './answer-fixture.ts';
@@ -55,6 +56,7 @@ import {
 import { checkSavedChats } from './history-check.ts';
 import { editInlineResult, readInlineResult } from './inline-result.ts';
 import { checkComposerCycle, checkOptionsKeyboard } from './keyboard-check.ts';
+import { checkLandscapes, checkWelcomeWhileDecoding } from './landscape-check.ts';
 import { checkListContinuation } from './list-continuation.ts';
 import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
 import { checkChatLayout, checkContinuedChat, checkReadingPosition } from './chat-layout.ts';
@@ -385,7 +387,7 @@ async function checkAppearance(
   assert.equal(initialMode, await readAppearance(userData));
   const background = (): Promise<string> =>
     evalString(contents, 'getComputedStyle(document.body).backgroundColor');
-  const colors = { dark: 'rgb(28, 30, 34)', light: 'rgb(250, 249, 246)' } as const;
+  const colors = { dark: 'rgb(24, 36, 59)', light: 'rgb(255, 250, 239)' } as const;
   assert.equal(await background(), colors[nativeTheme.shouldUseDarkColors ? 'dark' : 'light']);
   await dispatch('screen', { screen: 'privacy' });
   await until(
@@ -1658,6 +1660,29 @@ async function checkEditorChanges(
   const { contents } = session;
   await until(() => session.verified && session.composerReady, 'formatted editor ready');
   const draft = provider === CHATGPT_ID ? 'Read [this](https://example.org)' : 'Answer ~~later~~';
+  if (provider === CHATGPT_ID) {
+    await evalVoid(
+      contents,
+      `document.querySelector('#prompt-textarea').outerHTML =
+        '<textarea id="pending-home-input"></textarea>'`,
+    );
+    await until(
+      () => session.verified && !session.composerReady,
+      'the ChatGPT placeholder is not a working editor',
+    );
+    await evalVoid(
+      shellContents,
+      `{
+        const draft = document.querySelector('#chat-draft');
+        draft.value = ${JSON.stringify(draft)};
+        draft.dispatchEvent(new Event('input'));
+      }`,
+    );
+    await until(
+      () => evalBool(shellContents, "document.querySelector('.send-chat').disabled"),
+      'Send stays locked while ChatGPT is mounting its editor',
+    );
+  }
   await evalVoid(
     contents,
     `(() => {
@@ -1694,6 +1719,17 @@ async function checkEditorChanges(
     };
   })()`,
   );
+  if (provider === CHATGPT_ID) {
+    await until(
+      () =>
+        evalBool(
+          shellContents,
+          `document.querySelector('#chat-draft').value === ${JSON.stringify(draft)} &&
+           !document.querySelector('.send-chat').disabled`,
+        ),
+      'the mounted editor unlocks the existing draft',
+    );
+  }
   await evalVoid(
     shellContents,
     `(() => {
@@ -1762,7 +1798,7 @@ async function checkEditorChanges(
       };
     })()`,
   );
-  const submit = (): Promise<PublicState> =>
+  const submit = (): Promise<ShellState> =>
     dispatch('send', { id: session.record.id, text: markdown });
   for (const variant of ['edited', 'spacing', 'hidden', 'break', 'newline']) {
     await evalVoid(contents, `window.variant = '${variant}'`);
@@ -2981,6 +3017,10 @@ async function checkReload(
     if (replay === 'previous') {
       await evalVoid(contents, `window.replayOnSend = ${JSON.stringify(previousTurns)}`);
     } else if (replay === 'redraw') await evalVoid(contents, 'window.redrawOnSend = true');
+    await until(
+      () => ready() && !session.pageIssue && !session.sending && !session.generating,
+      `${provider} is ready for the next prompt after ${String(expected.length)} messages`,
+    );
     await dispatch('send', { id: session.record.id, text });
     if (replay) {
       // Neither a copy of the pending prompt from the old chat nor a redraw
@@ -4293,7 +4333,28 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   await mkdir(output, { recursive: true });
   async function capture(name: string): Promise<void> {
     try {
-      await writeFile(path.join(output, name), (await shellContents.capturePage()).toPNG());
+      // DOM assertions can pass while the previous screen is still on the
+      // compositor. Give the new screen a paint before sampling it.
+      await evalVoid(
+        shellContents,
+        'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))',
+      );
+      // A hidden window can return a solid frame just after navigation.
+      await until(async () => {
+        const frame = await shellContents.capturePage();
+        const pixels = frame.resize({ width: 16, height: 16 }).toBitmap();
+        if (!pixels.some((byte, i) => byte !== pixels[i % 4])) return false;
+        // A theme change can reach computed styles before the hidden window
+        // paints it. The stock light and dark fixtures have opposite brightness.
+        const dark = name.endsWith('-dark.png');
+        if (dark || name.endsWith('-light.png')) {
+          const rgb = pixels.filter((_, i) => i % 4 !== 3);
+          const isDark = rgb.reduce((sum, channel) => sum + channel, 0) < rgb.length * 128;
+          if (isDark !== dark) return false;
+        }
+        await writeFile(path.join(output, name), frame.toPNG());
+        return true;
+      }, `painted ${name}`);
     } catch (error: unknown) {
       // The window can be occluded when the native test views change focus.
       if (errorMessage(error) !== 'UnknownVizError') throw error;
@@ -4357,9 +4418,20 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
 
   assert.equal(win.isFullScreen(), false, 'setup uses a regular desktop window');
   const before = state().records.length;
+  assert.equal(before, 0, 'startup does not load the saved chat index');
   if (state().screen === 'setup') {
+    assert.equal(historyView(), null, 'the welcome screen does not start History');
     if (state().setup.step === 'welcome') {
       await until(() => visibleSetup('setup-start'), 'full-window welcome');
+      await checkWelcomeWhileDecoding(shellContents, until);
+      await evalVoid(
+        shellContents,
+        `Promise.all(['lake','meadow','coast'].flatMap(scene => ['sunrise','dusk'].map(mode => {
+          const image = new Image();
+          image.src = '../../assets/stillwater/' + scene + '-' + mode + '.webp';
+          return image.decode();
+        })))`,
+      );
       await capture('welcome.png');
       assert.equal(
         await evalNumber(
@@ -4372,6 +4444,15 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       await until(() => state().setup.step === 'connect', 'welcome advanced directly to sign-in');
     }
     if (!state().setup.confirmed.length) {
+      await until(
+        () =>
+          evalBool(
+            shellContents,
+            `document.querySelectorAll('.setup-card .botany').length===4 && [...document.querySelectorAll('.setup-card .botany')].every(image=>image.naturalWidth>0)`,
+          ),
+        'setup illustrations loaded',
+      );
+      await capture('setup-cards.png');
       await assert.rejects(dispatch('setup-finish'), /at least one/);
       await assert.rejects(dispatch('new', { provider: CLAUDE_ID }), /setup/);
       await confirmProvider(CLAUDE_ID);
@@ -4391,6 +4472,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       'connected providers on home',
     );
   }
+  assert.equal(historyView()?.getVisible(), false, 'Home prepares History without opening it');
 
   await dispatch('screen', { screen: 'privacy' });
   await until(
@@ -4472,16 +4554,11 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         shellContents,
         'document.querySelectorAll("[data-action=new][data-provider]").length === 4',
       ),
-    'connected providers on Stillpoint home',
+    'connected providers on Start',
   );
   assert.equal(win.isFullScreen(), false, 'finishing setup preserves windowed mode');
-  const loaded = new Promise<void>(resolve => {
-    shellContents.once('did-finish-load', () => {
-      resolve();
-    });
-  });
-  shellContents.reload();
-  await loaded;
+  await checkLandscapes(shellContents, until);
+  results.push('Backgrounds, photo resizing and removal, and chat preferences survived a reload.');
   await until(
     () =>
       evalBool(
@@ -4493,17 +4570,125 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   results.push(
     'Setup unlocks chats after one sign-in. Provider settings connect, sign out and reconnect accounts without creating or deleting conversations.',
   );
-  await evalVoid(
-    shellContents,
-    'Promise.race([new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))), new Promise(resolve => setTimeout(resolve, 400))])',
+  await until(
+    () =>
+      evalBool(
+        shellContents,
+        `
+    document.querySelectorAll('.launcher-choice .botany').length===4 &&
+    [...document.querySelectorAll('.launcher-choice .botany')].every(image=>image.naturalWidth>0) &&
+    !document.querySelector('.chat-composer').checkVisibility()
+  `,
+      ),
+    'Start shows just the four provider cards',
   );
   await capture('home.png');
   results.push('Desktop home renders with four native-mode provider choices.');
   await checkChatLayout(context, until, shellErrors);
   assert.deepEqual(shellErrors, [], 'chat layout must leave the renderer console clear');
   results.push(
-    'All four providers passed checks for the dark emblem, mixed text direction, prompt folding, selection, reply progress and steps.',
+    'All four providers passed checks for the composer artwork, mixed text direction, prompt folding, selection, reply progress and steps.',
   );
+  const cards = async () =>
+    evalBool(
+      shellContents,
+      "Boolean(document.querySelector('.launcher-list')) && !document.querySelector('.chat-composer').checkVisibility({visibilityProperty:true})",
+    );
+  await until(cards, 'cards ready');
+  let carriedDraft = '';
+  async function beginDraft(provider: ProviderId, suffix: string, leave = false): Promise<void> {
+    // Observe the first state delivered to the UI, before private mode or
+    // the provider editor is ready. Don't rely on a machine-specific timeout.
+    await evalVoid(
+      shellContents,
+      `{
+        const unsubscribe = window.justChat.subscribe(({screen, current}) => {
+          if (screen !== 'provider' || current?.provider !== '${provider}') return;
+          unsubscribe();
+          const draft = document.querySelector('#chat-draft');
+          const focused = document.activeElement === draft && draft.checkVisibility();
+          const before = draft.value;
+          draft.value += ${JSON.stringify(suffix)};
+          draft.dispatchEvent(new Event('input'));
+          draft.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+          window.earlyDraft = focused && current.loading && !current.verified &&
+            !current.composerReady && before === ${JSON.stringify(carriedDraft)} &&
+            draft.value === before + ${JSON.stringify(suffix)} &&
+            document.querySelector('.send-chat').disabled;
+          if (${String(leave)}) setTimeout(() => {
+            draft.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+          }, 0);
+        });
+        document.querySelector('.launcher-choice[data-provider="${provider}"]').click();
+      }`,
+    );
+    carriedDraft += suffix;
+    await until(
+      () => evalBool(shellContents, 'window.earlyDraft === true'),
+      provider + ' takes input immediately but cannot send before verification',
+    );
+    await evalVoid(shellContents, 'delete window.earlyDraft');
+  }
+  // Lose the guest between attachment and its first navigation. A retry of
+  // the same card should keep anything typed in that interval.
+  shellContents.once('did-attach-webview', (_event, guest) => {
+    guest.close();
+  });
+  await beginDraft(CLAUDE_ID, 'A draft to keep');
+  await until(
+    async () =>
+      (await cards()) &&
+      evalBool(
+        shellContents,
+        "document.querySelector('#notice-text').textContent.includes('could not open')",
+      ),
+    'the failed guest returns to the cards',
+  );
+  assert.equal(current(), null);
+  for (const provider of PROVIDER_IDS) {
+    await beginDraft(provider, ' ' + provider);
+    await until(
+      () =>
+        state().current?.provider === provider &&
+        Boolean(state().current?.verified) &&
+        evalBool(
+          shellContents,
+          `
+      document.activeElement.id==='chat-draft' && document.querySelector('.change-provider').checkVisibility() && document.querySelector('.composing .botany').naturalWidth>0`,
+        ),
+      provider + ' composer opens ready to type',
+    );
+    await until(
+      () => evalBool(shellContents, '!document.querySelector(".send-chat").disabled'),
+      provider + ' can send the draft once the private editor is ready',
+    );
+    if (provider === CLAUDE_ID) {
+      await until(
+        () =>
+          evalBool(
+            shellContents,
+            "document.querySelector('.chat-bottom').getAnimations({subtree:true}).length === 0",
+          ),
+        'composer and plant have settled',
+      );
+      await capture('first-draft.png');
+    }
+    assert.equal(
+      await evalString(shellContents, "document.querySelector('#chat-draft').value"),
+      carriedDraft,
+    );
+    if (provider === CHATGPT_ID) await click('.change-provider');
+    else
+      await evalVoid(
+        shellContents,
+        `document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`,
+      );
+    await until(cards, 'back to cards with draft');
+  }
+  await beginDraft(CLAUDE_ID, '', true);
+  await until(cards, 'Escape works as soon as the draft accepts input');
+  assert.equal(state().current?.provider, CLAUDE_ID);
+  assert.equal(state().records.length, before, 'switching did not send or archive the draft');
   for (const provider of PROVIDER_IDS) {
     await checkReplyTimer(provider, context, until, record => openSavedChat(context, record));
     await confirmProvider(provider);
@@ -5157,9 +5342,13 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         hvContents,
         "const search = document.querySelector('#search'); search.value = 'no fixture matches'; search.dispatchEvent(new Event('input'))",
       );
-      assert.equal(
-        await evalNumber(hvContents, 'document.querySelectorAll(".history-row").length'),
-        0,
+      await until(
+        () =>
+          evalBool(
+            hvContents,
+            'Boolean(document.querySelector(".history-empty")) && !document.querySelector(".history-row")',
+          ),
+        'the completed search replaces the prior rows with the empty state',
       );
       await evalVoid(
         hvContents,
@@ -8645,7 +8834,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       await dispatch('appearance', { mode });
       const shellPaper = await evalString(
         shellContents,
-        "getComputedStyle(document.querySelector('.unified-chat')).backgroundColor",
+        "getComputedStyle(document.querySelector('.provider-surface')).backgroundColor",
       );
       await until(
         () =>

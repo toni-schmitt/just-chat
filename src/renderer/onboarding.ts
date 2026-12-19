@@ -2,6 +2,8 @@ import { CLAUDE_ID, type ProviderId } from '../shared/ids.ts';
 import { type AuthViewState, type SetupStep } from '../shared/models.ts';
 import { type ProviderConfig } from '../shared/providers.ts';
 
+import { providerCards } from './home.ts';
+
 export interface OnboardingHelpers {
   readonly escape: (value: string) => string;
   readonly icon: (name: string) => string;
@@ -65,7 +67,7 @@ export function renderOnboarding(
     content = `${back('setup-welcome', 'Welcome')}
       ${heading('Sign in to your accounts')}
       <p class="setup-intro">Sign in to at least one account to continue.</p>
-      ${renderProviderList(providers, confirmed, { escape, icon })}
+      <div class="setup-cards" role="group" aria-label="Accounts">${providerCards(providers, { escape, icon }, confirmed)}</div>
       ${button('setup-finish', `Continue to chats${icon('arrow')}`, `class="setup-primary"${confirmed.length ? '' : ' disabled'}`)}`;
   }
   return `<section class="setup-page" data-step="${escape(step)}" aria-labelledby="setup-title">
@@ -77,7 +79,6 @@ export function renderProviderList(
   providers: readonly ProviderConfig[],
   confirmed: readonly ProviderId[],
   { escape, icon }: OnboardingHelpers,
-  settings = false,
 ): string {
   return `<ul class="setup-list" aria-label="Accounts">
     ${providers
@@ -89,12 +90,8 @@ export function renderProviderList(
         <img class="provider-icon" src="../../assets/providers/${escape(p.id)}.png" alt="" width="38" height="38">
         <span class="setup-provider-info"><strong>${escape(p.name)}</strong><span>${escape(p.privateName)} chat</span></span>
         ${connected ? `<span class="setup-connected">${icon('check')}Signed in</span>` : ''}
-        ${
-          !connected || settings
-            ? `<button type="button" data-action="${action}" data-provider="${escape(p.id)}"
-          class="setup-secondary" aria-label="${label} ${connected ? 'of' : 'to'} ${escape(p.name)}">${label}</button>`
-            : ''
-        }
+        <button type="button" data-action="${action}" data-provider="${escape(p.id)}"
+          class="setup-secondary" aria-label="${label} ${connected ? 'of' : 'to'} ${escape(p.name)}">${label}</button>
       </li>`;
       })
       .join('')}

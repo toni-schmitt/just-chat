@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import * as z from 'zod';
 import { CHATGPT_ID, GEMINI_ID } from '../shared/ids.ts';
 import { isProviderURL, type ProviderConfig } from '../shared/providers.ts';
 import { blockedSaveNotice, blockedSendNotice } from '../shared/strings.ts';

@@ -1,69 +1,167 @@
 .launcher {
-  display: grid;
-  min-height: 100%;
-  place-items: center;
-  padding: 28px 18px clamp(70px, 15vh, 140px);
-  background: var(--still-surface);
-  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: clamp(36px, 9vh, 122px) 0 70px;
 }
-
-.launcher-content {
-  display: grid;
-  justify-items: center;
-  max-width: 100%;
+#launcher-title,
+.chat-empty h2 {
+  margin: 0 0 clamp(28px, 5vh, 48px);
+  font: 500 clamp(36px, 5.3vw, 64px)/1.1 var(--serif);
+  letter-spacing: -0.056em;
   text-align: center;
 }
-
-.stillpoint-mark {
-  display: block;
-  width: 72px;
-  height: 58px;
-  margin-bottom: 12px;
-  background: var(--still-ink);
-  mask: url('../../assets/stillpoint.svg') center / contain no-repeat;
-}
-
-#launcher-title {
-  margin: 0;
-  font-size: clamp(28px, 3.5cqi, 45px);
-  font-weight: 500;
-  line-height: 1.15;
-  letter-spacing: -0.055em;
-}
-
 .launcher-list {
   display: flex;
   justify-content: center;
-  flex-wrap: wrap;
-  gap: 7px;
-  margin-top: 35px;
+  gap: clamp(10px, 1.5vw, 18px);
+  width: min(71%, 840px);
 }
-
-.launcher-choice {
-  display: inline-flex;
+.provider-card {
+  --pad: clamp(12px, 1.65vw, 20px);
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  min-width: 0;
+  display: flex;
+  padding: var(--pad);
+  flex-direction: column;
+  align-items: flex-start;
+  background: linear-gradient(#fff3, transparent 70%) var(--card);
+  border: 1px solid #5447331c;
+  border-radius: 16px;
+  color: #233e34;
+  box-shadow:
+    0 6px 17px #34301f14,
+    inset 0 0 0 1px #fff5;
+}
+.provider-card[data-provider='claude'] {
+  --card: #f8e2d4;
+}
+.provider-card[data-provider='chatgpt'] {
+  --card: #dfead8;
+}
+.provider-card[data-provider='gemini'] {
+  --card: #e8e4f2;
+}
+.provider-card[data-provider='mistral'] {
+  --card: #f7eac3;
+}
+@media (prefers-color-scheme: dark) {
+  .provider-card {
+    background-color: color-mix(in srgb, var(--card) 92%, #3b3557);
+  }
+}
+.launcher-list .provider-card {
+  flex: 1;
+  max-width: 24%;
+  height: clamp(240px, 29vw, 320px);
+}
+.provider-card .provider-icon {
+  width: clamp(28px, 3.65vw, 42px);
+  box-shadow: 0 1px 4px #4e40221a;
+}
+.provider-card strong {
+  margin-top: 0.55em;
+  font: 550 clamp(19px, 2.52vw, 29px)/1.22 var(--serif);
+  letter-spacing: -0.05em;
+  white-space: nowrap;
+}
+.provider-card small {
+  margin-top: 3px;
+  font-size: clamp(12px, 1.36vw, 15px);
+  color: #414f40;
+}
+.card-action {
+  display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 10px 17px;
-  border: 1px solid transparent;
-  border-radius: 24px;
-  background: var(--still-wash);
-  color: var(--still-ink);
-  font-size: 14px;
-  font-weight: 550;
-  line-height: 1.5;
+  gap: 5px;
+  border: 1px solid #263d3266;
+  border-radius: 30px;
 }
-
-.launcher-choice:hover {
-  border-color: currentColor;
+.launcher-choice .card-action {
+  position: absolute;
+  right: var(--pad);
+  top: var(--pad);
+  width: clamp(28px, 3.55vw, 38px);
+  aspect-ratio: 1;
 }
-
-.launcher-choice:focus-visible {
-  outline: 2px solid var(--still-ink);
-  outline-offset: 3px;
+.launcher-choice .card-action svg {
+  width: 65%;
+  height: 65%;
 }
-
-.launcher-empty {
-  margin: 35px 0 0;
-  color: var(--muted);
+.botany {
+  position: absolute;
+  pointer-events: none;
+  user-select: none;
+  transform-origin: 60% 100%;
+  object-fit: contain;
+  object-position: center bottom;
+}
+.provider-card .botany {
+  bottom: -5%;
+  right: 0;
+  width: 100%;
+  height: 59%;
+  z-index: -1;
+}
+.launcher-choice[data-provider='chatgpt'] .botany {
+  width: 114%;
+  right: -7%;
+}
+.provider-card:is(:hover:enabled, :focus-visible) {
+  box-shadow: 0 10px 24px #232c252b;
+}
+.provider-card:is(:hover:enabled, :focus-visible) .card-action {
+  background: #233e34;
+  color: var(--card);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .provider-card {
+    transform-origin: center bottom;
+    transition:
+      transform 0.32s cubic-bezier(0.15, 0.83, 0.3, 1),
+      box-shadow 0.3s;
+  }
+  .provider-card .card-action {
+    transition:
+      background-color 140ms,
+      color 140ms;
+  }
+  .provider-card .botany {
+    transition: transform 0.5s cubic-bezier(0.17, 0.8, 0.31, 1.25);
+  }
+  .provider-card:is(:hover:enabled, :focus-visible) {
+    transform: scale(1.018);
+  }
+  .provider-card:is(:hover:enabled, :focus-visible) .botany {
+    transform: rotate(-4deg) scale(1.06);
+  }
+  .provider-card:enabled:active {
+    transform: scale(1);
+  }
+}
+@media (max-width: 950px) {
+  .launcher-list {
+    width: 88%;
+  }
+  .provider-card {
+    --pad: 12px;
+  }
+}
+@media (max-width: 660px) {
+  .launcher-list {
+    flex-wrap: wrap;
+  }
+  .launcher-list .provider-card {
+    flex: 0 1 46%;
+    max-width: none;
+    height: 170px;
+  }
+  .launcher-list .botany {
+    width: 54%;
+    right: -6%;
+    height: 52%;
+  }
 }

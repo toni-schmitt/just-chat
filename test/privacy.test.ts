@@ -1600,6 +1600,29 @@ void test('adapter.send refuses to click while a quarantined outgoing transcript
   assert.equal(page.snapshot(true).stale, true);
 });
 
+void test('ChatGPT waits for the real editor while guarding native sends during startup', async () => {
+  const { document, window } = parseHTML(`<html><body>
+    <header><span>Temporary Chat</span></header>
+    <form><textarea id="pending-home-input" data-testid="prompt-textarea"></textarea></form>
+  </body></html>`);
+  const page = createAdapter(CHATGPT_ID, document, adapterWindow(window));
+  const form = document.querySelector('form');
+  const pending = document.querySelector('textarea');
+  assert.ok(form && pending);
+  assert.equal(page.composer(), undefined);
+  assert.ok(page.isSendEvent({ type: 'keydown', key: 'Enter', target: pending }));
+  assert.ok(page.isSendEvent({ type: 'submit', target: form }));
+  await assert.rejects(page.send('A question', Date.now() + 3000), /find the message box/);
+  assert.equal(pending.value, '');
+  const editor = document.createElement('div');
+  editor.className = 'ProseMirror';
+  editor.setAttribute('contenteditable', 'true');
+  form.append(editor);
+  assert.equal(page.composer(), editor);
+  assert.ok(page.isSendEvent({ type: 'keydown', key: 'Enter', target: pending }));
+  assert.ok(page.isSendEvent({ type: 'keydown', key: 'Enter', target: editor }));
+});
+
 void test('ChatGPT can decorate each Markdown URL between plain text nodes', async () => {
   const { document, window } = parseHTML(`<html><body>
     <header><span>Temporary Chat</span></header>

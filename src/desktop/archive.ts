@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import { chmod, mkdir, open, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { z } from 'zod';
+import * as z from 'zod';
 import { messageText } from '../shared/message-text.ts';
 import { continuationLabel } from '../shared/continuation.ts';
 import { validateFormat } from '../shared/answer-format.ts';
@@ -83,6 +83,13 @@ export function recordSummary(record: ConversationRecord): RecordSummary {
     createdAt,
     updatedAt,
     count: messages.length,
+    opening:
+      messages
+        .find(message => message.role === 'user')
+        ?.content.trimStart()
+        .slice(0, 120)
+        .split(/[\r\n]/u, 1)[0]
+        ?.trimEnd() ?? '',
     preview: preview?.content.replace(/\s+/gu, ' ').trim().slice(0, 120) ?? '',
   };
 }
@@ -1045,8 +1052,15 @@ export class Archive {
       let isLegacyPretty: boolean | null = null;
       let limit = MAX_ARCHIVE_FILE_BYTES;
       for (;;) {
+        // Most chats are much smaller than a chunk. Size the buffer for the
+        // file, but still read to EOF and enforce the limit if the file grows.
         const remainingPlusOne = limit - totalBytes + 1;
-        const maxToRead = Math.min(ARCHIVE_READ_CHUNK_BYTES, remainingPlusOne);
+        const expected = info.size - totalBytes;
+        const maxToRead = Math.min(
+          ARCHIVE_READ_CHUNK_BYTES,
+          remainingPlusOne,
+          expected >= 0 ? expected + 1 : remainingPlusOne,
+        );
         const buf = Buffer.allocUnsafe(maxToRead);
         const { bytesRead } = await handle.read(buf, 0, maxToRead, totalBytes);
         if (bytesRead === 0) break;
@@ -1063,7 +1077,9 @@ export class Archive {
           throw new Error('Invalid archive file.');
         }
       }
-      text = Buffer.concat(chunks, totalBytes).toString('utf8');
+      const contents =
+        chunks.length === 1 && chunks[0] ? chunks[0] : Buffer.concat(chunks, totalBytes);
+      text = contents.toString('utf8');
     } finally {
       await handle.close();
     }

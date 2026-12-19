@@ -1,0 +1,139 @@
+<?xml version="1.0"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 0 238 200">
+  <defs>
+    <linearGradient id="leaf" x2=".55" y2="1">
+      <stop stop-color="#91a86b"/>
+      <stop offset="1" stop-color="#30614b"/>
+    </linearGradient>
+    <path id="blade" d="M0 0Q-7-11-3-18Q-1-26 0-33Q3-26 5-16T0 0" fill="url(#leaf)"/>
+    <g id="frond">
+      <path fill="none" stroke="#395e48" stroke-width="1.8" d="M0 0Q-17-90 3-174"/>
+      <g id="leaflets">
+        <g transform="translate(2 -31) scale(-1 1) rotate(-21.069)">
+          <path d="M-1 0Q16.919 -15 47 -5Q19.74 6 -1 0" fill="#4c7b50"/>
+          <path d="M0 0Q23.5 -6 47 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(0.711 -35.4) scale(1 1) rotate(-22.966)">
+          <path d="M-1 0Q16.903 -15 46.953 -5Q19.720 6 -1 0" fill="#38684d"/>
+          <path d="M0 0Q23.476 -6 46.953 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-0.488 -39.8) scale(-1 1) rotate(-23.952)">
+          <path d="M-1 0Q16.852 -15 46.813 -5Q19.661 6 -1 0" fill="#4c7b50"/>
+          <path d="M0 0Q23.406 -6 46.813 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-1.599 -44.2) scale(1 1) rotate(-22.157)">
+          <path d="M-1 0Q16.768 -15 46.58 -5Q19.563 6 -1 0" fill="#38684d"/>
+          <path d="M0 0Q23.29 -6 46.58 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-2.622 -48.6) scale(-1 1) rotate(-24.108)">
+          <path d="M-1 0Q16.651 -15 46.253 -5Q19.426 6 -1 0" fill="#4c7b50"/>
+          <path d="M0 0Q23.126 -6 46.253 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-3.555 -53) scale(1 1) rotate(-25.948)">
+          <path d="M-1 0Q16.5 -15 45.833 -5Q19.25 6 -1 0" fill="#38684d"/>
+          <path d="M0 0Q22.916 -6 45.833 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-4.4 -57.400) scale(-1 1) rotate(-26.253)">
+          <path d="M-1 0Q16.315 -15 45.32 -5Q19.034 6 -1 0" fill="#4c7b50"/>
+          <path d="M0 0Q22.66 -6 45.32 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-5.155 -61.8) scale(1 1) rotate(-21.615)">
+          <path d="M-1 0Q16.096 -15 44.713 -5Q18.779 6 -1 0" fill="#38684d"/>
+          <path d="M0 0Q22.356 -6 44.713 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-5.822 -66.2) scale(-1 1) rotate(-31.043)">
+          <path d="M-1 0Q15.844 -15 44.013 -5Q18.485 6 -1 0" fill="#4c7b50"/>
+          <path d="M0 0Q22.006 -6 44.013 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-6.399 -70.6) scale(1 1) rotate(-25.041)">
+          <path d="M-1 0Q15.559 -15 43.22 -5Q18.152 6 -1 0" fill="#38684d"/>
+          <path d="M0 0Q21.61 -6 43.22 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-6.888 -75) scale(-1 1) rotate(-31.767)">
+          <path d="M-1 0Q15.239 -15 42.333 -5Q17.779 6 -1 0" fill="#4c7b50"/>
+          <path d="M0 0Q21.166 -6 42.333 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-7.288 -79.4) scale(1 1) rotate(-35.409)">
+          <path d="M-1 0Q14.887 -15 41.353 -5Q17.368 6 -1 0" fill="#38684d"/>
+          <path d="M0 0Q20.676 -6 41.353 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-7.600 -83.800) scale(-1 1) rotate(-36.465)">
+          <path d="M-1 0Q14.500 -15 40.28 -5Q16.917 6 -1 0" fill="#4c7b50"/>
+          <path d="M0 0Q20.14 -6 40.28 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-7.822 -88.2) scale(1 1) rotate(-28.687)">
+          <path d="M-1 0Q14.080 -15 39.113 -5Q16.427 6 -1 0" fill="#38684d"/>
+          <path d="M0 0Q19.556 -6 39.113 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-7.955 -92.6) scale(-1 1) rotate(-30.714)">
+          <path d="M-1 0Q13.627 -15 37.853 -5Q15.898 6 -1 0" fill="#4c7b50"/>
+          <path d="M0 0Q18.926 -6 37.853 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-8 -97) scale(1 1) rotate(-37.866)">
+          <path d="M-1 0Q13.139 -15 36.5 -5Q15.33 6 -1 0" fill="#38684d"/>
+          <path d="M0 0Q18.25 -6 36.5 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-7.955 -101.4) scale(-1 1) rotate(-31.579)">
+          <path d="M-1 0Q12.619 -15 35.053 -5Q14.722 6 -1 0" fill="#4c7b50"/>
+          <path d="M0 0Q17.526 -6 35.053 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-7.822 -105.8) scale(1 1) rotate(-36.262)">
+          <path d="M-1 0Q12.064 -15 33.513 -5Q14.075 6 -1 0" fill="#38684d"/>
+          <path d="M0 0Q16.756 -6 33.513 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-7.600 -110.2) scale(-1 1) rotate(-37.148)">
+          <path d="M-1 0Q11.476 -15 31.88 -5Q13.389 6 -1 0" fill="#4c7b50"/>
+          <path d="M0 0Q15.94 -6 31.88 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-7.288 -114.6) scale(1 1) rotate(-42.961)">
+          <path d="M-1 0Q10.855 -15 30.153 -5Q12.664 6 -1 0" fill="#38684d"/>
+          <path d="M0 0Q15.076 -6 30.153 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-6.888 -119) scale(-1 1) rotate(-46.881)">
+          <path d="M-1 0Q10.200 -15 28.333 -5Q11.9 6 -1 0" fill="#4c7b50"/>
+          <path d="M0 0Q14.166 -6 28.333 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-6.4 -123.399) scale(1 1) rotate(-44.166)">
+          <path d="M-1 0Q9.511 -15 26.42 -5Q11.096 6 -1 0" fill="#38684d"/>
+          <path d="M0 0Q13.21 -6 26.42 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-5.822 -127.8) scale(-1 1) rotate(-43.964)">
+          <path d="M-1 0Q8.788 -15 24.413 -5Q10.253 6 -1 0" fill="#4c7b50"/>
+          <path d="M0 0Q12.206 -6 24.413 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-5.155 -132.2) scale(1 1) rotate(-41.796)">
+          <path d="M-1 0Q8.032 -15 22.313 -5Q9.371 6 -1 0" fill="#38684d"/>
+          <path d="M0 0Q11.156 -6 22.313 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-4.399 -136.600) scale(-1 1) rotate(-46.266)">
+          <path d="M-1 0Q7.243 -15 20.119 -5Q8.450 6 -1 0" fill="#4c7b50"/>
+          <path d="M0 0Q10.059 -6 20.119 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-3.555 -141) scale(1 1) rotate(-46.645)">
+          <path d="M-1 0Q6.419 -15 17.833 -5Q7.489 6 -1 0" fill="#38684d"/>
+          <path d="M0 0Q8.916 -6 17.833 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-2.622 -145.4) scale(-1 1) rotate(-47.500)">
+          <path d="M-1 0Q5.563 -15 15.453 -5Q6.490 6 -1 0" fill="#4c7b50"/>
+          <path d="M0 0Q7.726 -6 15.453 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-1.599 -149.8) scale(1 1) rotate(-46.850)">
+          <path d="M-1 0Q4.672 -15 12.979 -5Q5.451 6 -1 0" fill="#38684d"/>
+          <path d="M0 0Q6.489 -6 12.979 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(-0.488 -154.2) scale(-1 1) rotate(-51.146)">
+          <path d="M-1 0Q3.748 -15 10.413 -5Q4.373 6 -1 0" fill="#4c7b50"/>
+          <path d="M0 0Q5.206 -6 10.413 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+        <g transform="translate(0.711 -158.6) scale(1 1) rotate(-56.667)">
+          <path d="M-1 0Q2.791 -15 7.753 -5Q3.256 6 -1 0" fill="#38684d"/>
+          <path d="M0 0Q3.876 -6 7.753 -5" fill="none" stroke="#e0e6a3" opacity=".56" stroke-width=".8"/>
+        </g>
+      </g>
+      <use href="#blade" transform="translate(1 -162) rotate(12) scale(.58 1)"/>
+    </g>
+  </defs>
+  <use href="#frond" transform="translate(85 206) rotate(51) scale(.78)"/>
+  <use href="#frond" transform="translate(81 206) rotate(8) scale(1.06 1)"/>
+  <use href="#frond" transform="translate(66 221) rotate(-29) scale(.55)"/>
+</svg>

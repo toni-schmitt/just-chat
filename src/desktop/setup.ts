@@ -1,6 +1,6 @@
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { z } from 'zod';
+import * as z from 'zod';
 import { PROVIDER_IDS, type ProviderId } from '../shared/ids.ts';
 import { setupStateSchema, setupStepSchema, type SetupState } from '../shared/models.ts';
 

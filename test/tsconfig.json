@@ -10,7 +10,8 @@
   "references": [
     { "path": "../src/shared" },
     { "path": "../src/desktop" },
-    { "path": "../src/preload" }
+    { "path": "../src/preload" },
+    { "path": "../src/renderer" }
   ],
   "include": ["./**/*.ts"]
 }

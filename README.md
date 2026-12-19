@@ -56,17 +56,28 @@ the download’s quarantine flag, so macOS won’t ask you to approve the app.
 
 One account is enough. You don’t need an API key.
 
-1. Choose **Set up accounts** and sign in with your usual account on the website that opens.
+1. Choose **Set up accounts**, pick a service, and sign in on its website.
 2. Open your account menu and click **I’ve signed in**.
-3. Choose **Continue to chats**, pick a service, and send a message.
+3. Choose **Continue to chats**. Pick a card to open the message box.
+
+Before you send your first message, click the service name in the message box or press
+**Esc** to pick another card. Your draft comes with you.
+
+Choose **Background** to try Lake, Meadow, or Coast. **Normal** keeps the original landscape.
+Choose **Painting** for a moving scene. Try clicking the water or brushing through the
+flowers. Turn off **Animate paintings** to keep the painting still. Just Chat also follows
+your system’s Reduce Motion setting.
+
+Switch between Sunrise, Dusk, and your system theme, or adjust how much of the background
+shows through in chats. If you choose a photo, Just Chat keeps a resized copy on this device.
 
 **Unified** gives you the same layout across all four services. Choose **Original** to use
 the website’s own controls without losing your draft or your place in the chat.
 
 ## Find a saved chat
 
-Choose **Search History** or press **⌘K** on Mac or **Ctrl+K** on Windows and Linux. It searches titles,
-service names, and the start of your first message. Here, “Lisbon” finds both the poster
+Choose **Search History** or press **⌘K** on Mac or **Ctrl+K** on Windows and Linux. Filter by
+service or search titles and messages. Here, “Lisbon” finds both the poster
 colors from Claude and a photo walk from ChatGPT.
 
 <p align="center">

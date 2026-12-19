@@ -171,6 +171,9 @@ export function createAdapter(
     }
     return undefined;
   };
+  // ChatGPT displays a textarea before the editor can accept a send. Keep
+  // guarding native gestures there, but never fill it from Unified chat.
+  const pendingEditor = 'textarea#pending-home-input';
   const composer = (): Element | undefined =>
     provider === GEMINI_ID
       ? firstMatching([
@@ -184,7 +187,7 @@ export function createAdapter(
         ])
       : all(
           provider === CHATGPT_ID
-            ? '#prompt-textarea, textarea[data-testid="prompt-textarea"], textarea#pending-home-input, form .ProseMirror[contenteditable="true"]'
+            ? `#prompt-textarea, textarea[data-testid="prompt-textarea"]:not(${pendingEditor}), form .ProseMirror[contenteditable="true"]`
             : provider === CLAUDE_ID
               ? '[contenteditable="true"][role="textbox"], .ProseMirror[contenteditable="true"], [data-testid="chat-input"][contenteditable="true"], fieldset textarea[placeholder]'
               : 'textarea[placeholder], [contenteditable="true"][role="textbox"], .ProseMirror[contenteditable="true"]',
@@ -3716,10 +3719,15 @@ export function createAdapter(
         event.key === 'Enter' &&
         !event.shiftKey &&
         !event.isComposing &&
-        Boolean(input && (target === input || input.contains(target)))
+        (Boolean(input && (target === input || input.contains(target))) ||
+          (provider === CHATGPT_ID && target.matches(pendingEditor)))
       );
     }
-    if (event.type === 'submit') return Boolean(input && target.contains(input));
+    if (event.type === 'submit')
+      return (
+        Boolean(input && target.contains(input)) ||
+        (provider === CHATGPT_ID && target.querySelector(pendingEditor) !== null)
+      );
     const button = target.closest('button');
     if (!button) return false;
     const testId = firstNonEmpty(

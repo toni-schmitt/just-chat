@@ -1,0 +1,393 @@
+import assert from 'node:assert/strict';
+import { type WebContents } from 'electron';
+import { evalBool, evalString, evalVoid } from './eval-helpers.ts';
+import { type UntilFn } from './inline-result.ts';
+
+async function reloadPage(shell: WebContents): Promise<void> {
+  const loaded = new Promise<void>(resolve => {
+    shell.once('did-finish-load', () => {
+      resolve();
+    });
+  });
+  shell.reload();
+  await loaded;
+}
+
+export async function checkWelcomeWhileDecoding(shell: WebContents, until: UntilFn): Promise<void> {
+  // A hidden window can load the file but never get the frame needed by decode().
+  shell.debugger.attach();
+  try {
+    await shell.debugger.sendCommand('Page.enable');
+    await shell.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', {
+      source: `{
+        const decode = Image.prototype.decode;
+        Image.prototype.decode = function () {
+          if (!this.src.includes('/assets/stillwater/')) return decode.call(this);
+          Image.prototype.decode = decode;
+          return new Promise(resolve => {
+            window.finishScene = () => resolve(decode.call(this));
+          });
+        };
+      }`,
+    });
+    await reloadPage(shell);
+    await until(
+      () =>
+        evalBool(
+          shell,
+          `typeof window.finishScene === 'function' && !document.getElementById('launch') &&
+          document.querySelector('[data-action=setup-start]')?.checkVisibility()`,
+        ),
+      'a pending background decode cannot block setup',
+    );
+    await evalVoid(shell, 'window.finishScene(); delete window.finishScene');
+  } finally {
+    shell.debugger.detach();
+  }
+}
+
+export async function checkLandscapes(shell: WebContents, until: UntilFn): Promise<void> {
+  async function reload() {
+    await reloadPage(shell);
+    await until(() => visible('.scene-options'), 'background settings after reload');
+  }
+  const click = (selector: string) =>
+    evalVoid(shell, `document.querySelector('${selector}').click()`);
+  const visible = (selector: string) =>
+    evalBool(shell, `document.querySelector('${selector}')?.checkVisibility()`);
+  const setStrength = (value: number) =>
+    evalVoid(
+      shell,
+      `{
+        const range = document.querySelector('#chat-strength');
+        range.valueAsNumber = ${String(value)};
+        range.dispatchEvent(new Event('input', { bubbles: true }));
+        range.dispatchEvent(new Event('change', { bubbles: true }));
+      }`,
+    );
+  await click('.scene-switch');
+  await until(() => visible('.photo-upload'), 'background settings');
+  // An existing profile predates both the style and the motion preference.
+  await evalVoid(
+    shell,
+    `localStorage.setItem('stillwater.appearance',
+    JSON.stringify({scene:'meadow',strength:65,large:true}))`,
+  );
+  await reload();
+  assert.ok(
+    await evalBool(
+      shell,
+      `document.body.matches('[data-scene=meadow][data-style=normal].large-chat')
+    && document.querySelector('#chat-strength').value === '65'
+    && !document.querySelector('.painting')`,
+    ),
+  );
+  await click('#large-text');
+  const media = (theme: string, motion = 'no-preference') =>
+    shell.debugger.sendCommand('Emulation.setEmulatedMedia', {
+      features: [
+        { name: 'prefers-color-scheme', value: theme },
+        { name: 'prefers-reduced-motion', value: motion },
+      ],
+    });
+  async function checkAlternate(scene: string, light: string, style: 'normal' | 'painting') {
+    const other = light === 'dusk' ? 'sunrise' : 'dusk';
+    const asset =
+      style === 'painting' ? `painting/${scene}-${other}.png` : `${scene}-${other}.webp`;
+    assert.ok(
+      await evalBool(
+        shell,
+        `(() => {
+          const preload = getComputedStyle(document.body, '::after');
+          return preload.backgroundImage.includes('/stillwater/${asset}') &&
+            preload.width === '0px' && preload.height === '0px';
+        })()`,
+      ),
+      `${style} ${scene} keeps ${other} ready without painting a second layer`,
+    );
+  }
+  const painting = async (scene: string, light: string) => {
+    await until(
+      () =>
+        evalBool(
+          shell,
+          `
+    document.body.matches('[data-scene=${scene}][data-style=painting]') &&
+    document.querySelectorAll('canvas.painting').length===1 &&
+    document.querySelector('.painting').dataset.theme==='${light}' &&
+    getComputedStyle(document.querySelector('.painting')).pointerEvents === 'none' &&
+    getComputedStyle(document.querySelector('.painting')).visibility === 'visible' &&
+    getComputedStyle(document.querySelector('button[data-scene=${scene}] span')).backgroundImage.includes('/cards/painting/${scene}-${light}.webp')
+  `,
+        ),
+      `${scene} painting and thumbnail at ${light}`,
+    );
+    await checkAlternate(scene, light, 'painting');
+    // The compositor can present a worker frame after the acknowledgement.
+    // Check the open sky in the actual canvas before comparing frames.
+    await until(async () => Boolean(await sample()), `${scene} presented at ${light}`);
+  };
+  const stillPainting = async (scene: string, light: string) => {
+    await until(
+      () =>
+        evalBool(
+          shell,
+          `(() => {
+        const art = getComputedStyle(document.body).backgroundImage;
+        const card = document.querySelector('button[data-scene=${scene}][aria-pressed=true] span');
+        return document.body.matches('[data-scene=${scene}][data-style=painting]') &&
+          !document.querySelector('.painting') &&
+          art.includes('/painting/${scene}-${light}.png') &&
+          art.includes('/painting/rest/${scene}-${light}.webp') &&
+          getComputedStyle(card).backgroundImage.includes('/cards/painting/${scene}-${light}.webp');
+      })()`,
+        ),
+      `${scene} retains its full-size first frame at ${light} without an animation canvas`,
+    );
+    await checkAlternate(scene, light, 'painting');
+  };
+  const sample = () =>
+    evalString(
+      shell,
+      `(() => {
+        const canvas = document.querySelector('.painting');
+        const sample = document.createElement('canvas');
+        sample.width = 144;
+        sample.height = 96;
+        const ctx = sample.getContext('2d');
+        ctx.drawImage(canvas, 0, 0, 144, 96);
+        const [red, , , alpha] = ctx.getImageData(72, 10, 1, 1).data;
+        if (!alpha || (red > 145) !== (canvas.dataset.theme === 'sunrise')) return '';
+        return sample.toDataURL();
+      })()`,
+    );
+  shell.debugger.attach();
+  try {
+    for (const [mode, light] of [
+      ['dark', 'dusk'],
+      ['light', 'sunrise'],
+    ] as const) {
+      await media(mode);
+      for (const scene of ['lake', 'meadow', 'coast']) {
+        await click(`button[data-scene=${scene}]`);
+        await until(
+          () =>
+            evalBool(
+              shell,
+              `(() => {
+          const style = getComputedStyle(document.body);
+          const card = document.querySelector('button[data-scene=${scene}][aria-pressed=true] span');
+          const image = '/stillwater/${scene}-${light}.webp';
+          return card && getComputedStyle(card).backgroundImage.includes('/stillwater/cards/${scene}-${light}.webp')
+            && style.backgroundImage.includes(image) && style.backgroundSize.endsWith('cover')
+            && !document.querySelector('.painting');
+        })()`,
+            ),
+          `Normal ${scene} and thumbnail at ${light} use a single static landscape`,
+        );
+        await checkAlternate(scene, light, 'normal');
+      }
+    }
+    // Cover a newly selected scene before its first animation frame. A
+    // paused worker would still pay for both bitmaps and the simulation.
+    await evalVoid(
+      shell,
+      `{
+        const WorkerClass = window.Worker;
+        window.startedPaintings = 0;
+        window.Worker = class extends WorkerClass {
+          constructor(...args) {
+            super(...args);
+            window.startedPaintings++;
+          }
+        };
+        window.restoreWorker = () => {
+          window.Worker = WorkerClass;
+          delete window.startedPaintings;
+          delete window.restoreWorker;
+        };
+        document.querySelector('input[name=landscape-style][value=painting]').click();
+        document.querySelector('#history-toggle').click();
+      }`,
+    );
+    try {
+      await until(
+        () => evalBool(shell, "document.body.classList.contains('history-open')"),
+        'History opens before the painting starts',
+      );
+      await stillPainting('coast', 'sunrise');
+      assert.ok(await evalBool(shell, 'window.startedPaintings === 0'));
+      await click('#history-toggle');
+      await painting('coast', 'sunrise');
+      await click('#history-toggle');
+      await until(
+        () => evalBool(shell, "document.body.classList.contains('history-open')"),
+        'History covers the moving painting',
+      );
+      await click('#history-toggle');
+      await until(
+        () => evalBool(shell, "!document.body.classList.contains('history-open')"),
+        'back to the same painting',
+      );
+      assert.ok(await evalBool(shell, 'window.startedPaintings === 1'));
+    } finally {
+      await evalVoid(shell, 'window.restoreWorker()');
+    }
+    for (const scene of ['coast', 'lake', 'meadow']) {
+      if (scene !== 'coast') await click(`button[data-scene=${scene}]`);
+      await painting(scene, 'sunrise');
+      const start = await sample();
+      await until(async () => (await sample()) !== start, `${scene} is moving`);
+      await evalVoid(shell, "window.dispatchEvent(new Event('blur'))");
+      await media('dark');
+      await painting(scene, 'dusk');
+      const paused = await sample();
+      await new Promise(resolve => setTimeout(resolve, 240));
+      assert.ok(paused && (await sample()) === paused, `${scene} stays still while inactive`);
+      await evalVoid(shell, "window.dispatchEvent(new Event('focus'))");
+      await until(async () => (await sample()) !== paused, `${scene} resumes on focus`);
+      await media('light');
+      await painting(scene, 'sunrise');
+    }
+    await setStrength(0);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const hidden = await sample();
+    await new Promise(resolve => setTimeout(resolve, 240));
+    assert.ok(hidden && (await sample()) === hidden, 'no moving frames behind a fully opaque chat');
+    await setStrength(65);
+    await until(async () => (await sample()) !== hidden, 'visible painting resumes moving');
+    await media('light', 'reduce');
+    await until(
+      () =>
+        evalBool(shell, `document.querySelector('#painting-motion:disabled:not(:checked)')!==null`),
+      'system reduced motion',
+    );
+    await stillPainting('meadow', 'sunrise');
+    await media('dark', 'reduce');
+    await stillPainting('meadow', 'dusk');
+    await media('dark');
+    await until(
+      () => evalBool(shell, `document.querySelector('#painting-motion:enabled:checked')!==null`),
+      'restored motion preference',
+    );
+    await painting('meadow', 'dusk');
+    const resumed = await sample();
+    await until(async () => (await sample()) !== resumed, 'resumed motion');
+    await click('#painting-motion');
+    await reload();
+    await stillPainting('meadow', 'dusk');
+    assert.ok(
+      await evalBool(
+        shell,
+        `document.querySelector('#painting-motion:enabled:not(:checked)')!==null`,
+      ),
+    );
+    await click('input[name=landscape-style][value=normal]');
+    assert.ok(
+      await evalBool(
+        shell,
+        `document.body.dataset.scene==='meadow' && !document.querySelector('.painting')`,
+      ),
+    );
+    await click('input[name=landscape-style][value=painting]');
+    await click('button[data-scene=lake]');
+    await click('button[data-scene=coast]');
+    await stillPainting('coast', 'dusk');
+    await click('#painting-motion');
+    await painting('coast', 'dusk');
+  } finally {
+    shell.debugger.detach();
+  }
+  await click('#large-text');
+  await setStrength(55);
+  const importPhoto = () =>
+    evalVoid(
+      shell,
+      `(async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 3000;
+      canvas.height = 300;
+      const source = await new Promise(resolve => canvas.toBlob(resolve));
+      const files = new DataTransfer();
+      files.items.add(new File([source], 'landscape.png', { type: 'image/png' }));
+      const input = document.querySelector('#photo-file');
+      input.files = files.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`,
+    );
+  await importPhoto();
+  await until(() => visible('.photo-remove'), 'imported the local photo');
+  assert.ok(!(await visible('.painting')));
+  await reload();
+  await until(() => visible('.photo-remove'), 'photo settings after reload');
+  assert.ok(
+    await evalBool(
+      shell,
+      `(async () => {
+        const photo = document.querySelector('body > .local-photo');
+        const tile = document.querySelector('button[data-scene=photo] .local-photo');
+        await Promise.all([photo.decode(), tile.decode()]);
+        return photo.naturalWidth === 2048 && photo.src === localStorage.getItem('stillwater.photo') &&
+          photo.src === tile.src && photo.checkVisibility() && tile.checkVisibility() &&
+          getComputedStyle(photo).objectFit === 'cover' && !document.body.style.getPropertyValue('--photo') &&
+          getComputedStyle(document.body, '::after').backgroundImage === 'none' &&
+          document.body.classList.contains('large-chat') && !document.querySelector('.painting') &&
+          document.querySelector('#large-text').checked &&
+          document.querySelector('#chat-strength').value === '55';
+      })()`,
+    ),
+    'restored the resized photo, chat strength and text size',
+  );
+  // Remove the old photo during the replacement's final asynchronous read.
+  await evalVoid(
+    shell,
+    `(() => {
+      const read = FileReader.prototype.readAsDataURL;
+      FileReader.prototype.readAsDataURL = function (file) {
+        FileReader.prototype.readAsDataURL = read;
+        this.addEventListener('loadend', () => { window.replacementFinished = true; });
+        read.call(this, file);
+        document.querySelector('.photo-remove').click();
+      };
+    })()`,
+  );
+  await importPhoto();
+  await until(
+    () => evalBool(shell, 'window.replacementFinished'),
+    'finished reading the replacement photo',
+  );
+  await evalVoid(shell, 'delete window.replacementFinished');
+  assert.ok(
+    await evalBool(
+      shell,
+      "document.body.dataset.scene === 'lake' && !localStorage.getItem('stillwater.photo') && !document.querySelector('.local-photo')",
+    ),
+    'a pending replacement cannot restore a removed photo',
+  );
+  await until(() => visible('.painting'), 'restored the selected painting style');
+  await click('input[name=landscape-style][value=normal]');
+  await click('#large-text');
+  await setStrength(70);
+  await click('[data-action=done]');
+  await until(() => visible('.launcher-list'), 'back to cards after editing appearance');
+  shell.debugger.attach();
+  try {
+    for (const [mode, image, target] of [
+      ['dark', 'dusk', 'Sunrise'],
+      ['light', 'sunrise', 'Dusk'],
+    ] as const) {
+      await media(mode);
+      await until(
+        () =>
+          evalBool(
+            shell,
+            `getComputedStyle(document.body).backgroundImage.includes('/lake-${image}.webp') &&
+              document.querySelector('[data-action=theme]').innerText.trim() === '${target}'`,
+          ),
+        `the ${image} landscape offers a switch to ${target}`,
+      );
+    }
+  } finally {
+    shell.debugger.detach();
+  }
+}
