@@ -364,14 +364,18 @@ export async function checkLandscapes(shell: WebContents, until: UntilFn): Promi
     ),
     'a pending replacement cannot restore a removed photo',
   );
-  await until(() => visible('.painting'), 'restored the selected painting style');
-  await click('input[name=landscape-style][value=normal]');
-  await click('#large-text');
-  await setStrength(70);
-  await click('[data-action=done]');
-  await until(() => visible('.launcher-list'), 'back to cards after editing appearance');
   shell.debugger.attach();
   try {
+    // Removing a photo restores the painting even when the host disables motion.
+    await media('light', 'reduce');
+    await stillPainting('lake', 'sunrise');
+    await media('light');
+    await painting('lake', 'sunrise');
+    await click('input[name=landscape-style][value=normal]');
+    await click('#large-text');
+    await setStrength(70);
+    await click('[data-action=done]');
+    await until(() => visible('.launcher-list'), 'back to cards after editing appearance');
     for (const [mode, image, target] of [
       ['dark', 'dusk', 'Sunrise'],
       ['light', 'sunrise', 'Dusk'],
