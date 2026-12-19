@@ -538,6 +538,28 @@ export async function checkLiveWidget(
     );
   };
   await until(bothInPlace, 'only the two preview areas receive input in the composed chat');
+  // A disclosure between replies changes the gap without resizing either
+  // widget. Check the guest before scrolling can trigger another measurement.
+  const repositioned = await evalBool(
+    shell,
+    `(async () => {
+      const paint = () => new Promise(resolve => requestAnimationFrame(resolve));
+      const view = ${surface};
+      await paint(); await paint();
+      const initialHeight = view.offsetHeight;
+      const details = document.createElement('details');
+      details.className = 'chat-sources';
+      details.innerHTML = '<summary>1 source</summary><ul><li>Gesture reference</li></ul>';
+      document.querySelector('.chat-turn.assistant').append(details);
+      details.querySelector('summary').click();
+      await paint(); await paint(); await paint();
+      return view.offsetHeight > initialHeight;
+    })()`,
+  );
+  assert.ok(repositioned, 'expanding sources between previews updates the guest without a scroll');
+  await until(bothInPlace, 'the expanded source list stays between the two live guides');
+  await evalVoid(shell, "document.querySelector('.chat-turn.assistant .chat-sources').remove()");
+  await until(bothInPlace, 'the guides return to their original positions');
   assert.ok(
     await evalBool(
       shell,

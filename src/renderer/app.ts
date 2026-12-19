@@ -848,6 +848,8 @@ const boundsObserver = new ResizeObserver(() => {
 });
 boundsObserver.observe(workspace);
 boundsObserver.observe(chatScroll);
+// Expanding a prompt or its sources moves later previews without resizing them.
+boundsObserver.observe(requireHTMLElement('.chat-thread', chatWorkspace));
 chatScroll.addEventListener('scrollend', measureProvider);
 chatScroll.addEventListener('activate-result', event => {
   const target = event.target;
