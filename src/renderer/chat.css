@@ -457,7 +457,7 @@ button.chat-link {
 .composing .botany {
   width: clamp(72px, 10.5vw, 118px);
   height: clamp(78px, 11vw, 120px);
-  right: 2.5%;
+  right: 3.5%;
   bottom: -30px;
   transform: rotate(12deg);
 }

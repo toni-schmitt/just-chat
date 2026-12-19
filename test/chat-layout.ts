@@ -141,8 +141,12 @@ export async function checkChatLayout(
           check(String.raw`(async () => {
         const title = document.querySelector('.chat-empty h2');
         const heading = getComputedStyle(title);
-        const flower=document.querySelector('.chat-empty .botany').getBoundingClientRect();
-        const form=document.querySelector('.chat-composer').getBoundingClientRect();
+        const artwork = document.querySelector('.chat-empty .botany');
+        const composer = document.querySelector('.chat-composer');
+        // The opening animation briefly puts the flower farther inside the form.
+        if (artwork.getAnimations().length || composer.getAnimations().length) return false;
+        const flower = artwork.getBoundingClientRect();
+        const form = composer.getBoundingClientRect();
         const luminance = rgb => rgb.map(channel => Number(channel) / 255)
           .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
           .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
