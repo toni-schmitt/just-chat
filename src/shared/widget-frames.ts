@@ -23,8 +23,9 @@ export function isWidgetDocument(url: string, provider: ProviderId, title = ''):
     if (url === 'about:srcdoc' || /^data:text\/html[;,]/i.test(url)) return true;
     if (parsed.protocol === 'blob:') {
       return (
-        parsed.origin === 'null' ||
-        PROVIDER_HOSTS[providerKey].includes(new URL(parsed.origin).hostname)
+        url.startsWith('blob:null/') ||
+        (parsed.origin !== 'null' &&
+          PROVIDER_HOSTS[providerKey].includes(new URL(parsed.origin).hostname))
       );
     }
     if (parsed.protocol !== 'https:') return false;
@@ -43,6 +44,15 @@ export function isWidgetDocument(url: string, provider: ProviderId, title = ''):
   } catch {
     return false;
   }
+}
+
+// Sandboxed documents can create blob:null/ URLs. Other opaque origins
+// also serialize to "null", which cannot establish that two origins match.
+export function isInnerWidgetDocument(url: string, outer: string): boolean {
+  if (/^(?:about:(?:blank|srcdoc)$|data:text\/html[;,]|blob:null\/)/i.test(url)) return true;
+  if (!url.startsWith('blob:')) return false;
+  const origin = URL.parse(outer)?.origin;
+  return origin !== undefined && origin !== 'null' && URL.parse(url)?.origin === origin;
 }
 
 // Check the committed document and later navigations against the same

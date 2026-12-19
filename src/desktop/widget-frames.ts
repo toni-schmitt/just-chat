@@ -6,7 +6,11 @@ import {
   providerFrameConfirmArgsSchema,
   providerFrameRequestArgsSchema,
 } from '../shared/ipc.ts';
-import { isWidgetDocument, matchesWidgetSource } from '../shared/widget-frames.ts';
+import {
+  isInnerWidgetDocument,
+  isWidgetDocument,
+  matchesWidgetSource,
+} from '../shared/widget-frames.ts';
 import { MAX_LIVE_FRAME_HEIGHT } from '../shared/widget-constants.ts';
 
 interface WidgetScripts {
@@ -62,13 +66,6 @@ export function releaseWidgetFrame(chat: ActiveWidgetChat, key: string): number 
   return version;
 }
 
-function isInnerDocument(url: string, outer: string): boolean {
-  return (
-    /^(?:about:(?:blank|srcdoc)$|data:text\/html[;,]|blob:null\/)/i.test(url) ||
-    (url.startsWith('blob:') && new URL(url).origin === new URL(outer).origin)
-  );
-}
-
 export function allowsWidgetNavigation(
   chat: ActiveWidgetChat,
   frame: WebFrameMain | null,
@@ -82,7 +79,7 @@ export function allowsWidgetNavigation(
     if (frame.frameTreeNodeId === preview.frameId) {
       return matchesWidgetSource(preview.source, url, chat.record.provider, preview.title);
     }
-    if (parent?.frameTreeNodeId === preview.frameId) return isInnerDocument(url, parent.url);
+    if (parent?.frameTreeNodeId === preview.frameId) return isInnerWidgetDocument(url, parent.url);
   }
   return true;
 }
@@ -130,7 +127,7 @@ async function installInPreview(
         inner &&
         !inner.detached &&
         inner.parent === outer &&
-        isInnerDocument(inner.url, outer.url)
+        isInnerWidgetDocument(inner.url, outer.url)
       ) {
         const innerURL = inner.url;
         const documentToken = inner.frameToken;
