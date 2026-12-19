@@ -746,4 +746,38 @@ export async function checkLiveWidget(
   );
   await evalVoid(guest, 'window.restoreIndicators()');
   await until(() => session.verified, 'verification restored after the preview check');
+  if (provider !== CHATGPT_ID) return;
+  // Start loading a subframe in Original so the initial navigation check
+  // runs before the preview is bound. The fixture delays the local response.
+  await dispatch('panel', { id: session.record.id, mode: 'original' });
+  await evalVoid(
+    second,
+    `(() => {
+      const child = document.createElement('iframe');
+      child.hidden = true;
+      child.srcdoc = '<p>Illustration</p>';
+      document.body.append(child);
+    })()`,
+  );
+  await until(() => second.frames[0]?.url === 'about:srcdoc', 'the original illustration loads');
+  const illustration = second.frames[0];
+  assert.ok(illustration);
+  const delayed = 'https://other.example/late?slow-nav=1&delay=2500';
+  let started = false;
+  let closedOnCommit: boolean | undefined;
+  guest.once('will-frame-navigate', event => {
+    started = event.url === delayed && !event.defaultPrevented;
+  });
+  guest.once('did-frame-navigate', (_event, url) => {
+    closedOnCommit = url === delayed && !session.panel;
+  });
+  await evalVoid(illustration, `location.assign(${JSON.stringify(delayed)})`);
+  await until(() => started, 'the nested document starts loading in Original');
+  await evalVoid(shell, "document.querySelector('[data-mode=unified]').click()");
+  await until(
+    async () => session.panel === 'inline' && (await liveWidgetFrame(guest, shell)) === second,
+    'the preview is visible while the nested document is loading',
+  );
+  await until(() => closedOnCommit !== undefined, 'the nested navigation commits');
+  assert.ok(closedOnCommit, 'an unrelated document closes the preview at commit time');
 }

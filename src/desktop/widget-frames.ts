@@ -43,7 +43,9 @@ interface ProbeRequest {
 // Frame tree IDs, unlike document tokens, survive navigation. Keep the same
 // address checks in force while the inline document can receive real input.
 interface VisiblePreview {
-  version: number;
+  // Guard navigation during installation. Only a completed installation
+  // may keep a preview alive or resize it after another reply is selected.
+  version?: number;
   frameId: number;
   wrapperId?: number;
   source: string;
@@ -289,16 +291,17 @@ export function registerWidgetFrames(
             wrapper.frame.frameToken === wrapper.document &&
             wrapper.frame.frames.length === 1));
       if (!valid()) return;
+      let preview: VisiblePreview | undefined;
       if (request.live) {
         const previews = visiblePreviews.get(request.chat) ?? new Map<string, VisiblePreview>();
         visiblePreviews.set(request.chat, previews);
-        previews.set(key, {
-          version: request.version,
+        preview = {
           frameId: request.frame.frameTreeNodeId,
           ...(wrapper ? { wrapperId: wrapper.frame.frameTreeNodeId } : {}),
           source: request.source,
           title: request.title,
-        });
+        };
+        previews.set(key, preview);
       } else {
         visiblePreviews.get(request.chat)?.delete(key);
       }
@@ -308,7 +311,15 @@ export function registerWidgetFrames(
         .then(installed => {
           // A refresh discloses the per-document token to the recipient.
           // Wait until the wrapper and its child have both passed inspection.
-          if (!valid() || event.sender.isDestroyed()) return;
+          const current = !event.sender.isDestroyed() && valid();
+          if (preview) {
+            const previews = visiblePreviews.get(request.chat);
+            // A replacement in the same reply can share the panel version.
+            if (previews?.get(key) !== preview) return;
+            if (installed && current) preview.version = request.version;
+            else previews.delete(key);
+          }
+          if (!current) return;
           event.sender.send(
             installed ? IPC_CHANNELS.providerFrameBound : IPC_CHANNELS.providerFrameFailed,
             { slot, key, token },

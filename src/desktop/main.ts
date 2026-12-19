@@ -3171,16 +3171,21 @@ async function openProvider(
   contents.on(
     'did-frame-navigate',
     (_event, url, _code, _status, isMainFrame, frameProcessId, frameRoutingId) => {
+      if (current !== target || isMainFrame) return;
+      const navFrame = webFrameMain.fromId(frameProcessId, frameRoutingId);
+      // Navigation can start before a preview is bound. Recheck the
+      // committed document immediately, before its resources finish loading.
       if (
-        current !== target ||
-        isMainFrame ||
-        target.panel !== 'file' ||
-        target.filePreview ||
-        target.fileFrameTreeNodeId === null
+        navFrame &&
+        !navFrame.detached &&
+        !allowsWidgetNavigation(target, navFrame, navFrame.url || url)
       ) {
+        closePanel(target);
+        publish();
         return;
       }
-      const navFrame = webFrameMain.fromId(frameProcessId, frameRoutingId);
+      if (target.panel !== 'file' || target.filePreview || target.fileFrameTreeNodeId === null)
+        return;
       if (navFrame && navFrame.frameTreeNodeId !== target.fileFrameTreeNodeId) return;
       const frame =
         navFrame ??
