@@ -4616,10 +4616,11 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           draft.value += ${JSON.stringify(suffix)};
           draft.dispatchEvent(new Event('input'));
           draft.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
-          window.earlyDraft = focused && current.loading && !current.verified &&
-            !current.composerReady && before === ${JSON.stringify(carriedDraft)} &&
-            draft.value === before + ${JSON.stringify(suffix)} &&
-            document.querySelector('.send-chat').disabled;
+          window.earlyDraft = {
+            focused, loading: current.loading, verified: current.verified,
+            composerReady: current.composerReady, before, after: draft.value,
+            sendDisabled: document.querySelector('.send-chat').disabled,
+          };
           if (${String(leave)}) setTimeout(() => {
             draft.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
           }, 0);
@@ -4627,19 +4628,35 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         document.querySelector('.launcher-choice[data-provider="${provider}"]').click();
       }`,
     );
-    carriedDraft += suffix;
     await until(
-      () => evalBool(shellContents, 'window.earlyDraft === true'),
+      () => evalBool(shellContents, 'Boolean(window.earlyDraft)'),
+      provider + ' publishes the first chat state',
+    );
+    assert.deepEqual(
+      await evalUnknown(shellContents, 'window.earlyDraft'),
+      {
+        focused: true,
+        loading: true,
+        verified: false,
+        composerReady: false,
+        before: carriedDraft,
+        after: carriedDraft + suffix,
+        sendDisabled: true,
+      },
       provider + ' takes input immediately but cannot send before verification',
     );
+    carriedDraft += suffix;
     await evalVoid(shellContents, 'delete window.earlyDraft');
   }
-  // Lose the guest between attachment and its first navigation. A retry of
-  // the same card should keep anything typed in that interval.
+  // Simulate a blank guest that never finishes loading. Closing it during
+  // attachment can deliver the failure before the shell gets to type.
   shellContents.once('did-attach-webview', (_event, guest) => {
-    guest.close();
+    guest.removeAllListeners('did-finish-load');
   });
   await beginDraft(CLAUDE_ID, 'A draft to keep');
+  const stalledGuest = current();
+  assert.ok(stalledGuest?.loading && !stalledGuest.verified);
+  stalledGuest.contents.close();
   await until(
     async () =>
       (await cards()) &&
