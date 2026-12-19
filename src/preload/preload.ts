@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import {
   IPC_CHANNELS,
+  historyRecordsSchema,
   parseActionResult,
   type JustChatBridge,
   type JustChatInvoke,
@@ -51,7 +52,10 @@ const bridge: JustChatBridge = {
   },
   onHistoryVisibility: callback => subscribe(IPC_CHANNELS.appHistoryVisibility, callback),
   onHistorySelect: callback => subscribe(IPC_CHANNELS.appHistorySelect, callback),
-  onHistoryRecords: callback => subscribe(IPC_CHANNELS.appHistoryRecords, callback),
+  onHistoryRecords: callback =>
+    subscribe(IPC_CHANNELS.appHistoryRecords, value => {
+      callback(historyRecordsSchema.parse(value));
+    }),
   onHistoryPanel: callback => subscribe(IPC_CHANNELS.appHistoryPanel, callback),
   historyAction: (...args) => {
     ipcRenderer.send(IPC_CHANNELS.appHistoryAction, ...args);

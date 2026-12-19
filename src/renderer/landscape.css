@@ -1,0 +1,199 @@
+[data-scene] {
+  --art: var(--sunrise);
+}
+/* Keep the selected scene's alternate image ready when the theme switches.
+   The zero-sized box loads the local file without painting a second layer. */
+body[data-scene]:not([data-scene='photo'])::after {
+  content: '';
+  position: fixed;
+  width: 0;
+  height: 0;
+  background-image: var(--dusk);
+}
+@media (prefers-color-scheme: dark) {
+  [data-scene] {
+    --art: var(--dusk);
+  }
+  body[data-scene]:not([data-scene='photo'])::after {
+    background-image: var(--sunrise);
+  }
+}
+[data-scene='photo'] {
+  --art: none;
+}
+body {
+  --wash: linear-gradient(transparent, transparent);
+  --sky-strength: 0.22;
+  --text-strength: 0.34;
+  --foreground-strength: 0.78;
+  --reading-muted: color-mix(in srgb, var(--ink) calc(var(--strength) * 0.85), var(--quiet));
+  /* The foreground can show through more below the text, alongside the composer. */
+  --reading-wash: var(--vertical-wash);
+  --vertical-wash: linear-gradient(
+    color-mix(
+      in srgb,
+      var(--paper) calc(100% - var(--strength) * var(--sky-strength)),
+      transparent
+    ),
+    color-mix(
+        in srgb,
+        var(--paper) calc(100% - var(--strength) * var(--text-strength)),
+        transparent
+      )
+      calc(100% - 112px),
+    color-mix(
+      in srgb,
+      var(--paper) calc(100% - var(--strength) * var(--foreground-strength)),
+      transparent
+    )
+  );
+}
+/* Fade the margins back into the landscape beyond the message column. */
+body:not([data-scene='photo']):is([data-screen='provider'], [data-screen='archive']) {
+  --sky-strength: 0.3;
+  --text-strength: 0.58;
+  --column: color-mix(in srgb, var(--paper) 42%, transparent);
+  --reading-wash:
+    linear-gradient(
+      90deg,
+      transparent,
+      var(--column) calc(50% - 360px),
+      var(--column) calc(50% + 360px),
+      transparent
+    ),
+    var(--vertical-wash);
+}
+body[data-scene='photo'] {
+  --sky-strength: 0.15;
+  --text-strength: 0.23;
+  --foreground-strength: 0.67;
+  --wash: linear-gradient(
+    var(--glass) 15%,
+    color-mix(in srgb, var(--paper) 48%, transparent) 54%,
+    transparent
+  );
+}
+body[data-screen='archive'] {
+  --foreground-strength: var(--text-strength);
+}
+.chat-thread,
+.chat-bottom,
+.transcript {
+  --quiet: var(--reading-muted);
+}
+body.in-setup {
+  --wash: linear-gradient(
+    var(--glass) 5%,
+    color-mix(in srgb, var(--paper) 43%, transparent) 62%,
+    transparent
+  );
+}
+body[data-screen='privacy'],
+body[data-screen='archive'],
+body[data-screen='provider']:where(:not(:has(.unified-chat.composing))) {
+  --wash: var(--reading-wash);
+}
+/* Only the inner content scrolls. A single background keeps the artwork in
+   proportion across the toolbar and chat without repainting a second copy. */
+body[data-scene] {
+  background-image: var(--wash), var(--art);
+  background-repeat: no-repeat;
+  background-size: cover;
+  background-position: center 65%;
+}
+body[data-scene='photo'] {
+  isolation: isolate;
+  background-image: none;
+}
+.local-photo {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+  border-radius: inherit;
+}
+body > .local-photo {
+  position: fixed;
+  inset: 0;
+  z-index: -2;
+}
+body.history-open {
+  --wash: linear-gradient(transparent, transparent);
+}
+.history-open :is(.shell-bar, .shell-body, .scene-switch) {
+  visibility: hidden;
+}
+.scene-switch {
+  position: fixed;
+  bottom: 24px;
+  right: 26px;
+  gap: 8px;
+  --tool-bg: light-dark(#153b37d9, #172841dc);
+  --tool-hover: light-dark(#133732, #273c5c);
+  --tool-line: #ffffff70;
+  color: #fffdf2;
+
+  padding: 9px 16px;
+  font-size: 14px;
+}
+body[data-screen='provider']:not(:has(.composing)) .scene-switch,
+body:has(.shell-panel:not([hidden])) .scene-switch {
+  display: none;
+}
+.large-chat :is(.answer-body, .transcript-text, .reading-preview, .chat-composer textarea) {
+  font-size: 19px;
+}
+.chat-turn.assistant {
+  color: var(--ink);
+}
+
+body[data-style='painting']:not([data-scene='photo']) {
+  isolation: isolate;
+  background-image: var(--art);
+  background-size: cover;
+}
+.painting {
+  position: fixed;
+  width: max(100%, 150vh);
+  height: max(100%, 100vw * 2 / 3);
+  top: 65%;
+  left: 50%;
+  transform: translate(-50%, -65%);
+  pointer-events: none;
+  z-index: -2;
+}
+/* Keep the wash in one place, including the first frame and theme switches.
+   The still picture matches the selected theme until the worker catches up. */
+@media (prefers-color-scheme: dark) {
+  .painting[data-theme='sunrise'] {
+    visibility: hidden;
+  }
+}
+@media (prefers-color-scheme: light) {
+  .painting[data-theme='dusk'] {
+    visibility: hidden;
+  }
+}
+body[data-scene='photo']::before,
+body[data-style='painting']::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+  background: var(--wash);
+}
+/* The pines reach the window controls in the Lake and Meadow paintings. */
+body[data-style='painting']:not([data-scene='photo']) .shell-bar {
+  --tool-bg: light-dark(#fffdf6cf, #16233adb);
+}
+body[data-style='painting'][data-scene='meadow']:is(
+    [data-screen='home'],
+    [data-screen='provider']:has(.composing)
+  ):not(.history-open) {
+  --wash: radial-gradient(ellipse 260px 95px at 120px 24px, var(--glass) 18%, transparent);
+}
+body[data-style='painting']:not([data-scene='photo']) :is(#launcher-title, .chat-empty h2) {
+  text-shadow: 0 1px 14px var(--glass);
+}

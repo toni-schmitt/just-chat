@@ -9,6 +9,7 @@
     "src/preload/account-control-check.ts",
     "src/renderer/app.ts",
     "src/renderer/history.ts",
+    "src/renderer/painting/worker.ts",
     "test/*.test.ts"
   ],
   "project": ["src/**/*.ts", "scripts/**/*.ts", "test/**/*.ts"]

@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import * as z from 'zod';
 
 // Only passive layout data crosses from the private page into the chat.
 // Media, embedded documents and controls with richer input stay native.

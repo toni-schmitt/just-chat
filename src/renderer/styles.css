@@ -3,6 +3,21 @@
   src: local('Inter'), local('SF Pro Text'), local('Helvetica Neue');
 }
 
+:root {
+  --serif: 'Iowan Old Style', 'Palatino Linotype', 'Palatino', Georgia, serif;
+  --ink: var(--jc-ink);
+  --paper: light-dark(#fffaef, #18243b);
+  --water: var(--jc-water);
+  --on-water: var(--jc-on-water);
+  --field: var(--jc-field);
+  --glass: color-mix(in srgb, var(--field) 88%, transparent);
+  --line: var(--jc-line);
+  --tone: light-dark(#dcece3, #394968);
+  --focus: var(--water);
+  --tool-shadow: var(--jc-button-shadow);
+  --control-fill: color-mix(in srgb, var(--ink) 5%, var(--field));
+  --quiet: light-dark(#416159, #c0cfe6);
+}
 * {
   box-sizing: border-box;
 }
@@ -26,12 +41,11 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-button,
-input {
+:where(button, input, select) {
   font: inherit;
 }
 
-button {
+:where(button) {
   cursor: pointer;
   color: inherit;
 }
@@ -41,18 +55,158 @@ button:disabled {
   opacity: 0.5;
 }
 
-button {
+:where(button) {
   border: 0;
   background: none;
 }
 
 button,
-input {
+input,
+select {
   -webkit-app-region: no-drag;
 }
 
+/* One control surface for the window chrome, forms and chat actions. Only
+   paint the small controls. Filtering the moving landscape here is costly. */
+:where(
+  .shell-tool,
+  .setup-primary,
+  .setup-secondary,
+  .setup-back,
+  .text-button,
+  button.chat-link,
+  .composer-pill,
+  .change-provider,
+  .send-chat,
+  .activity-indicator,
+  .view-toggle,
+  .appearance-options,
+  #history-filter,
+  .saved-context select
+) {
+  border-radius: 999px;
+  border: 1px solid var(--tool-line, var(--line));
+  background: var(--tool-bg, var(--glass));
+  color: var(--ink);
+  box-shadow: var(--tool-shadow);
+  font-weight: 500;
+
+  &:where(button:not(.send-chat)) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 34px;
+    padding: 6px 13px;
+    font-size: 13px;
+    line-height: 1.35;
+  }
+
+  &:is(:enabled:hover:not([aria-disabled='true']), [aria-expanded='true']),
+  .reply-activity:is(:hover, [open]) &.activity-indicator {
+    background: var(--tool-hover, color-mix(in srgb, var(--field) 38%, var(--tone)));
+    border-color: color-mix(in srgb, var(--ink) 24%, transparent);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    &,
+    & :is(.view-toggle-option, label) {
+      /* Swap the ink and surface together when the system theme changes. */
+      transition: scale 140ms ease;
+    }
+    &:where(button):enabled:active:not([aria-disabled='true']),
+    & :is(.view-toggle-option, label):active,
+    .reply-activity summary:active &.activity-indicator {
+      scale: 0.965;
+    }
+  }
+}
+
+:is(.shell-primary, .setup-primary, .send-chat) {
+  --tool-bg: var(--water);
+  --tool-line: transparent;
+  --tool-hover: light-dark(#17493f, #ffdfc5);
+  color: var(--on-water);
+  font-weight: 550;
+}
+.view-toggle,
+.appearance-options {
+  align-items: stretch;
+  gap: 2px;
+  padding: 3px;
+  background: var(--tool-bg, var(--control-fill));
+}
+.view-toggle-option,
+.appearance-options label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  border-radius: 999px;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.view-toggle-option:hover,
+.appearance-options label:hover {
+  background: var(--tone);
+}
+.view-toggle-option[aria-pressed='true'],
+.appearance-options label:has(:checked) {
+  background: var(--water);
+  color: var(--on-water);
+  box-shadow: 0 1px 3px var(--shadow);
+}
+
+.select-field {
+  display: inline-block;
+  position: relative;
+}
+.select-field select {
+  appearance: none;
+  cursor: pointer;
+}
+.select-field svg {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  top: 50%;
+  right: 12px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+:is(.privacy-details, .saved-context, .saved-copy, .chat-boundary, .chat-sources) summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  list-style: none;
+  cursor: pointer;
+
+  &::before {
+    content: '';
+    flex: none;
+    width: 6px;
+    height: 6px;
+    margin-inline: 1px 2px;
+    border: solid currentColor;
+    border-width: 1.5px 1.5px 0 0;
+    transform: rotate(45deg);
+  }
+  details[open] > &::before {
+    transform: rotate(135deg);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    &::before {
+      transition: transform 150ms ease;
+    }
+  }
+}
+
 :focus-visible {
-  outline: 3px solid var(--focus);
+  outline: 2px solid var(--focus);
   outline-offset: 3px;
 }
 
@@ -84,12 +238,12 @@ kbd {
 }
 
 dialog {
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 14px;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 22px;
   padding: 28px;
   width: 390px;
-  background: var(--bg);
+  background: var(--field);
   box-shadow: 0 20px 90px var(--shadow);
 }
 
@@ -98,27 +252,27 @@ dialog::backdrop {
 }
 
 dialog h2 {
-  font:
-    normal 27px Georgia,
-    serif;
-  margin: 10px 0 24px;
+  font: 500 28px/1.16 var(--serif);
+  letter-spacing: -0.035em;
+  margin: 0 0 20px;
 }
 
 dialog label {
   display: block;
-  font-size: 11px;
-  color: var(--muted);
+  font-size: 13px;
+  color: var(--quiet);
+  font-weight: 550;
   margin-bottom: 9px;
 }
 
 dialog input {
-  color: var(--text);
+  color: var(--ink);
   width: 100%;
   padding: 10px 12px;
   border: 1px solid var(--field-border);
-  background: var(--surface);
-  border-radius: 7px;
-  font-size: 12px;
+  background: var(--paper);
+  border-radius: 12px;
+  font-size: 14px;
 }
 
 .dialog-actions {
@@ -131,27 +285,14 @@ dialog input {
 #claude-link-dialog {
   width: min(420px, calc(100% - 32px));
   padding: 24px;
-  background: var(--surface);
 }
 #claude-link-dialog h2 {
   margin: 0;
-  font:
-    600 20px/1.3 system-ui,
-    sans-serif;
 }
 #claude-sign-in p {
-  color: var(--muted);
+  color: var(--quiet);
   line-height: 1.5;
   margin: 8px 0 18px;
-}
-#claude-sign-in label {
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 550;
-}
-#claude-link {
-  background: var(--bg);
-  font-size: 14px;
 }
 #claude-sign-in #claude-link-error {
   color: var(--danger);

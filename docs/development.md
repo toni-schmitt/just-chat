@@ -37,12 +37,49 @@ Shared contracts and Zod schemas live in `src/shared/`, the Electron main proces
 `src/renderer/`. Build, launch, and packaging scripts live in `scripts/`. Tests and fixtures
 live in `test/`.
 
+## Refresh the landscape previews
+
+The picker and launch screen use small previews of the landscapes. Each painting preview
+comes from the animation's first frame. A transparent layer adds the same boats, plants,
+and reflections to the full-size painting while motion starts or when Reduce Motion is on.
+
+After changing a landscape or its first frame, install the WebP tool `cwebp` and run
+these commands from the project root.
+
+```sh
+npm run build
+npx --no-install electron design/export-landscapes.cjs
+```
+
+The exporter uses the bundled painting worker and prints a fresh directory under `.local/`.
+Review the six sunrise and dusk pairs in `cards/` and the six lossless layers in
+`painting/rest/`. Copy those two directories to their matching paths in `assets/stillwater/`.
+Run the desktop checks to verify theme switches and motion settings.
+
 ## Run the checks
 
 - `npm run check` builds `dist/`, type-checks all project references, and runs ESLint, Prettier, and Knip.
 - `npm test` runs the unit tests, including archive, storage, privacy, security, and IPC validation.
 - `npm run test:desktop` runs the desktop fixtures in a hidden window with an isolated profile.
   Add `-- --show-window` to watch. Screenshots and a report go to `.local/tooling/verification/`.
+
+### Startup and first clicks
+
+Measure a newly packaged app's first launch separately from later launches. The operating
+system and Electron can spend time starting the process before the app can draw its logo.
+The launch screen goes away when the shell has its state. Decoding the full landscape
+and starting the animation can finish after the controls appear.
+
+The desktop fixtures check these transitions without relying on fixed timing thresholds.
+
+- Select a provider and type while its private page opens. The draft stays local and Send
+  stays disabled until private mode and the provider's editor are ready. Escape returns
+  to the provider cards with the draft intact.
+- Open History while the archive scan is pending. The empty search window can start with
+  Home, but the first open triggers the scan. Closing and reopening shares that scan.
+  Saving a reply leaves other rows and keyboard focus in place.
+- Open History while a painting is starting. The artwork remains available as a still.
+  Closing History starts the animation or resumes the existing one.
 
 ## Check live provider accounts
 

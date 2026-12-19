@@ -171,6 +171,9 @@ export function createAdapter(
     }
     return undefined;
   };
+  // ChatGPT displays a textarea before the editor can accept a send. Keep
+  // guarding native gestures there, but never fill it from Unified chat.
+  const pendingEditor = 'textarea#pending-home-input';
   const composer = (): Element | undefined =>
     provider === GEMINI_ID
       ? firstMatching([
@@ -184,7 +187,7 @@ export function createAdapter(
         ])
       : all(
           provider === CHATGPT_ID
-            ? '#prompt-textarea, textarea[data-testid="prompt-textarea"], textarea#pending-home-input, form .ProseMirror[contenteditable="true"]'
+            ? `#prompt-textarea, textarea[data-testid="prompt-textarea"]:not(${pendingEditor}), form .ProseMirror[contenteditable="true"]`
             : provider === CLAUDE_ID
               ? '[contenteditable="true"][role="textbox"], .ProseMirror[contenteditable="true"], [data-testid="chat-input"][contenteditable="true"], fieldset textarea[placeholder]'
               : 'textarea[placeholder], [contenteditable="true"][role="textbox"], .ProseMirror[contenteditable="true"]',
@@ -3599,32 +3602,34 @@ export function createAdapter(
     if (!routeStillMatches()) {
       throw new Error('The conversation changed before your message was sent.');
     }
-    if (snapshot(false).stale) {
+    const initial = snapshot(false);
+    if (initial.stale) {
       throw new Error('The new conversation is still loading. Try sending again.');
     }
     // Allow controlled editors to commit the input and replace their voice/send controls.
     await new Promise(resolve => setTimeout(resolve, 50));
-    const controls = (): Element[] =>
-      all('button').filter(
-        button =>
-          chrome(button) &&
-          isSendEvent({ target: button }) &&
-          !isDisabledElement(button) &&
-          button.getAttribute('aria-disabled') !== 'true',
-      );
+    const enabled = (control: Element) =>
+      !isDisabledElement(control) && control.getAttribute('aria-disabled') !== 'true';
+    const startingChatGPT = provider === CHATGPT_ID && initial.messages.length === 0;
+    const chatNotReady = 'The private chat isn’t ready. Try sending again.';
+    const usualChecks = 20;
+    const maxChecks = startingChatGPT ? 80 : usualChecks;
     let button: Element | undefined;
     let input: Element | undefined;
-    for (let attempt = 0; attempt < 20; attempt++) {
+    let startupEditor: Element | undefined;
+    for (let attempt = 0; attempt < maxChecks; attempt++) {
       checkDeadline();
       if (!routeStillMatches()) {
         throw new Error('The conversation changed before your message was sent.');
       }
-      if (snapshot(false).stale) {
+      const current = snapshot(false);
+      if (current.stale || (startupEditor && current.messages.length)) {
         throw new Error('The new conversation is still loading. Try sending again.');
       }
       const limit = usageLimit();
       if (limit) throw new Error(limit);
       input = composer();
+      if (startupEditor && input !== startupEditor) throw new Error(chatNotReady);
       // Some rich editors interpret typed Markdown as formatting. Give the
       // editor one chance to accept plain text without using the clipboard.
       if (
@@ -3639,17 +3644,32 @@ export function createAdapter(
         await new Promise(resolve => setTimeout(resolve, 50));
         continue;
       }
-      const candidates = controls();
-      button =
-        candidates.find(candidate =>
-          Boolean(
-            input
-              ?.closest('form, input-area-v2, input-container, .input-area-container')
-              ?.contains(candidate),
-          ),
-        ) ?? (candidates.length === 1 ? candidates[0] : undefined);
+      const form = input?.closest('form, input-area-v2, input-container, .input-area-container');
+      const controls = all('button').filter(node => chrome(node) && isSendEvent({ target: node }));
+      const local = controls.filter(node => form?.contains(node));
+      button = local.find(enabled);
+      if (!button && !startupEditor && !(startingChatGPT && local.length)) {
+        const candidates = controls.filter(enabled);
+        if (candidates.length === 1) button = candidates[0];
+      }
       if (button && input && editorMatches(input, value)) break;
-      await new Promise(resolve => setTimeout(resolve, 50));
+      // On a fresh ChatGPT page the editor can accept text a few seconds
+      // before its own Send button turns on. Never reinsert the draft.
+      if (attempt + 1 >= usualChecks) {
+        if (
+          !startingChatGPT ||
+          button ||
+          !local.length ||
+          current.messages.length ||
+          !input ||
+          !editorMatches(input, value) ||
+          !privateState().verified ||
+          generating()
+        )
+          break;
+        startupEditor = input;
+      }
+      if (attempt + 1 < maxChecks) await new Promise(resolve => setTimeout(resolve, 50));
     }
     if (!routeStillMatches()) {
       throw new Error('The conversation changed before your message was sent.');
@@ -3660,7 +3680,7 @@ export function createAdapter(
     const finalLimit = usageLimit();
     if (finalLimit) throw new Error(finalLimit);
     if (!privateState().verified || generating() || !input || input !== composer()) {
-      throw new Error('The private chat isn’t ready. Try sending again.');
+      throw new Error(chatNotReady);
     }
     if (!editorMatches(input, value)) throw new Error(editorRefusal);
     if (!button)
@@ -3716,10 +3736,15 @@ export function createAdapter(
         event.key === 'Enter' &&
         !event.shiftKey &&
         !event.isComposing &&
-        Boolean(input && (target === input || input.contains(target)))
+        (Boolean(input && (target === input || input.contains(target))) ||
+          (provider === CHATGPT_ID && target.matches(pendingEditor)))
       );
     }
-    if (event.type === 'submit') return Boolean(input && target.contains(input));
+    if (event.type === 'submit')
+      return (
+        Boolean(input && target.contains(input)) ||
+        (provider === CHATGPT_ID && target.querySelector(pendingEditor) !== null)
+      );
     const button = target.closest('button');
     if (!button) return false;
     const testId = firstNonEmpty(
