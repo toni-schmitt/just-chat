@@ -3611,6 +3611,7 @@ export function createAdapter(
     const enabled = (control: Element) =>
       !isDisabledElement(control) && control.getAttribute('aria-disabled') !== 'true';
     const startingChatGPT = provider === CHATGPT_ID && initial.messages.length === 0;
+    const chatNotReady = 'The private chat isn’t ready. Try sending again.';
     const usualChecks = 20;
     const maxChecks = startingChatGPT ? 80 : usualChecks;
     let button: Element | undefined;
@@ -3628,7 +3629,7 @@ export function createAdapter(
       const limit = usageLimit();
       if (limit) throw new Error(limit);
       input = composer();
-      if (startupEditor && input !== startupEditor) throw new Error(editorRefusal);
+      if (startupEditor && input !== startupEditor) throw new Error(chatNotReady);
       // Some rich editors interpret typed Markdown as formatting. Give the
       // editor one chance to accept plain text without using the clipboard.
       if (
@@ -3679,7 +3680,7 @@ export function createAdapter(
     const finalLimit = usageLimit();
     if (finalLimit) throw new Error(finalLimit);
     if (!privateState().verified || generating() || !input || input !== composer()) {
-      throw new Error('The private chat isn’t ready. Try sending again.');
+      throw new Error(chatNotReady);
     }
     if (!editorMatches(input, value)) throw new Error(editorRefusal);
     if (!button)

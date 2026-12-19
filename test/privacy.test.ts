@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { parseHTML } from 'linkedom';
 import { alignSessionMessages, mergeSessionMessages, turnOffset } from '../src/desktop/archive.ts';
 import { requestDecision } from '../src/desktop/network-policy.ts';
@@ -1623,7 +1623,7 @@ void test('ChatGPT waits for the real editor while guarding native sends during 
   assert.ok(page.isSendEvent({ type: 'keydown', key: 'Enter', target: editor }));
 });
 
-void test('ChatGPT waits for its disabled Send button without resending or replacing later edits', async t => {
+function delayedSend(t: TestContext) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
   const { document, window } = parseHTML(`<html><body>
     <header><span>Temporary Chat</span></header>
@@ -1646,6 +1646,11 @@ void test('ChatGPT waits for its disabled Send button without resending or repla
       await Promise.resolve();
     }
   };
+  return { document, page, editor, button, sent, advance };
+}
+
+void test('ChatGPT waits for its disabled Send button without resending or replacing later edits', async t => {
+  const { document, page, editor, button, sent, advance } = delayedSend(t);
   const first = page.send('First question', Date.now() + 30000);
   await advance(1500);
   assert.deepEqual(sent, []);
@@ -1694,6 +1699,36 @@ void test('ChatGPT waits for its disabled Send button without resending or repla
   await advance(250);
   await unverified;
   assert.deepEqual(sent, ['First question']);
+});
+
+void test('ChatGPT reports a missing or replaced editor as unavailable during startup', async t => {
+  const { document, page, editor, button, sent, advance } = delayedSend(t);
+  const replaced = assert.rejects(
+    page.send('First question', Date.now() + 30000),
+    /private chat isn.t ready/,
+  );
+  await advance(1500);
+  const replacement = document.createElement('textarea');
+  replacement.id = editor.id;
+  replacement.value = editor.value;
+  editor.replaceWith(replacement);
+  button.disabled = false;
+  await advance(250);
+  await replaced;
+  assert.equal(replacement.value, 'First question');
+  assert.deepEqual(sent, []);
+
+  button.disabled = true;
+  const closed = assert.rejects(
+    page.send('Next question', Date.now() + 30000),
+    /private chat isn.t ready/,
+  );
+  await advance(1500);
+  document.querySelector('header')?.remove();
+  document.querySelector('form')?.remove();
+  await advance(250);
+  await closed;
+  assert.deepEqual(sent, []);
 });
 
 void test('ChatGPT can decorate each Markdown URL between plain text nodes', async () => {
