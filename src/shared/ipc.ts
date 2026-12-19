@@ -30,6 +30,7 @@ export const IPC_CHANNELS = {
   appProviderBounds: 'app:provider-bounds',
   appWidgetOffsets: 'app:widget-offsets',
   appFocusWidget: 'app:focus-widget',
+  appCanFocusWidget: 'app:can-focus-widget',
   appFocusProvider: 'app:focus-provider',
   appHistoryToggle: 'app:history-toggle',
   appHistoryVisibility: 'app:history-visibility',
@@ -384,6 +385,7 @@ export type VoidRendererEventChannel = typeof IPC_CHANNELS.appUnmountProvider;
 
 export const providerBoundsArgsSchema = z.tuple([z.string().min(1), boundsSchema]);
 const widgetKeySchema = z.string().min(1).max(256);
+export const canFocusWidgetSchema = z.boolean();
 export const widgetFocusArgsSchema = z.tuple([
   z.string().min(1),
   z.number().int().nonnegative(),
@@ -663,6 +665,7 @@ export const providerFileEndedPayloadSchema = z.string();
 export const providerWidgetLayoutArgsSchema = z.tuple([z.string(), widgetUpdateSchema]);
 export const providerResultHeightArgsSchema = z.tuple([z.string(), z.number()]);
 const providerReplyDataSchema = z.object({
+  canFocusWidget: canFocusWidgetSchema.optional(),
   options: z.array(z.unknown()).optional(),
   showSources: z.literal(true).optional(),
 });
@@ -687,6 +690,12 @@ export const providerFrameRequestArgsSchema = z.tuple([
 export const providerFrameConfirmArgsSchema = z.tuple([z.string(), z.string().max(60), z.string()]);
 
 export const providerCommandRequestSchema = z.discriminatedUnion('action', [
+  z.object({
+    id: z.string(),
+    action: z.literal('can-focus-widget'),
+    value: providerFocusWidgetSchema,
+    expiresAt: z.number(),
+  }),
   z.object({
     id: z.string(),
     action: z.literal('stop'),
@@ -843,5 +852,6 @@ export interface JustChatBridge {
   readonly setProviderBounds: (id: string, bounds: Bounds) => void;
   readonly setWidgetOffsets: (...args: z.infer<typeof widgetOffsetsArgsSchema>) => void;
   readonly focusWidget: (...args: z.infer<typeof widgetFocusArgsSchema>) => void;
+  readonly canFocusWidget: (...args: z.infer<typeof widgetFocusArgsSchema>) => Promise<boolean>;
   readonly focusProvider: () => void;
 }

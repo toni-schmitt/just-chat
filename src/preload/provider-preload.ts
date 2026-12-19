@@ -315,25 +315,31 @@ if (
       if (entry.liveHeight) positionFrame(resultKey, entry);
     }
   });
-  ipcRenderer.on(IPC_CHANNELS.providerFocusWidget, (_event, raw: unknown) => {
-    const parsed = providerFocusWidgetSchema.safeParse(raw);
-    if (!parsed.success || !offsets.has(parsed.data.key) || !adapter.privateState().verified)
-      return;
-    const { key, slot } = parsed.data;
+  function focusTarget(key: string, slot: string): EmbeddedFrameState | undefined {
+    if (!offsets.has(key) || !adapter.privateState().verified) return;
     const held = earlierFrames.get(key);
     const root = key === resultKey ? resultNode : held?.root;
     const entry =
       key === resultKey
         ? [...embeddedFrames.values()].find(frame => frame.slot === slot)
         : held?.entry;
-    if (root && entry?.liveHeight && entry.slot === slot && validPreview(root, entry)) {
-      document.documentElement.toggleAttribute('data-jc-widget-focus', true);
-      entry.node.focus({ preventScroll: true });
-      // Re-entering the same iframe can leave only its element focused.
-      const child = entry.node.contentWindow;
-      child?.focus();
-      child?.postMessage({ jcWidget: entry.token, focus: true }, '*');
-    }
+    if (root && entry?.liveHeight && entry.slot === slot && validPreview(root, entry)) return entry;
+    return undefined;
+  }
+
+  ipcRenderer.on(IPC_CHANNELS.providerFocusWidget, (_event, raw: unknown) => {
+    const parsed = providerFocusWidgetSchema.safeParse(raw);
+    if (!parsed.success) return;
+    const { key, slot } = parsed.data;
+    const entry = focusTarget(key, slot);
+    if (!entry) return;
+    document.documentElement.toggleAttribute('data-jc-widget-focus', true);
+    entry.node.focus({ preventScroll: true });
+    if (document.activeElement !== entry.node || !entry.node.isConnected) return;
+    // Re-entering the same iframe can leave only its element focused.
+    const child = entry.node.contentWindow;
+    child?.focus();
+    child?.postMessage({ jcWidget: entry.token, focus: true }, '*');
   });
   widgetIds.watchShadow = root => layoutWatch?.observe(root);
 
@@ -1321,6 +1327,12 @@ if (
       const parsed = providerCommandRequestSchema.safeParse(rawRequest);
       if (!parsed.success) return;
       const request = parsed.data;
+      if (request.action === 'can-focus-widget') {
+        const { key, slot } = request.value;
+        const canFocusWidget = Boolean(focusTarget(key, slot));
+        ipcRenderer.send(IPC_CHANNELS.providerReply, request.id, '', { canFocusWidget });
+        return;
+      }
       // The adapter may need to focus the provider's editor or its menus.
       if (request.action !== 'result')
         document.documentElement.removeAttribute('data-jc-widget-focus');

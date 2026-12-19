@@ -47,6 +47,7 @@ import {
   providerFileOpeningPayloadSchema,
   providerFileReadyArgsSchema,
   providerFlushedPayloadSchema,
+  providerFocusWidgetSchema,
   providerReplyArgsSchema,
   providerResultClosedPayloadSchema,
   providerResultHeightArgsSchema,
@@ -565,7 +566,7 @@ ipcMain.on(IPC_CHANNELS.appWidgetOffsets, (event, ...args: unknown[]) => {
   current.contents.send(IPC_CHANNELS.providerWidgetOffsets, offsets);
 });
 
-ipcMain.on(IPC_CHANNELS.appFocusWidget, (event, ...args: unknown[]) => {
+function widgetFocusRequest(event: IpcMainEvent | IpcMainInvokeEvent, args: unknown[]) {
   if (
     !isLocalSender(event) ||
     screen !== 'provider' ||
@@ -584,7 +585,22 @@ ipcMain.on(IPC_CHANNELS.appFocusWidget, (event, ...args: unknown[]) => {
     frame?.version !== version
   )
     return;
-  current.contents.send(IPC_CHANNELS.providerFocusWidget, { key, slot: frame.slot });
+  return { target: current, key, slot: frame.slot };
+}
+
+ipcMain.handle(IPC_CHANNELS.appCanFocusWidget, async (event, ...args: unknown[]) => {
+  const request = widgetFocusRequest(event, args);
+  if (!request) return false;
+  const { target, key, slot } = request;
+  const reply = await providerCommand(target, 'can-focus-widget', { key, slot });
+  return reply?.canFocusWidget === true && widgetFocusRequest(event, args)?.slot === slot;
+});
+
+ipcMain.on(IPC_CHANNELS.appFocusWidget, (event, ...args: unknown[]) => {
+  const request = widgetFocusRequest(event, args);
+  if (!request) return;
+  const { target, key, slot } = request;
+  target.contents.send(IPC_CHANNELS.providerFocusWidget, { key, slot });
 });
 
 ipcMain.on(IPC_CHANNELS.appFocusProvider, event => {
@@ -3501,6 +3517,9 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
   const expiresAt = Date.now() + commandWindow;
   let request: ProviderCommandRequest;
   switch (action) {
+    case 'can-focus-widget':
+      request = { id, action, value: providerFocusWidgetSchema.parse(rest[0]), expiresAt };
+      break;
     case 'stop': {
       const value = rest[0];
       if (

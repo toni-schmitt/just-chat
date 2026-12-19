@@ -16,6 +16,7 @@ import {
   providerFocusWidgetSchema,
   providerFrameConfirmArgsSchema,
   providerFrameRequestArgsSchema,
+  providerReplyArgsSchema,
   providerResultClosedPayloadSchema,
   providerResultHeightArgsSchema,
   providerSnapshotPayloadSchema,
@@ -259,8 +260,25 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
   }
   assert.ok(widgetFocusArgsSchema.safeParse(['chat', 2, 'first']).success);
   assert.ok(providerFocusWidgetSchema.safeParse({ key: 'first', slot: 'binding' }).success);
+  const checkFocus = {
+    id: 'check',
+    action: 'can-focus-widget',
+    value: { key: 'first', slot: 'binding' },
+    expiresAt: 123,
+  };
+  assert.ok(providerCommandRequestSchema.safeParse(checkFocus).success);
+  assert.ok(providerReplyArgsSchema.safeParse(['check', '', { canFocusWidget: false }]).success);
+  assert.equal(
+    providerReplyArgsSchema.safeParse(['check', '', { canFocusWidget: 'true' }]).success,
+    false,
+  );
   for (const slot of [undefined, '', 'x'.repeat(61), 42]) {
     assert.equal(providerFocusWidgetSchema.safeParse({ key: 'first', slot }).success, false);
+    assert.equal(
+      providerCommandRequestSchema.safeParse({ ...checkFocus, value: { key: 'first', slot } })
+        .success,
+      false,
+    );
   }
   for (const invalid of [
     ['', 2, 'first'],

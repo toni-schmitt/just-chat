@@ -631,22 +631,35 @@ function placeLivePreviews(
   return true;
 }
 
+function focusedReplyKey(): string {
+  return document.activeElement?.closest('.inline-result')?.getAttribute('data-key') ?? '';
+}
+
 // Keyboard focus belongs to the running frame. Selecting its reply again
 // would close the current answer before the provider can move focus.
-function focusRunningWidget(key: string): void {
+async function focusRunningWidget(key: string): Promise<void> {
   const view = state?.screen === 'provider' ? state.current : null;
   const frame = placement?.frames.find(item => item.key === key);
+  if (!view?.verified || view.sessionId !== measuredSession || view.panel !== 'inline' || !frame)
+    return;
+  const { sessionId } = view;
+  const { version } = frame;
+  const requester = document.activeElement;
+  // The slot can outlive a provider update. Leave focus on the reply until
+  // the provider confirms the same guide is still available.
+  const ready = await window.justChat.canFocusWidget(sessionId, version, key).catch(() => false);
   if (
-    !view?.verified ||
-    view.sessionId !== measuredSession ||
-    view.panel !== 'inline' ||
-    !frame ||
+    !ready ||
+    sessionId !== measuredSession ||
+    document.activeElement !== requester ||
+    focusedReplyKey() !== key ||
+    !placement?.frames.some(item => item.key === key && item.version === version) ||
     !guest ||
     guest.inert
   )
     return;
   guest.focus({ preventScroll: true });
-  window.justChat.focusWidget(view.sessionId, frame.version, key);
+  window.justChat.focusWidget(sessionId, version, key);
 }
 
 function measureProvider(): void {
@@ -712,7 +725,7 @@ function measureProvider(): void {
       covered ||
       !liveKeys.has(focusKey) ||
       unavailable.has(focusKey) ||
-      document.activeElement?.closest('.inline-result')?.getAttribute('data-key') !== focusKey)
+      focusedReplyKey() !== focusKey)
   )
     focusKey = '';
   // An old card can reserve its height while the provider finishes a turn.
@@ -869,7 +882,7 @@ function measureProvider(): void {
       // Deliver Enter to the newly placed frame before binding another reply.
       // A cached layout can still reserve space while its replacement loads.
       preferredAt = chatScroll.scrollTop;
-      focusRunningWidget(focusKey);
+      void focusRunningWidget(focusKey);
       focusKey = '';
     }
   }
@@ -948,7 +961,7 @@ chatScroll.addEventListener('activate-result', event => {
   // Leave focus on that slot until there is a visible guide to enter.
   const packet = widgetLayouts.get(key);
   if (packet?.layout?.liveFrameHeight && findWidgetHost(target)?.layoutPacket === packet) {
-    focusRunningWidget(key);
+    void focusRunningWidget(key);
     return;
   }
   focusKey = key;
