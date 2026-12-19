@@ -110,22 +110,29 @@ export async function checkPreviewKeyboard(
       guest.debugger.detach();
     }
   };
-  // Both documents remember a click on their last button. Send Tab as
-  // soon as the document receives focus, without waiting for a layout.
-  for (const [index, frame, key] of [
-    [0, first, 'Enter'],
-    [1, second, 'Space'],
-    [0, first, 'Space'],
+  // Both guides remember a click on their last button. Send Tab at each
+  // step of the handoff, even before the inner document receives focus.
+  const outer = first.parent;
+  assert.ok(outer);
+  for (const [index, frame, key, entry] of [
+    [0, first, 'Enter', guest.mainFrame],
+    [1, second, 'Space', second],
+    [0, first, 'Space', outer],
+    [1, second, 'Enter', guest.mainFrame],
+    [0, first, 'Enter', first],
   ] as const) {
     await evalVoid(
-      frame,
+      entry,
       `window.entered = new Promise(resolve => {
         const timer = setTimeout(() => resolve(false), 5000);
         window.addEventListener('focus', () => { clearTimeout(timer); resolve(true) }, { once: true });
       }); void 0`,
     );
     await focusReply(index, key);
-    assert.ok(await evalBool(frame, 'window.entered'), `${key} enters the requested guide`);
+    assert.ok(
+      await evalBool(entry, 'window.entered'),
+      `${key} starts entering the requested guide`,
+    );
     await tab();
     await until(
       () => evalBool(frame, `document.hasFocus() && document.activeElement === ${button}`),

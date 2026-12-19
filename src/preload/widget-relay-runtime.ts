@@ -1,4 +1,5 @@
 import { listenForWidget } from './widget-messages.ts';
+import { enterWidgetDocument } from './widget-focus.ts';
 
 // ChatGPT's generated HTTPS document can itself be a wrapper around one
 // opaque HTML document. Relay only the messages belonging to that single
@@ -28,16 +29,19 @@ export function installRelay(token: string, live: boolean): boolean {
       document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
       mutations.observe(document.body, { childList: true, subtree: true });
       frame.addEventListener('load', notify);
+      if (live) window.addEventListener('focus', enterWidgetDocument);
       frame.contentWindow?.postMessage({ jcWidget: token, refresh: true }, '*');
     },
     stop() {
       frame.contentWindow?.postMessage({ jcWidget: token, stop: true }, '*');
       frame.removeEventListener('load', notify);
+      window.removeEventListener('focus', enterWidgetDocument);
       mutations.disconnect();
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== sheet);
     },
     focus() {
-      if (!live || !frame.isConnected || !document.hasFocus()) return;
+      if (!live || !frame.isConnected || !document.hasFocus() || document.activeElement === frame)
+        return;
       frame.contentWindow?.focus();
       frame.contentWindow?.postMessage({ jcWidget: token, focus: true }, '*');
     },

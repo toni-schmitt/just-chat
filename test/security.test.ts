@@ -262,7 +262,7 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
   assert.ok(providerFocusWidgetSchema.safeParse({ key: 'first', slot: 'binding' }).success);
   const checkFocus = {
     id: 'check',
-    action: 'can-focus-widget',
+    action: 'prepare-widget-focus',
     value: { key: 'first', slot: 'binding' },
     expiresAt: 123,
   };

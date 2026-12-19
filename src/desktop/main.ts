@@ -588,11 +588,11 @@ function widgetFocusRequest(event: IpcMainEvent | IpcMainInvokeEvent, args: unkn
   return { target: current, key, slot: frame.slot };
 }
 
-ipcMain.handle(IPC_CHANNELS.appCanFocusWidget, async (event, ...args: unknown[]) => {
+ipcMain.handle(IPC_CHANNELS.appPrepareWidgetFocus, async (event, ...args: unknown[]) => {
   const request = widgetFocusRequest(event, args);
   if (!request) return false;
   const { target, key, slot } = request;
-  const reply = await providerCommand(target, 'can-focus-widget', { key, slot });
+  const reply = await providerCommand(target, 'prepare-widget-focus', { key, slot });
   return reply?.canFocusWidget === true && widgetFocusRequest(event, args)?.slot === slot;
 });
 
@@ -3517,7 +3517,7 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
   const expiresAt = Date.now() + commandWindow;
   let request: ProviderCommandRequest;
   switch (action) {
-    case 'can-focus-widget':
+    case 'prepare-widget-focus':
       request = { id, action, value: providerFocusWidgetSchema.parse(rest[0]), expiresAt };
       break;
     case 'stop': {

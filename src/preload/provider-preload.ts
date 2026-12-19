@@ -43,6 +43,7 @@ import {
   tryShowPopover,
 } from './dom-guards.ts';
 import { themeAnswer } from './provider-theme.ts';
+import { startTabAt } from './widget-focus.ts';
 import {
   activateWidgetControl,
   collectWidget,
@@ -315,6 +316,7 @@ if (
       if (entry.liveHeight) positionFrame(resultKey, entry);
     }
   });
+
   function focusTarget(key: string, slot: string): EmbeddedFrameState | undefined {
     if (!offsets.has(key) || !adapter.privateState().verified) return;
     const held = earlierFrames.get(key);
@@ -325,6 +327,15 @@ if (
         : held?.entry;
     if (root && entry?.liveHeight && entry.slot === slot && validPreview(root, entry)) return entry;
     return undefined;
+  }
+
+  // Select the frame in the inactive guest. Otherwise Chromium may send
+  // a fast Tab to the previous guide while the guest regains focus.
+  function prepareWidgetFocus(key: string, slot: string): boolean {
+    const entry = focusTarget(key, slot);
+    if (!entry || document.hasFocus()) return false;
+    entry.node.focus({ preventScroll: true });
+    return document.activeElement === entry.node && focusTarget(key, slot) === entry;
   }
 
   ipcRenderer.on(IPC_CHANNELS.providerFocusWidget, (_event, raw: unknown) => {
@@ -1287,6 +1298,26 @@ if (
       }
     }
     const state = adapter.privateState();
+    // Tab can reach the provider after the iframe is selected but before
+    // its document takes over. Let the browser tab into that frame.
+    if (
+      state.verified &&
+      event instanceof KeyboardEvent &&
+      event.isTrusted &&
+      event.key === 'Tab' &&
+      !event.shiftKey &&
+      document.documentElement.hasAttribute('data-jc-widget-focus')
+    ) {
+      const frame = document.activeElement;
+      if (
+        frame?.parentElement &&
+        isHTMLIFrameElement(frame) &&
+        frame.matches(':popover-open') &&
+        (embeddedFrames.get(frame)?.liveHeight ||
+          [...earlierFrames.values()].some(({ entry }) => entry.node === frame))
+      )
+        startTabAt(frame.parentElement);
+    }
     const eventLike =
       event instanceof KeyboardEvent
         ? {
@@ -1327,17 +1358,17 @@ if (
       const parsed = providerCommandRequestSchema.safeParse(rawRequest);
       if (!parsed.success) return;
       const request = parsed.data;
-      if (request.action === 'can-focus-widget') {
-        const { key, slot } = request.value;
-        const canFocusWidget = Boolean(focusTarget(key, slot));
-        ipcRenderer.send(IPC_CHANNELS.providerReply, request.id, '', { canFocusWidget });
-        return;
-      }
       // The adapter may need to focus the provider's editor or its menus.
-      if (request.action !== 'result')
+      if (request.action !== 'result' && request.action !== 'prepare-widget-focus')
         document.documentElement.removeAttribute('data-jc-widget-focus');
       try {
         switch (request.action) {
+          case 'prepare-widget-focus': {
+            const { key, slot } = request.value;
+            const canFocusWidget = prepareWidgetFocus(key, slot);
+            ipcRenderer.send(IPC_CHANNELS.providerReply, request.id, '', { canFocusWidget });
+            return;
+          }
           case 'stop':
             adapter.stop(request.value.key, request.expiresAt, request.value.expectedRouteKey);
             break;

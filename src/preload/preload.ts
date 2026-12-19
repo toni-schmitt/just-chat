@@ -70,8 +70,10 @@ const bridge: JustChatBridge = {
   focusWidget: (...args) => {
     ipcRenderer.send(IPC_CHANNELS.appFocusWidget, ...args);
   },
-  canFocusWidget: async (...args) =>
-    canFocusWidgetSchema.parse(await ipcRenderer.invoke(IPC_CHANNELS.appCanFocusWidget, ...args)),
+  prepareWidgetFocus: async (...args) =>
+    canFocusWidgetSchema.parse(
+      await ipcRenderer.invoke(IPC_CHANNELS.appPrepareWidgetFocus, ...args),
+    ),
   focusProvider: () => {
     ipcRenderer.send(IPC_CHANNELS.appFocusProvider);
   },

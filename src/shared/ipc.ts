@@ -30,7 +30,7 @@ export const IPC_CHANNELS = {
   appProviderBounds: 'app:provider-bounds',
   appWidgetOffsets: 'app:widget-offsets',
   appFocusWidget: 'app:focus-widget',
-  appCanFocusWidget: 'app:can-focus-widget',
+  appPrepareWidgetFocus: 'app:prepare-widget-focus',
   appFocusProvider: 'app:focus-provider',
   appHistoryToggle: 'app:history-toggle',
   appHistoryVisibility: 'app:history-visibility',
@@ -692,7 +692,7 @@ export const providerFrameConfirmArgsSchema = z.tuple([z.string(), z.string().ma
 export const providerCommandRequestSchema = z.discriminatedUnion('action', [
   z.object({
     id: z.string(),
-    action: z.literal('can-focus-widget'),
+    action: z.literal('prepare-widget-focus'),
     value: providerFocusWidgetSchema,
     expiresAt: z.number(),
   }),
@@ -852,6 +852,6 @@ export interface JustChatBridge {
   readonly setProviderBounds: (id: string, bounds: Bounds) => void;
   readonly setWidgetOffsets: (...args: z.infer<typeof widgetOffsetsArgsSchema>) => void;
   readonly focusWidget: (...args: z.infer<typeof widgetFocusArgsSchema>) => void;
-  readonly canFocusWidget: (...args: z.infer<typeof widgetFocusArgsSchema>) => Promise<boolean>;
+  readonly prepareWidgetFocus: (...args: z.infer<typeof widgetFocusArgsSchema>) => Promise<boolean>;
   readonly focusProvider: () => void;
 }
