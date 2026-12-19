@@ -61,11 +61,15 @@ function gestureGuide(provider: ProviderId): string {
   </svg></div>
   <output id="status">Left edge selected</output>
 </section>
-<button id="plain" style="background:transparent;color:#374151">
-  Help <span id="slate" style="color:#334155">topics</span>
-  <span id="badge" style="background:#e5e7eb;color:#111"><b id="count">3</b></span>
-</button>
-<div id="tabs"><button class="active">One</button><button>Two</button></div>
+<div style="background:white">
+  <div style="background:#eee;border-radius:8px">
+    <button id="plain" style="background:transparent;color:#374151">
+      Help <span id="slate" style="color:#334155">topics</span>
+      <span id="badge" style="background:#e5e7eb;color:#111"><b id="count">3</b></span>
+    </button>
+  </div>
+  <div id="tabs"><button class="active">One</button><button>Two</button></div>
+</div>
 <script>
   const tabs = document.querySelectorAll('#tabs button');
   for (const tab of tabs) tab.onclick = () => {

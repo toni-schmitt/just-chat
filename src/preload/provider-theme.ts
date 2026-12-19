@@ -117,9 +117,11 @@ export function createWidgetLabelReader(
     }
     const button = isWidgetArtwork(root, el) && el.closest(widgetButton);
     const bg = color(style.backgroundColor);
+    // The dark theme gives neutral panels a blue tint before we read the layout.
+    const paper = el.getAttribute('data-jc-paper');
     if (
       (style.backgroundImage && style.backgroundImage !== 'none') ||
-      (bg && (button || !bg.neutral))
+      (bg && (button || (!bg.neutral && paper !== 'page' && paper !== 'card')))
     ) {
       painted.add(el);
       return false;
