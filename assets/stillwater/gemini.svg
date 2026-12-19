@@ -1,0 +1,45 @@
+<?xml version="1.0"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 0 200 200">
+  <defs>
+    <linearGradient id="leaf" x2=".55" y2="1">
+      <stop stop-color="#91a86b"/>
+      <stop offset="1" stop-color="#30614b"/>
+    </linearGradient>
+    <path id="blade" d="M0 0Q-7-11-3-18Q-1-26 0-33Q3-26 5-16T0 0" fill="url(#leaf)"/>
+    <linearGradient id="lilac" x2=".3" y2="1">
+      <stop stop-color="#b79dd6"/>
+      <stop offset="1" stop-color="#73529e"/>
+    </linearGradient>
+    <g id="bell">
+      <path fill="url(#lilac)" d="M0 0Q-16-3-13-19Q-10-20-8-16Q-6-25 0-25Q6-22 5-18Q11-23 13-21Q16-5 0 0Z"/>
+      <path fill="#624483" d="M0 0Q-9-5-5-11L-3-7L0-17L4-8L8-10Q8-3 0 0"/>
+      <path d="M-1-3Q-3-10 0-18M-9-15L-6-10M9-17L6-12" stroke="#efe2fc" opacity=".6" fill="none"/>
+    </g>
+    <g id="lavender">
+      <path stroke="#496246" fill="none" stroke-width="1.6" d="M0 0C-4-55 0-105 0-150"/>
+      <use href="#blade" transform="translate(-2 -15) rotate(17) scale(.7 1.8)"/>
+      <use href="#blade" transform="translate(-2 -15) rotate(-22) scale(.74 1.6)"/>
+      <use href="#blade" transform="translate(-1 -44) rotate(-12) scale(.56 1.25)"/>
+      <use href="#bell" transform="translate(0 -137) rotate(4) scale(.58)"/>
+      <g id="florets">
+        <use href="#bell" transform="translate(0 -133) rotate(37) scale(0.55)"/>
+        <use href="#bell" transform="translate(0 -127.75) rotate(-38.6) scale(0.590)"/>
+        <use href="#bell" transform="translate(0 -122.5) rotate(40.2) scale(0.63)"/>
+        <use href="#bell" transform="translate(0 -117.25) rotate(-41.8) scale(0.67)"/>
+        <use href="#bell" transform="translate(0 -112) rotate(43.4) scale(0.710)"/>
+        <use href="#bell" transform="translate(0 -106.75) rotate(-45) scale(0.75)"/>
+        <use href="#bell" transform="translate(0 -101.5) rotate(46.6) scale(0.79)"/>
+        <use href="#bell" transform="translate(0 -96.25) rotate(-48.2) scale(0.830)"/>
+        <use href="#bell" transform="translate(0 -91) rotate(49.8) scale(0.870)"/>
+        <use href="#bell" transform="translate(0 -85.75) rotate(-51.4) scale(0.91)"/>
+        <use href="#bell" transform="translate(0 -80.5) rotate(53) scale(0.950)"/>
+        <use href="#bell" transform="translate(0 -75.25) rotate(-54.6) scale(0.99)"/>
+        <use href="#bell" transform="translate(0 -70) rotate(56.2) scale(1.03)"/>
+      </g>
+    </g>
+  </defs>
+  <use href="#lavender" transform="translate(101 210) rotate(-6) scale(1.14 1.26)"/>
+  <use href="#lavender" transform="translate(91 215) rotate(18) scale(1.1)"/>
+  <use href="#lavender" transform="translate(89 218) rotate(-28) scale(.92)"/>
+  <use href="#lavender" transform="translate(108 222) rotate(33) scale(.8)"/>
+</svg>

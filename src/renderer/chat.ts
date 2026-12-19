@@ -1,3 +1,4 @@
+import { setAttribute, setText } from './dom.ts';
 import { messageText } from '../shared/message-text.ts';
 import { answerTags, sourceURL, type AnswerFormatNode } from '../shared/answer-format.ts';
 import { continuationLabel, draftLimit, savedContext } from '../shared/continuation.ts';
@@ -13,6 +14,8 @@ import {
 } from '../shared/models.ts';
 import { type ProviderConfig } from '../shared/providers.ts';
 import { languageNotice } from '../shared/strings.ts';
+
+const editorStartupMs = 6000;
 
 function replyIssue(chat: CurrentSessionState): string {
   if (chat.crashed) return 'The website stopped responding. Choose Reload website to continue.';
@@ -296,13 +299,22 @@ export function chatPage(): string {
     <span class="chat-sr" id="reply-state" role="status"></span>
     <div class="chat-bottom"><p id="chat-status" role="status"></p><button type="button" class="chat-link" id="edit-missing" hidden>Edit message</button><button type="button" class="chat-link" id="recover-chat" hidden>Open website</button>
     <div class="saved-context" hidden>
-      <label>Include saved messages <select id="context-count" aria-describedby="context-note"></select></label>
+      <label>Include saved messages <span class="select-field"><select id="context-count" aria-describedby="context-note"></select>${chevronIconSVG}</span></label>
       <span id="context-note"></span>
       <details hidden><summary>Review text added before your message</summary><pre class="saved-preview" tabindex="0"></pre></details>
     </div>
     <p id="draft-limit" role="status"></p>
     <div class="composer-menu" role="menu" hidden></div>
-    <form class="chat-composer"><textarea id="chat-draft" rows="2" aria-label="Message" aria-describedby="chat-status draft-limit"></textarea><div class="composer-bar"><button class="send-chat" type="submit" aria-label="Send message" title="Send message">↑</button><div class="composer-controls" hidden></div></div></form></div>
+    <div class="chat-empty"><h2>What’s on your mind?</h2>
+      <img class="botany" alt="">
+    </div>
+    <form class="chat-composer"><textarea id="chat-draft" rows="2" aria-label="Message" aria-describedby="chat-status draft-limit"></textarea><div class="composer-bar"><button class="send-chat" type="submit" aria-label="Send message" title="Send message"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M5 11l7-7 7 7"/></svg></button>
+      <button type="button" class="change-provider" data-action="change-provider" title="Change provider (Esc)">
+        <img class="provider-icon" alt="" width="20" height="20"><span></span>${chevronIconSVG}
+      </button>
+      <div class="composer-controls" hidden></div></div></form>
+      <div class="draft-privacy"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z"/><path d="m8 12 3 3 5-6"/></svg><span></span></div>
+    </div>
     </section>`;
 }
 
@@ -325,6 +337,9 @@ interface SlotRebindState {
 }
 
 export interface ChatController {
+  canSwitch(): boolean;
+  firstDraft(): string;
+  restoreFirstDraft(value: string): void;
   dismissMenu(): void;
   update(chatState: CurrentSessionState, currentProvider: ProviderConfig): void;
   hide(): void;
@@ -405,6 +420,7 @@ export function createChat(
     provider: ProviderConfig,
     busy: boolean,
     problem: ChatProblem | null,
+    opening: boolean,
   ) => void,
 ): ChatController {
   let draft = '';
@@ -416,16 +432,22 @@ export function createChat(
   let chat: CurrentSessionState | null = null;
   let provider: ProviderConfig | null = null;
   let mounted: HTMLElement | null = null;
-  let rendered: (string | null)[] = [];
+  let rendered: ({
+    message: ChatMessage;
+    key: string | undefined;
+    format: string | undefined;
+  } | null)[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let lastTurn = '';
+  let lastTurn: { count: number; content: string | undefined } | undefined;
   let recoveryText = '';
   let wasGenerating = false;
   let waitingAt = 0;
   let recheckUntil = 0;
+  let reload: { deadline?: number } | null = null;
   let displayedControls: ComposerControl[] = [];
   let composerMissingAt = 0;
   let visible = false;
+  let composing = false;
   let restored = '';
   let failedText = '';
   let editedMissing = '';
@@ -627,7 +649,12 @@ export function createChat(
     const maxLeft = Math.max(0, bRect.width - 260);
     const left = Math.min(maxLeft, Math.max(0, tRect.left - bRect.left));
     menu.style.left = `${String(left)}px`;
-    menu.style.bottom = `${String(Math.max(48, Math.round(bRect.bottom - tRect.top + 8)))}px`;
+    const below = tRect.top < 290 && innerHeight - tRect.bottom > tRect.top;
+    menu.style.top = below ? `${String(tRect.bottom - bRect.top + 8)}px` : 'auto';
+    menu.style.bottom = below
+      ? 'auto'
+      : `${String(Math.max(48, Math.round(bRect.bottom - tRect.top + 8)))}px`;
+    menu.style.maxHeight = `${String(Math.min(280, (below ? innerHeight - tRect.bottom : tRect.top) - 16))}px`;
   }
 
   function paintMenuOptions(
@@ -807,7 +834,7 @@ export function createChat(
     // An offline notice can hide reply progress while the provider is still
     // generating. Keep the button focusable and its last label until the reply ends.
     const replying = !chat.overlay && (writing || pending || chat.sending || chat.generating);
-    if (!replying || chat.controls.some(item => item.kind === 'model')) {
+    if (!reload && (!replying || chat.controls.some(item => item.kind === 'model'))) {
       displayedControls = chat.controls;
     }
     const list: ComposerControl[] = displayedControls.length
@@ -884,6 +911,9 @@ export function createChat(
 
   function update(chatState: CurrentSessionState, currentProvider: ProviderConfig): void {
     if (!visible) return;
+    // A reloaded document can finish loading before its private mode indicator
+    // appears. Keep the existing controls mounted but locked during that gap.
+    if (chatState.loading && chat?.verified && chat.sessionId === chatState.sessionId) reload = {};
     chat = chatState;
     provider = currentProvider;
     const root = document.querySelector('.unified-chat');
@@ -908,6 +938,15 @@ export function createChat(
       rendered = [];
       scroll.scrollTop = 0;
       sessionId = chat.sessionId;
+      const flower = root.querySelector('.chat-empty .botany');
+      const picker = form.querySelector('.change-provider');
+      const logo = picker?.querySelector('img');
+      const name = picker?.querySelector('span');
+      if (flower instanceof HTMLImageElement)
+        flower.src = `../../assets/stillwater/${provider.id}.svg`;
+      if (logo) logo.src = `../../assets/providers/${provider.id}.png`;
+      if (name) name.textContent = provider.name;
+      picker?.setAttribute('aria-label', `Change provider, currently ${provider.name}`);
       if (!recoveryText || recoveryText !== chat.missingMessage) {
         draft = '';
         editedMissing = '';
@@ -915,10 +954,11 @@ export function createChat(
       pending = false;
       contextCount = 0;
       preview = '';
-      lastTurn = '';
+      lastTurn = undefined;
       wasGenerating = false;
       waitingAt = 0;
       recheckUntil = 0;
+      reload = null;
       displayedControls = [];
       composerMissingAt = 0;
       echo = null;
@@ -1157,28 +1197,45 @@ export function createChat(
     if (chat.messages.length > echoIndex || chat.missingMessage || chat.deliveryIssue) echo = null;
     const displayed = echo ? [...chat.messages, echo] : chat.messages;
     if (!displayed.length) {
-      if (!thread.querySelector('.chat-empty')) {
-        turns.length = 0;
-        const empty = createEl('div', 'chat-empty');
-        const mark = createEl('div', 'chat-emblem');
-        mark.setAttribute('aria-hidden', 'true');
-        empty.append(mark, createEl('h2', '', `Chat with ${provider.name}`));
-        thread.replaceChildren(empty);
-        rendered = [];
-      }
+      if (thread.childElementCount) thread.replaceChildren();
+      turns.length = 0;
+      rendered = [];
     } else {
-      thread.querySelector('.chat-empty')?.remove();
       const activeChat = chat;
       const activeProvider = provider;
       displayed.forEach((message, i) => {
         const key = activeChat.liveKeys[i];
-        const signature = JSON.stringify([message, key]);
-        if (rendered[i] === signature) return;
+        const prior = rendered[i];
+        const old = prior?.message;
+        const format =
+          message.role === 'assistant' && message.format
+            ? JSON.stringify(message.format)
+            : undefined;
+        const sameActions =
+          prior &&
+          prior.key === key &&
+          old?.role === 'assistant' &&
+          message.role === 'assistant' &&
+          old.hasLiveResult === message.hasLiveResult;
+        // Compare long plain messages directly instead of serializing the
+        // entire conversation for each incoming word.
+        if (
+          prior &&
+          prior.key === key &&
+          old?.content === message.content &&
+          ((old.role === 'user' &&
+            message.role === 'user' &&
+            old.includedMessages === message.includedMessages) ||
+            (sameActions && prior.format === format && old.incomplete === message.incomplete))
+        )
+          return;
         contentChanged = true;
         const turn = createEl('article', `chat-turn ${message.role}`);
         turn.setAttribute('aria-label', message.role === 'user' ? 'You' : 'Reply');
         const body = answerBody(message, invoke);
-        const actions = createEl('div', 'answer-actions');
+        const previous = turns[i];
+        const retainedActions = sameActions ? previous?.querySelector('.answer-actions') : null;
+        const actions = retainedActions ?? createEl('div', 'answer-actions');
         const hasLiveResult = message.role === 'assistant' && message.hasLiveResult === true;
         if (hasLiveResult && key) {
           const slot = createEl('div', 'inline-result');
@@ -1200,7 +1257,7 @@ export function createChat(
           turn.append(slot);
         } else {
           turn.append(body);
-          if (hasLiveResult && i < activeChat.baselineCount) {
+          if (!retainedActions && hasLiveResult && i < activeChat.baselineCount) {
             actions.append(
               createEl(
                 'span',
@@ -1210,7 +1267,7 @@ export function createChat(
             );
           }
         }
-        if (key && message.role === 'assistant') {
+        if (!retainedActions && key && message.role === 'assistant') {
           const original = createEl('button', 'chat-link', 'View original answer');
           original.classList.toggle('partial-original', hasLiveResult);
           original.onclick = () => {
@@ -1218,11 +1275,15 @@ export function createChat(
           };
           actions.append(original);
         }
-        if (message.role === 'assistant') {
-          actions.append(copyButton('Copy answer', () => messageText(message)));
+        if (!retainedActions && message.role === 'assistant') {
+          actions.append(
+            copyButton('Copy answer', () => {
+              const latest = chat?.messages[i];
+              return latest ? messageText(latest) : '';
+            }),
+          );
           turn.append(actions);
         }
-        const previous = turns[i];
         if (previous?.className === turn.className) {
           const oldSlot = previous.querySelector('.inline-result');
           const newSlot = turn.querySelector('.inline-result');
@@ -1269,9 +1330,9 @@ export function createChat(
               oldSlotHtml.dataset['key'] = key;
             }
             if (oldBody) patchBody(oldBody, body);
-            const existing = previous.querySelector('.answer-actions');
-            if (existing) existing.replaceWith(actions);
+            if (!retainedActions) previous.querySelector('.answer-actions')?.replaceWith(actions);
           } else {
+            if (retainedActions) turn.append(retainedActions);
             previous.replaceChildren(...turn.childNodes);
           }
         } else {
@@ -1291,7 +1352,7 @@ export function createChat(
           } else thread.append(turn);
           turns[i] = turn;
         }
-        rendered[i] = signature;
+        rendered[i] = { message, key, format };
       });
       for (const turn of turns.splice(displayed.length)) turn.remove();
       rendered.length = displayed.length;
@@ -1305,32 +1366,57 @@ export function createChat(
       };
     }
     const chatBottom = root.querySelector('.chat-bottom');
-    if (chatBottom instanceof HTMLElement) chatBottom.hidden = separate;
-    thread.hidden = separate;
+    if (chatBottom instanceof HTMLElement) chatBottom.toggleAttribute('hidden', separate);
+    thread.toggleAttribute('hidden', separate);
     scroll.classList.toggle('panel-open', separate);
     const livePanel = root.querySelector('.live-panel');
     if (livePanel instanceof HTMLElement) {
-      livePanel.hidden = !separate;
-      livePanel.dataset['mode'] = chat.panel;
+      livePanel.toggleAttribute('hidden', !separate);
+      setAttribute(livePanel, 'data-mode', chat.panel);
       const panelHeader = livePanel.querySelector('header');
-      if (panelHeader instanceof HTMLElement) panelHeader.hidden = chat.panel === 'original';
+      if (panelHeader instanceof HTMLElement)
+        panelHeader.toggleAttribute('hidden', chat.panel === 'original');
     }
     const panelTitle = root.querySelector('#panel-title');
     if (panelTitle) {
-      panelTitle.textContent =
+      setText(
+        panelTitle,
         chat.panel === 'recovery' || chat.panel === 'original'
           ? `${provider.name} website`
-          : chat.fileTitle || 'Original answer';
+          : chat.fileTitle || 'Original answer',
+      );
     }
     const problem = chatProblem(chat, provider.name);
-    const emptyEl = thread.querySelector('.chat-empty');
-    if (emptyEl instanceof HTMLElement) {
-      emptyEl.hidden = Boolean(pending || chat.sending || chat.missingMessage);
+    composing =
+      !separate &&
+      !displayed.length &&
+      !chat.baselineCount &&
+      !pending &&
+      !chat.sending &&
+      !chat.generating &&
+      !chat.missingMessage &&
+      !chat.deliveryIssue &&
+      !chat.replyStatus;
+    root.classList.toggle('composing', composing);
+    const privacy = root.querySelector('.draft-privacy span');
+    if (privacy && composing) {
+      const label =
+        chat.verified && !problem && !chat.loading
+          ? `${provider.privateName} chat · Saved on this ${window.justChat.platform === 'darwin' ? 'Mac' : 'computer'}`
+          : '';
+      if (privacy.textContent !== label) privacy.textContent = label;
     }
 
     const last = chat.messages.length > chat.baselineCount ? chat.messages.at(-1) : undefined;
-    const signature = JSON.stringify([chat.count, last?.content]);
     const now = Date.now();
+    if (chat.verified || problem || chat.crashed) reload = null;
+    else if (reload && !chat.loading) {
+      // The old editor can still report ready after navigation. Wait for
+      // private mode itself, or show an explicit provider problem immediately.
+      reload.deadline ??= now + editorStartupMs;
+      if (now >= reload.deadline) reload = null;
+    }
+    const opening = chat.loading || Boolean(reload);
     // The provider may replace both the privacy indicator and the stop button
     // together. Bridge that gap for display only, even late in a reply.
     if (
@@ -1344,8 +1430,8 @@ export function createChat(
       recheckUntil ||= now + 2500;
     } else recheckUntil = 0;
     const checkingSend = now < recheckUntil;
-    if (signature !== lastTurn) {
-      lastTurn = signature;
+    if (lastTurn?.count !== chat.count || lastTurn.content !== last?.content) {
+      lastTurn = { count: chat.count, content: last?.content };
       waitingAt = last?.role === 'user' ? now : 0;
     }
     if (!checkingSend) wasGenerating = chat.generating;
@@ -1365,12 +1451,14 @@ export function createChat(
       !limited &&
       (checkingSend ||
         (chat.verified && (pending || chat.sending || chat.generating || (waiting && !stalled))));
-    showSessionStatus(chat, provider, busy, problem);
+    showSessionStatus(chat, provider, busy, problem, opening);
     const missingComposerIdle =
       chat.verified && !chat.composerReady && !chat.loading && !busy && !checkingSend;
     if (missingComposerIdle) composerMissingAt ||= now;
     else composerMissingAt = 0;
-    const composerLost = Boolean(composerMissingAt && now >= composerMissingAt + 1500);
+    const composerDeadline =
+      composerMissingAt + (chat.count === chat.baselineCount ? editorStartupMs : 1500);
+    const composerLost = Boolean(composerMissingAt && now >= composerDeadline);
     const interruptedWhileActive = chat.replyStatus === 'interrupted' && chat.generating;
     const recoverEl = root.querySelector('#recover-chat');
     if (recoverEl instanceof HTMLButtonElement) {
@@ -1379,35 +1467,42 @@ export function createChat(
           ? 'reload'
           : problem?.action;
       if (action === 'reload') {
-        recoverEl.textContent = 'Reload website';
-        recoverEl.dataset['action'] = 'reload';
+        setText(recoverEl, 'Reload website');
+        setAttribute(recoverEl, 'data-action', 'reload');
         recoverEl.onclick = null;
       } else {
         const mode = action ?? 'recovery';
-        recoverEl.textContent =
+        setText(
+          recoverEl,
           mode === 'original'
             ? 'Open Original view'
-            : (problem?.recoveryLabel ?? problem?.badge ?? 'Open website');
+            : (problem?.recoveryLabel ?? problem?.badge ?? 'Open website'),
+        );
         delete recoverEl.dataset['action'];
         recoverEl.onclick = () => {
           void panel(mode);
         };
       }
-      recoverEl.hidden =
+      recoverEl.toggleAttribute(
+        'hidden',
         separate ||
-        action === null ||
-        (!action && (chat.loading || checkingSend || (chat.verified && !composerLost)));
+          action === null ||
+          (!action && (opening || checkingSend || (chat.verified && !composerLost))),
+      );
     }
     const typing = !separate && busy;
     if (!busy && !chat.generating) startedAt = 0;
     const stopEl = root.querySelector('#stop-reply');
     if (stopEl instanceof HTMLElement)
-      stopEl.hidden = separate || !chat.stopKey || (!typing && !interruptedWhileActive);
+      stopEl.toggleAttribute(
+        'hidden',
+        separate || !chat.stopKey || (!typing && !interruptedWhileActive),
+      );
     const activity = updateActivity(thread, turns, displayed, busy);
     const dots = root.querySelector('.typing-row');
     const announcement = root.querySelector('#reply-state');
     if (dots instanceof HTMLElement) {
-      dots.hidden = !typing;
+      dots.toggleAttribute('hidden', !typing);
       updateReplyClock(dots.querySelector('.reply-timer'), typing);
     }
     const progress = wasGenerating ? 'Writing a reply' : 'Waiting for a reply';
@@ -1433,8 +1528,9 @@ export function createChat(
     clearTimeout(timer);
     const deadlines = [
       recheckUntil,
+      reload?.deadline ?? 0,
       waiting && !stalled ? waitingAt + 90000 : 0,
-      composerMissingAt && !composerLost ? composerMissingAt + 1500 : 0,
+      composerMissingAt && !composerLost ? composerDeadline : 0,
     ].filter(d => d > now);
     if (deadlines.length) {
       timer = setTimeout(
@@ -1448,7 +1544,7 @@ export function createChat(
     const missing = Boolean(recoveryText && recoveryText !== editedMissing);
     const editMissingEl = root.querySelector('#edit-missing');
     if (editMissingEl instanceof HTMLElement)
-      editMissingEl.hidden = interruptedWhileActive || (!missing && !failedText);
+      editMissingEl.toggleAttribute('hidden', interruptedWhileActive || (!missing && !failedText));
     const statusText =
       (chat.crashed ? issue : problem?.message) ??
       (chat.deliveryIssue ||
@@ -1458,7 +1554,7 @@ export function createChat(
           ? chat.usageLimit
           : missing && !stalled
             ? 'Your message hasn’t appeared in this chat yet.'
-            : chat.loading
+            : opening
               ? 'Opening private chat…'
               : !chat.verified && !checkingSend
                 ? 'Choose “Open website” to check private mode.'
@@ -1471,13 +1567,16 @@ export function createChat(
                       : ''));
     const statusEl = root.querySelector('#chat-status');
     if (statusEl instanceof HTMLElement) {
-      statusEl.textContent = statusText || controlNotice;
-      statusEl.dataset['tone'] =
+      setText(statusEl, statusText || controlNotice);
+      setAttribute(
+        statusEl,
+        'data-tone',
         chat.usageLimit && (statusText === chat.usageLimit || statusText === chat.deliveryIssue)
           ? 'limit'
-          : '';
+          : '',
+      );
     }
-    input.placeholder = `Message ${provider.name}…`;
+    setAttribute(input, 'placeholder', `Message ${provider.name}…`);
     if (input.value !== draft) input.value = draft;
     renderControls(root, separate);
     updateContext(root, chat, currentProvider);
@@ -1521,11 +1620,14 @@ export function createChat(
     if (!(scope instanceof HTMLElement) || !select || !details || !text || !note) return;
     const total = session.baselineCount;
     const retryContinuation = session.retryKind === 'continuation';
-    scope.hidden = session.crashed || !total || (session.count > total && !retryContinuation);
+    scope.toggleAttribute(
+      'hidden',
+      session.crashed || !total || (session.count > total && !retryContinuation),
+    );
     if (scope.hidden) {
       contextCount = 0;
       preview = '';
-      text.textContent = '';
+      setText(text, '');
       details.open = false;
       return;
     }
@@ -1553,7 +1655,7 @@ export function createChat(
     }
     select.value = String(contextCount);
     select.disabled = pending || session.sending;
-    details.hidden = !contextCount;
+    details.toggleAttribute('hidden', !contextCount);
     if (text.textContent !== preview) text.textContent = preview;
     note.textContent = contextCount
       ? 'Only the text shown here is included. Files and interactive controls are left out.'
@@ -1563,7 +1665,7 @@ export function createChat(
   function syncSend(): void {
     if (!mounted || !chat) return;
     const editMissingEl = mounted.querySelector('#edit-missing');
-    if (editMissingEl) editMissingEl.textContent = draft ? 'Copy message' : 'Edit message';
+    if (editMissingEl) setText(editMissingEl, draft ? 'Copy message' : 'Edit message');
     const replacing =
       chat.retryKind === 'continuation' ||
       (chat.retryKind === 'message' && draft === chat.missingMessage);
@@ -1572,21 +1674,32 @@ export function createChat(
     if (warning && warning.textContent !== issue) warning.textContent = issue;
     const sendBtn = mounted.querySelector('.send-chat');
     if (sendBtn instanceof HTMLButtonElement) {
-      sendBtn.disabled =
+      sendBtn.toggleAttribute(
+        'disabled',
         controlBusy ||
-        pending ||
-        writing ||
-        chat.sending ||
-        chat.generating ||
-        !providerReady(chat) ||
-        !chat.composerReady ||
-        Boolean(issue) ||
-        !draft.trim() ||
-        isSeparatePanel(chat.panel);
+          pending ||
+          writing ||
+          chat.sending ||
+          chat.generating ||
+          !providerReady(chat) ||
+          !chat.composerReady ||
+          Boolean(issue) ||
+          !draft.trim() ||
+          isSeparatePanel(chat.panel),
+      );
     }
   }
 
+  function isFirstDraft(): boolean {
+    return composing && !pending && !failedText;
+  }
+
   return {
+    canSwitch: () => visible && isFirstDraft() && !openMenu,
+    firstDraft: () => (isFirstDraft() ? draft : ''),
+    restoreFirstDraft(value) {
+      if (visible && isFirstDraft() && !draft) restore(value);
+    },
     dismissMenu: closeControlMenu,
     update(chatState, currentProvider) {
       visible = true;

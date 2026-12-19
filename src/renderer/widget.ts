@@ -147,16 +147,18 @@ export function paintWidget(
       [data-standard-prose] summary{font-weight:550!important;color:var(--text)!important}
       .jc-citation{display:inline-flex!important;align-items:center!important;gap:3px!important;background:var(--still-wash)!important;color:var(--still-ink)!important;border-radius:6px!important;padding:1px 6px!important;font-size:.82em!important;font-weight:500!important;line-height:1.45!important;text-decoration:none!important;border:0!important}
       .jc-citation:hover{filter:brightness(.94)}
-      .reply-links{width:min(420px,90vw);max-height:70vh;padding:18px;border:1px solid var(--border);border-radius:12px;background:var(--still-surface);color:var(--text);box-shadow:0 12px 40px var(--shadow);font:14px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
+      .reply-links{width:min(420px,90vw);max-height:70vh;padding:18px;border:1px solid var(--border);border-radius:18px;background:var(--field);color:var(--ink);box-shadow:0 12px 40px var(--shadow);font:14px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
       .reply-links::backdrop{background:var(--backdrop)}
       .reply-links a{display:block;color:var(--still-ink);padding-block:6px}
-      .reply-links button{display:block;margin:12px 0 0 auto;padding:6px 12px;border:1px solid var(--border);border-radius:7px;background:var(--surface);color:var(--text)}
+      .reply-links button{display:block;margin:12px 0 0 auto;padding:6px 12px}
+      .reply-links button,.jc-copy-btn,.jc-diagram-btn,.diagram-btn,.diagram-zoom{border:1px solid var(--line);border-radius:999px;background:var(--field);color:var(--ink);box-shadow:var(--tool-shadow);font:500 12px/1.35 System,-apple-system,sans-serif}
+      .jc-copy-btn,.jc-diagram-btn,.diagram-btn,.diagram-zoom{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:28px;padding:3px 9px;white-space:nowrap}
+      .jc-diagram-btn{background:transparent;border-color:transparent;box-shadow:none}
+      :is(.reply-links button,.jc-copy-btn,.jc-diagram-btn,.diagram-btn):enabled:hover{background:var(--tone)}
+      [data-jc-diagram-bar] .jc-diagram-btn[data-jc-active]{background:var(--water)!important;color:var(--on-water)!important;border-color:transparent!important;box-shadow:var(--tool-shadow)!important}
       .jc-code{border:1px solid var(--border);border-radius:10px;overflow:hidden;margin:12px 0;background:var(--surface)}
       .jc-code-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;background:var(--subtle);border-bottom:1px solid var(--border);font:500 12px/1.4 System,-apple-system,sans-serif;color:var(--muted)}
       .jc-code-lang{text-transform:lowercase;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-      .jc-copy-btn,.jc-diagram-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:26px;padding:3px 8px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--muted);font:500 12px/1.3 System,-apple-system,sans-serif;white-space:nowrap;transition:background-color 110ms ease,color 110ms ease,border-color 110ms ease}
-      .jc-copy-btn:hover,.jc-diagram-btn:hover{background:var(--hover);color:var(--text)}
-      .jc-diagram-btn[data-jc-active]{background:var(--surface)!important;color:var(--accent)!important;border-color:var(--border)!important;box-shadow:0 1px 2px var(--shadow)!important}
       .jc-code>pre{margin:0!important;padding:12px 14px!important;overflow-x:auto!important;background:transparent!important;border:0!important;border-radius:0!important;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace!important;color:var(--text)!important;white-space:pre!important}
       .jc-code>pre>code{background:transparent!important;border:0!important;padding:0!important;font:inherit!important;color:inherit!important}
       [data-jc-table-wrap]{width:100%!important;max-width:100%!important;overflow-x:auto!important;overflow-y:visible!important}
@@ -171,14 +173,13 @@ export function paintWidget(
       [data-jc-diagram-bar] :is(div,span):not(.jc-diagram-btn *),[data-jc-diagram-bar] :is(div,span)[data-jc-paper]{width:auto!important;max-width:none!important;min-width:0!important;overflow:visible!important;display:inline-flex!important;align-items:center!important;gap:4px!important;background:transparent!important;border:0!important;box-shadow:none!important;padding:0!important}
       [data-jc-diagram-bar] svg:not(.jc-icon){display:none!important}
       [data-jc-diagram-bar] :not(.jc-diagram-btn):not(.jc-diagram-btn *){color:var(--muted)!important;background:transparent!important}
-      [data-jc-diagram-bar] .jc-diagram-btn[data-jc-active]{background:var(--surface)!important;color:var(--accent)!important;border-color:var(--border)!important;box-shadow:0 1px 2px var(--shadow)!important}
       [data-jc-diagram-bar] :not(.jc-diagram-btn)+.jc-diagram-btn{margin-inline-start:auto}
       [data-jc-diagram-card]>:not([data-jc-diagram-bar]){padding:14px!important;background:transparent!important}
       [data-jc-diagram-card] pre{margin:0!important;padding:0!important;background:transparent!important;border:0!important;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace!important;color:var(--text)!important}
-      .answer-file{box-sizing:border-box;display:flex;align-items:center;gap:11px;width:fit-content;min-width:220px;max-width:100%;margin:10px 0;padding:10px 14px;border:1px solid var(--border);border-radius:11px;background:var(--surface);color:var(--text);font:500 14px/1.35 System,-apple-system,sans-serif;text-align:start;box-shadow:0 1px 2px var(--shadow);transition:background-color 120ms ease,border-color 120ms ease}
-      .answer-file:hover{background:var(--hover);border-color:var(--field-border)}
+      .answer-file{box-sizing:border-box;display:flex;align-items:center;gap:11px;width:fit-content;min-width:220px;max-width:100%;margin:10px 0;padding:10px 14px;border:1px solid var(--line);border-radius:17px;background:var(--field);color:var(--ink);font:500 14px/1.35 System,-apple-system,sans-serif;text-align:start;box-shadow:var(--tool-shadow);transition:background-color 120ms ease,border-color 120ms ease}
+      .answer-file:hover{background:var(--tone)}
       .answer-file.answer-file-link{display:inline;min-width:0;margin:0;padding:0;border:0;background:transparent;box-shadow:none;color:var(--still-ink);font:inherit;text-decoration:underline;text-underline-offset:2px;overflow-wrap:anywhere}
-      .answer-file-icon{flex:none;display:grid;place-items:center;width:32px;height:32px;border-radius:8px;background:var(--still-wash);color:var(--still-ink)}
+      .answer-file-icon{flex:none;display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--tone);color:var(--ink)}
       .answer-file-icon .jc-icon{width:17px;height:17px}
       .answer-file-body{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
       .answer-file-title{font-weight:550;color:var(--text);overflow-wrap:anywhere}
@@ -188,7 +189,9 @@ export function paintWidget(
       button:not(.answer-file):not(.jc-copy-btn):not(.jc-diagram-btn):not(.diagram-btn):not(:disabled):hover,[role=button]:not([aria-disabled=true]):hover,[role=tab]:not([aria-disabled=true]):hover{filter:brightness(.94)}
       button:not(:disabled):active,[role=button]:not([aria-disabled=true]):active{transform:scale(.985)}
       [data-jc-control]:is(button,[role=button],[role=tab],[role=radio]):not(:disabled,[aria-disabled=true],.jc-diagram-btn):active{filter:brightness(.8)!important}
-      [data-jc-default-control]{border-radius:8px!important;border:1px solid var(--jc-outline,var(--border))!important;box-shadow:0 1px 2px var(--shadow)!important;padding:6px 12px!important;font:500 13px/1.35 System,-apple-system,sans-serif!important}
+      [data-jc-default-control][data-jc-paper=control]{--jc-fill:var(--field);--jc-label:var(--ink);--jc-outline:var(--line)}
+      [data-jc-default-control][data-jc-paper=selected]{--jc-fill:var(--water);--jc-label:var(--on-water);--jc-outline:transparent}
+      [data-jc-default-control][data-jc-paper]{border-radius:999px!important;border:1px solid var(--jc-outline,var(--border))!important;box-shadow:var(--tool-shadow)!important;padding:6px 12px!important;font:500 13px/1.35 System,-apple-system,sans-serif!important}
       [data-jc-table] th :is(button,button[data-jc-paper],button[data-jc-default-control]){background:transparent!important;border:0!important;box-shadow:none!important;padding:2px 4px!important;color:var(--muted)!important;font:inherit!important;border-radius:5px!important}
       [data-jc-table] th :is(button,button[data-jc-paper],button[data-jc-default-control]):hover{background:var(--hover)!important;color:var(--text)!important}
       :is(input:is([type=text],[type=search],[type=number]),textarea,select):not([data-jc-paper=disabled]){font:500 13px/1.35 System,-apple-system,sans-serif!important;color:var(--text)!important;background:var(--surface)!important;border:1px solid var(--field-border)!important;border-radius:8px!important;padding:6px 10px!important;height:auto!important;min-height:32px!important;max-width:100%}
@@ -201,12 +204,10 @@ export function paintWidget(
       .diagram-view::backdrop{background:var(--backdrop)}
       .diagram-head{display:flex;align-items:center;gap:8px;flex:none;padding:8px 14px;background:var(--subtle);border-bottom:1px solid var(--border);-webkit-app-region:no-drag}
       .diagram-title{font:600 13px/1.3 System,-apple-system,sans-serif;color:var(--text);margin-inline-end:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-      .diagram-zoom{display:inline-flex;align-items:center;gap:2px;padding:2px;border:1px solid var(--border);border-radius:8px;background:var(--surface);order:1}
-      .diagram-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;padding:5px 11px;border:1px solid var(--border);border-radius:7px;background:var(--surface);color:var(--text);font:500 12px/1.3 System,-apple-system,sans-serif;-webkit-app-region:no-drag;transition:background-color 110ms ease}
-      .diagram-btn:hover{background:var(--hover)}
+      .diagram-zoom{gap:2px;padding:2px;background:var(--control-fill);order:1}
+      .diagram-btn{min-height:32px;padding:5px 11px;-webkit-app-region:no-drag}
       .diagram-close{order:2}
-      .diagram-zoom .diagram-btn{min-height:28px;min-width:30px;padding:3px 8px;border:0;border-radius:6px;background:transparent}
-      .diagram-zoom .diagram-btn:hover{background:var(--hover)}
+      .diagram-zoom .diagram-btn{min-height:28px;min-width:30px;padding:3px 8px;border:0;background:transparent;box-shadow:none}
       button[data-jc-image-button]{background:transparent!important;border:0!important;padding:0!important;box-shadow:none!important}
       .diagram-stage{flex:1;min-height:0;overflow:auto;display:grid;place-items:safe center;padding:18px;background:var(--still-surface)}
       .diagram-stage>svg{width:calc(100% * var(--zoom,1))!important;height:calc(100% * var(--zoom,1))!important;min-height:0!important;min-width:0!important;max-width:none!important;max-height:none!important;pointer-events:none}
