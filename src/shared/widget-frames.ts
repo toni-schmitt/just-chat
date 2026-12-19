@@ -1,4 +1,4 @@
-import { CLAUDE_ID, type ProviderId, type RawProviderId } from './ids.ts';
+import { CLAUDE_ID, GEMINI_ID, type ProviderId, type RawProviderId } from './ids.ts';
 
 const PROVIDER_HOSTS: Readonly<Record<RawProviderId, readonly string[]>> = {
   chatgpt: ['chatgpt.com'],
@@ -43,4 +43,24 @@ export function isWidgetDocument(url: string, provider: ProviderId, title = ''):
   } catch {
     return false;
   }
+}
+
+// Check the committed document and later navigations against the same
+// declared source. A valid sandbox for another reply is not interchangeable.
+export function matchesWidgetSource(
+  source: string,
+  url: string,
+  provider: ProviderId,
+  title = '',
+): boolean {
+  if (!isWidgetDocument(source, provider, title)) return false;
+  // The preload sends only the media type for inline data documents.
+  if (source.startsWith('data:')) return /^data:text\/html[;,]/i.test(url);
+  if (!source.startsWith('https:')) return url === source;
+  const destination = URL.parse(url);
+  if (destination?.origin !== new URL(source).origin) return false;
+  // Gemini's mini-app loader replaces itself with a blob on its own
+  // exact origin without changing the source attribute of the iframe.
+  if (destination.protocol === 'blob:') return provider === GEMINI_ID;
+  return destination.protocol === 'https:' && isWidgetDocument(url, provider, title);
 }

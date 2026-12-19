@@ -52,12 +52,19 @@ export interface DownloadedPreview {
   close(): void;
 }
 
-export function createDownloadedPreview(win: BaseWindow, body: Buffer): DownloadedPreview {
+export function createDownloadedPreview(
+  win: BaseWindow,
+  body: Buffer,
+  offscreen: boolean,
+): DownloadedPreview {
   const id = randomUUID();
   const url = `https://just-chat-preview.invalid/${id}`;
   const view = new WebContentsView({
     webPreferences: {
       session: isolatedSession(),
+      // The hidden test window needs a compositor for trusted pointer input.
+      offscreen,
+      backgroundThrottling: !offscreen,
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,

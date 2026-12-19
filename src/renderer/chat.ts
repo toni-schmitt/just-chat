@@ -1241,15 +1241,13 @@ export function createChat(
             oldSlotState &&
             awaitingSource &&
             !oldSlotState.rebindTimer &&
-            !activeChat.generating &&
-            key &&
-            !hasLiveResult
+            !activeChat.generating
           ) {
             oldSlotState.rebindTimer = setTimeout(() => {
               const latestMsg = chat?.messages[i];
               if (
                 oldSlotHtml.isConnected &&
-                !(latestMsg?.role === 'assistant' && latestMsg.hasLiveResult)
+                !(latestMsg?.role === 'assistant' && latestMsg.hasLiveResult && chat?.liveKeys[i])
               ) {
                 oldSlotState.expiredLayout = true;
                 rendered[i] = null;

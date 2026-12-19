@@ -530,6 +530,7 @@ void test('collectWidget rejects malformed bound frame layouts cleanly instead o
       node,
       url: 'about:srcdoc',
       slot: 'slot-1',
+      live: false,
       handles: new Map(),
       attempts: 0,
     };
@@ -553,6 +554,30 @@ void test('collectWidget rejects malformed bound frame layouts cleanly instead o
     }),
   );
   assert.equal(badStyle, null);
+});
+
+void test('only the top preload can reserve a bounded live frame in a layout', () => {
+  const layout = {
+    tree: {
+      tag: 'div',
+      attrs: {},
+      style: 0,
+      control: 0,
+      input: null,
+      embedded: true,
+      children: [],
+    },
+    styles: [widgetStyles.map(() => '')],
+    partial: false,
+    width: 640,
+  };
+  assert.ok(parseFrameLayout(layout));
+  const live = { ...layout, liveFrameHeight: 450 };
+  assert.equal(parseFrameLayout(live), null);
+  assert.deepEqual(parseWidgetPayload(live), live);
+  for (const liveFrameHeight of [-1, 0, 0.5, 32_769, Number.NaN, Infinity, '450']) {
+    assert.equal(parseWidgetPayload({ ...layout, liveFrameHeight }), null);
+  }
 });
 
 void test('widget layout parsers enforce depth budgets iteratively and align renderer style limits', () => {

@@ -59,6 +59,9 @@ const bridge: JustChatBridge = {
   setProviderBounds: (id: string, bounds: Bounds) => {
     ipcRenderer.send(IPC_CHANNELS.appProviderBounds, id, bounds);
   },
+  setWidgetOffsets: (...args) => {
+    ipcRenderer.send(IPC_CHANNELS.appWidgetOffsets, ...args);
+  },
   focusProvider: () => {
     ipcRenderer.send(IPC_CHANNELS.appFocusProvider);
   },

@@ -1,8 +1,3 @@
-@font-face {
-  font-family: System;
-  src: local('Inter'), local('SF Pro Text'), local('Helvetica Neue');
-}
-
 * {
   box-sizing: border-box;
 }
@@ -14,12 +9,7 @@ body {
 }
 
 body {
-  font-family:
-    System,
-    -apple-system,
-    BlinkMacSystemFont,
-    'Segoe UI',
-    sans-serif;
+  font-family: var(--jc-font);
   color: var(--text);
   background: var(--bg);
   font-size: 14px;

@@ -1,5 +1,5 @@
 import { ipcRenderer, webFrame } from 'electron';
-import { CLAUDE_ID, GEMINI_ID, isProviderId, MISTRAL_ID } from '../shared/ids.ts';
+import { CHATGPT_ID, CLAUDE_ID, GEMINI_ID, isProviderId, MISTRAL_ID } from '../shared/ids.ts';
 import {
   estimateSnapshotMessageSize,
   IPC_CHANNELS,
@@ -12,6 +12,7 @@ import {
   providerFrameBoundPayloadSchema,
   providerFrameFailedPayloadSchema,
   providerSnapshotAcceptedPayloadSchema,
+  widgetOffsetsSchema,
   type ProviderStatePayload,
 } from '../shared/ipc.ts';
 import { MAX_CONVERSATION_MESSAGES, type SnapshotMessage } from '../shared/models.ts';
@@ -22,7 +23,11 @@ import {
   downloadNotice,
   firstNonEmpty,
 } from '../shared/strings.ts';
-import { parseFrameLayout } from '../shared/widget-constants.ts';
+import {
+  MAX_LIVE_FRAME_HEIGHT,
+  liveFrameHeightSchema,
+  parseFrameLayout,
+} from '../shared/widget-constants.ts';
 import { isWidgetDocument } from '../shared/widget-frames.ts';
 import { createAdapter, type FileCardInfo } from './dom-adapter.ts';
 import {
@@ -64,7 +69,6 @@ if (
   providerFor(rawProvider).hosts.includes(location.hostname)
 ) {
   const provider = rawProvider;
-  const frameStyles = __JC_FRAME_STYLES__;
   const adapter = createAdapter(provider, document, window);
   let lastSnapshot = '';
   let snapshotSeq = 0;
@@ -288,47 +292,178 @@ if (
 
   widgetIds.watchImage = watchWidgetImages(scheduleLayout);
   const embeddedFrames = new Map<HTMLIFrameElement, EmbeddedFrameState>();
+  const earlierFrames = new Map<string, { root: Element; entry: EmbeddedFrameState }>();
+  let offsets = new Map<string, number>();
+
+  function positionFrame(key: string, entry: EmbeddedFrameState): void {
+    const top = offsets.get(key);
+    // Keep an unplaced preview outside every interactive strip while the
+    // shell measures its reply. A lone preview always starts at zero.
+    const position = top ?? (earlierFrames.size ? -MAX_LIVE_FRAME_HEIGHT : 0);
+    if (entry.node.dataset['jcFrameTop'] !== String(position)) {
+      entry.node.dataset['jcFrameTop'] = String(position);
+    }
+  }
+
+  ipcRenderer.on(IPC_CHANNELS.providerWidgetOffsets, (_event, raw: unknown) => {
+    const parsed = widgetOffsetsSchema.safeParse(raw);
+    if (!parsed.success || (!resultNode && !earlierFrames.size)) return;
+    offsets = new Map(parsed.data.map(({ key, top }) => [key, top]));
+    for (const [key, { entry }] of earlierFrames) positionFrame(key, entry);
+    for (const entry of embeddedFrames.values()) {
+      if (entry.liveHeight) positionFrame(resultKey, entry);
+    }
+  });
   widgetIds.watchShadow = root => layoutWatch?.observe(root);
 
-  function releaseFrame(entry: EmbeddedFrameState): void {
+  function sandboxedPreview(node: HTMLIFrameElement): boolean {
+    return (
+      node.sandbox.contains('allow-scripts') &&
+      !node.sandbox.contains('allow-top-navigation') &&
+      !node.sandbox.contains('allow-top-navigation-by-user-activation')
+    );
+  }
+
+  // ChatGPT sometimes creates an empty, same-origin container and mounts
+  // the actual sandbox inside it later. The container is never a source
+  // of widget content. Only accept its single, independently checked child.
+  function previewSource(
+    node: HTMLIFrameElement,
+  ): Pick<EmbeddedFrameState, 'url' | 'wrapper' | 'nested'> {
+    const url = node.hasAttribute('srcdoc') ? 'about:srcdoc' : node.src;
+    if (provider !== CHATGPT_ID || (url && url !== 'about:blank') || !sandboxedPreview(node))
+      return { url };
+    const wrapper = node.contentDocument;
+    if (wrapper?.URL !== 'about:blank') return { url };
+    const body = wrapper.querySelector('body');
+    const frame = body?.firstElementChild;
+    if (
+      !frame ||
+      !isHTMLIFrameElement(frame) ||
+      body.childElementCount !== 1 ||
+      body.textContent.trim() ||
+      frame.hasAttribute('srcdoc') ||
+      !frame.src.startsWith('https:') ||
+      !isWidgetDocument(frame.src, provider) ||
+      !sandboxedPreview(frame)
+    )
+      return { url: '', wrapper };
+    return { url: frame.src, wrapper, nested: frame };
+  }
+
+  // Lift at most one isolated preview per reply. Same-origin controls and
+  // multi-frame answers keep their filtered, interactive copies.
+  function canShowFrame(node: HTMLIFrameElement, source: HTMLIFrameElement): boolean {
+    return (
+      !source.contentDocument &&
+      sandboxedPreview(node) &&
+      (!node.hasAttribute('popover') ||
+        (Boolean(embeddedFrames.get(node)?.liveHeight) && node.matches(':popover-open'))) &&
+      resultNode?.querySelectorAll('iframe').length === 1
+    );
+  }
+
+  function releaseFrame(entry: EmbeddedFrameState, replaced = false): void {
     entry.observer?.disconnect();
     entry.resize?.disconnect();
     if (entry.retry) clearTimeout(entry.retry);
     if (entry.reload) entry.node.removeEventListener('load', entry.reload);
+    if (entry.reload) entry.nested?.removeEventListener('load', entry.reload);
     if (entry.token) {
       entry.node.contentWindow?.postMessage({ jcWidget: entry.token, stop: true }, '*');
     }
+    if (entry.liveHeight) {
+      if (entry.node.matches(':popover-open')) tryHidePopover(entry.node);
+      entry.node.removeAttribute('popover');
+      entry.node.removeAttribute('data-jc-live-frame');
+      entry.node.removeAttribute('data-jc-frame-top');
+    }
     if (entry.node.dataset['jcFrameSlot'] === entry.slot) delete entry.node.dataset['jcFrameSlot'];
     embeddedFrames.delete(entry.node);
+    for (const [key, held] of earlierFrames) {
+      if (held.entry !== entry) continue;
+      earlierFrames.delete(key);
+      if (replaced) {
+        const detached = !held.root.isConnected;
+        // A new root must re-establish its key, even if its text is unchanged.
+        if (detached) lastSnapshot = '';
+        ipcRenderer.send(IPC_CHANNELS.providerResultClosed, { key, detached });
+      }
+    }
+  }
+
+  function checkEarlierFrames(): void {
+    for (const { root, entry } of earlierFrames.values()) {
+      const { node } = entry;
+      const source = previewSource(node);
+      if (
+        !root.isConnected ||
+        !root.contains(node) ||
+        root.querySelectorAll('iframe').length !== 1 ||
+        !node.matches(':popover-open') ||
+        !sandboxedPreview(node) ||
+        source.url !== entry.url ||
+        source.wrapper !== entry.wrapper ||
+        source.nested !== entry.nested ||
+        (source.nested ?? node).contentDocument ||
+        !isWidgetDocument(source.url, provider, node.title)
+      ) {
+        releaseFrame(entry, true);
+      }
+    }
   }
 
   function embeddedFrame(node: HTMLIFrameElement): EmbeddedFrameState | null {
-    const url = node.hasAttribute('srcdoc') ? 'about:srcdoc' : node.src;
+    const source = previewSource(node);
+    const { url, wrapper, nested } = source;
     const title = node.title;
-    if (!isWidgetDocument(url, provider, title)) return null;
     let entry = embeddedFrames.get(node);
-    if (entry && entry.url !== url) {
+    if (!wrapper && !isWidgetDocument(url, provider, title)) {
+      if (entry) releaseFrame(entry);
+      return null;
+    }
+    const live = canShowFrame(node, nested ?? node);
+    if (
+      entry &&
+      (entry.url !== url ||
+        entry.live !== live ||
+        entry.wrapper !== wrapper ||
+        entry.nested !== nested)
+    ) {
       releaseFrame(entry);
       entry = undefined;
     }
     if (!entry) {
       const created: EmbeddedFrameState = {
         node,
-        url,
+        ...source,
         slot: crypto.randomUUID(),
+        live,
         handles: new Map(),
         attempts: 0,
       };
       created.reload = () => {
-        releaseFrame(created);
+        releaseFrame(created, true);
         scheduleLayout();
       };
       node.addEventListener('load', created.reload);
+      nested?.addEventListener('load', created.reload);
+      if (wrapper) {
+        const observer = new MutationObserver(scheduleLayout);
+        observer.observe(wrapper, {
+          subtree: true,
+          childList: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: ['src', 'srcdoc', 'sandbox'],
+        });
+        created.observer = observer;
+      }
       embeddedFrames.set(node, created);
       entry = created;
     }
-    if (entry.unavailable) return null;
-    const body = node.contentDocument?.body;
+    if (entry.unavailable || (wrapper && !nested)) return null;
+    const body = nested ? null : node.contentDocument?.body;
     if (body) {
       if (!entry.observer) {
         entry.observer = watchWidgetLayout(scheduleLayout);
@@ -360,6 +495,17 @@ if (
         document.querySelector(selector) === node
           ? (webFrame.getFrameForSelector(selector)?.frameToken ?? null)
           : null;
+      // Out-of-process frames can lack a local WebFrame. WindowProxy
+      // identity still distinguishes two previews at the same address.
+      let index: number | null = null;
+      if (!frameToken) {
+        for (let i = 0; i < window.frames.length; i++) {
+          if (window.frames[i] === node.contentWindow) {
+            index = i;
+            break;
+          }
+        }
+      }
       ipcRenderer.send(
         IPC_CHANNELS.providerFrameRequest,
         resultKey,
@@ -367,6 +513,7 @@ if (
         url.startsWith('data:') ? 'data:text/html,' : url,
         frameToken,
         title,
+        { live, index, wrapped: Boolean(wrapper) },
       );
       const currentEntry = entry;
       currentEntry.retry = setTimeout(() => {
@@ -379,27 +526,118 @@ if (
 
   window.addEventListener('message', event => {
     const data: unknown = event.data;
-    if (!resultNode || !isRecord(data) || (!data['jcProbe'] && !data['jcWidget'])) return;
+    if (!isRecord(data) || (!data['jcProbe'] && !data['jcWidget'])) return;
     const currentResult = resultNode;
     const entry = [...embeddedFrames.values()].find(
-      e => e.node.contentWindow === event.source && currentResult.contains(e.node),
+      e => e.node.contentWindow === event.source && currentResult?.contains(e.node),
     );
-    if (!entry) return;
+    if (!entry || !currentResult) {
+      // Older previews receive input in their own documents. Only a
+      // measurement from their original window and binding is actionable.
+      for (const [key, { root, entry: earlier }] of earlierFrames) {
+        if (
+          earlier.node.contentWindow !== event.source ||
+          !earlier.token ||
+          data['jcWidget'] !== earlier.token
+        )
+          continue;
+        if (data['rebind'] === true) {
+          earlier.reload?.();
+          return;
+        }
+        const height = liveFrameHeightSchema.safeParse(data['liveFrameHeight']);
+        if (
+          !height.success ||
+          height.data === earlier.liveHeight ||
+          !root.isConnected ||
+          !root.contains(earlier.node) ||
+          !earlier.node.matches(':popover-open')
+        )
+          return;
+        earlier.liveHeight = height.data;
+        earlier.node.setAttribute('data-jc-live-frame', String(height.data));
+        ipcRenderer.send(IPC_CHANNELS.providerWidgetLayout, key, { liveFrameHeight: height.data });
+        return;
+      }
+      return;
+    }
     if (typeof data['jcProbe'] === 'string' && !entry.token && data['slot'] === entry.slot) {
+      // The main process can wait for an inner document to load. Do not
+      // start another installation while this one is still being verified.
+      if (entry.retry) clearTimeout(entry.retry);
+      entry.retry = setTimeout(() => {
+        entry.retry = null;
+        scheduleLayout();
+      }, 3500);
       ipcRenderer.send(IPC_CHANNELS.providerFrameConfirm, resultKey, entry.slot, data['jcProbe']);
-    } else if (entry.token && data['jcWidget'] === entry.token && data['rebind'] === true) {
+    } else if (!entry.token || data['jcWidget'] !== entry.token) {
+      return;
+    } else if (data['rebind'] === true) {
       entry.reload?.();
-    } else if (entry.token && data['jcWidget'] === entry.token && data['unavailable'] === true) {
+    } else if (entry.live) {
+      const height = liveFrameHeightSchema.safeParse(data['liveFrameHeight']);
+      if (
+        !height.success ||
+        height.data === entry.liveHeight ||
+        !canShowFrame(entry.node, entry.nested ?? entry.node)
+      )
+        return;
+      const node = entry.node;
+      if (!entry.liveHeight) {
+        const { url, nested } = previewSource(node);
+        if (
+          !node.isConnected ||
+          nested !== entry.nested ||
+          url !== entry.url ||
+          !isWidgetDocument(url, provider, node.title) ||
+          !adapter.privateState().verified ||
+          !adapter.resultOpen()
+        )
+          return;
+      }
+      // Use the measured height immediately. The guest still has the size
+      // of the surrounding answer until the shell receives this layout.
+      node.setAttribute('data-jc-live-frame', String(height.data));
+      if (entry.liveHeight) {
+        // An expanding control can resize on every animation frame. Keep
+        // the surrounding answer and its control handles intact.
+        entry.liveHeight = height.data;
+        ipcRenderer.send(IPC_CHANNELS.providerWidgetLayout, resultKey, {
+          liveFrameHeight: height.data,
+        });
+        return;
+      }
+      // A popover preserves the browsing context. Reparenting an iframe
+      // would reload the document and reset the user's interaction.
+      currentResult.setAttribute('data-jc-has-live-frame', '');
+      node.setAttribute('popover', 'manual');
+      positionFrame(resultKey, entry);
+      try {
+        tryShowPopover(node);
+        if (!node.matches(':popover-open')) throw new Error();
+      } catch {
+        node.removeAttribute('popover');
+        node.removeAttribute('data-jc-live-frame');
+        node.removeAttribute('data-jc-frame-top');
+        entry.unavailable = true;
+        scheduleLayout();
+        return;
+      }
+      entry.liveHeight = height.data;
+      entry.unavailable = false;
+      // Height-only updates changed the shell's copy. A replacement can
+      // start at the same height as the last full layout we serialized.
+      layoutSignature = undefined;
+      if (entry.retry) clearTimeout(entry.retry);
+      // The first size lets the shell place this document and restore the
+      // next one. Don't wait for the streaming throttle on every preview.
+      scheduleImmediateLayout();
+    } else if (data['unavailable'] === true) {
       entry.unavailable = true;
       entry.layout = null;
       entry.handles.clear();
       scheduleLayout();
-    } else if (
-      entry.token &&
-      data['jcWidget'] === entry.token &&
-      typeof data['layout'] === 'string' &&
-      data['layout'].length <= 1600000
-    ) {
+    } else if (typeof data['layout'] === 'string' && data['layout'].length <= 1600000) {
       let rawParsed: unknown;
       try {
         rawParsed = JSON.parse(data['layout']);
@@ -411,7 +649,9 @@ if (
         entry.layout = parsed;
         entry.unavailable = false;
         if (entry.retry) clearTimeout(entry.retry);
-        scheduleLayout();
+        if (entry.awaitingControl) scheduleImmediateLayout();
+        else scheduleLayout();
+        entry.awaitingControl = false;
       } else {
         entry.unavailable = true;
         entry.layout = null;
@@ -432,7 +672,7 @@ if (
       if (entry.retry) clearTimeout(entry.retry);
       entry.node.contentWindow?.postMessage({ jcWidget: token, refresh: true }, '*');
       entry.retry = setTimeout(() => {
-        if (!entry.layout) {
+        if (!entry.layout && !entry.liveHeight) {
           entry.unavailable = true;
           scheduleLayout();
         }
@@ -443,9 +683,10 @@ if (
   ipcRenderer.on(IPC_CHANNELS.providerFrameFailed, (_event, rawPayload: unknown) => {
     const parsed = providerFrameFailedPayloadSchema.safeParse(rawPayload);
     if (!parsed.success) return;
-    const { slot, key, token } = parsed.data;
+    const { slot, key } = parsed.data;
     const entry = [...embeddedFrames.values()].find(e => e.slot === slot);
-    if (entry && key === resultKey && token === entry.token) {
+    if (entry && key === resultKey && !entry.token) {
+      if (entry.retry) clearTimeout(entry.retry);
       entry.unavailable = true;
       scheduleLayout();
     }
@@ -456,6 +697,7 @@ if (
     layoutTimer = null;
     if (!resultNode?.isConnected || !resultKey) return;
     const started = performance.now();
+    checkEarlierFrames();
     for (const entry of embeddedFrames.values()) {
       if (!resultNode.contains(entry.node)) releaseFrame(entry);
     }
@@ -500,6 +742,13 @@ if (
     layoutTimer ??= setTimeout(reportLayout, Math.max(32, nextLayoutAt - performance.now()));
   }
 
+  // Input and new previews must not wait behind a throttled streaming
+  // update. Batch event handlers and mutation observers in one read.
+  function scheduleImmediateLayout(): void {
+    if (layoutTimer) clearTimeout(layoutTimer);
+    layoutTimer = setTimeout(reportLayout, 0);
+  }
+
   function onlyClaudeStatus(records: MutationRecord[]): boolean {
     const selector = adapter.claudeStatusSelector;
     return (
@@ -521,9 +770,26 @@ if (
     }
   }
 
-  function stopResult(): void {
+  function stopResult(keepWidgets = false): void {
     closeFile();
-    for (const entry of embeddedFrames.values()) releaseFrame(entry);
+    if (!keepWidgets) {
+      for (const { entry } of earlierFrames.values()) releaseFrame(entry);
+      offsets.clear();
+    }
+    for (const entry of embeddedFrames.values()) {
+      if (
+        keepWidgets &&
+        resultNode?.isConnected &&
+        resultNode.contains(entry.node) &&
+        entry.liveHeight &&
+        entry.token
+      ) {
+        earlierFrames.set(resultKey, { root: resultNode, entry });
+        embeddedFrames.delete(entry.node);
+      } else {
+        releaseFrame(entry);
+      }
+    }
     observer?.disconnect();
     layoutWatch?.disconnect();
     if (layoutTimer) clearTimeout(layoutTimer);
@@ -536,10 +802,51 @@ if (
     widgetIds.omit = null;
     restoreColors?.();
     restoreColors = null;
+    resultNode?.removeAttribute('data-jc-has-live-frame');
     resultNode = null;
     lastHeight = undefined;
     resultKey = '';
     adapter.closeResult();
+  }
+
+  function showResult(key: string, inline: boolean): void {
+    stopResult(inline);
+    const node = adapter.showResult(key, inline);
+    resultKey = key;
+    if (!inline) return;
+    resultNode = node;
+    checkEarlierFrames();
+    for (const [otherKey, { root, entry }] of earlierFrames) {
+      if (key === otherKey || root === node || node.contains(entry.node)) {
+        releaseFrame(entry);
+        continue;
+      }
+      // Bring each preview above the newly opened answer. Moving
+      // the iframe in the DOM would reload its document.
+      try {
+        tryHidePopover(entry.node);
+        tryShowPopover(entry.node);
+        positionFrame(otherKey, entry);
+      } catch {
+        releaseFrame(entry, true);
+      }
+    }
+    if (earlierFrames.size) node.setAttribute('data-jc-has-live-frame', '');
+    restoreColors = themeAnswer(node, choiceStyles, adapter.claudeStatusSelector);
+    layoutWatch = watchWidgetLayout(
+      scheduleLayout,
+      records =>
+        records.every(
+          r => r.attributeName === 'data-jc-live-frame' || r.attributeName === 'data-jc-frame-top',
+        ) || onlyClaudeStatus(records),
+    );
+    layoutWatch.observe(node);
+    observer = new ResizeObserver(() => {
+      reportHeight();
+      scheduleLayout();
+    });
+    observer.observe(node);
+    reportLayout();
   }
 
   interface ReportResult {
@@ -777,10 +1084,12 @@ if (
   ): ReportResult {
     adapter.syncRouteNodes();
     if (checkOnly) return checkUnsavedPreview(recordId);
+    checkEarlierFrames();
     if (controlBusy && !forceSnapshot) {
       return { sentSnapshot: false, skippedReason: 'control-busy' };
     }
     let verified: boolean;
+    let replacement: ReturnType<typeof adapter.snapshot> | undefined;
     if (controlBusy) {
       verified = adapter.privateState().verified;
     } else {
@@ -811,13 +1120,38 @@ if (
         filePane &&
         (!filePane.pane.isConnected || !filePane.pane.matches(':popover-open,:modal'))
       ) {
-        ipcRenderer.send(IPC_CHANNELS.providerResultClosed, resultKey);
+        ipcRenderer.send(IPC_CHANNELS.providerResultClosed, { key: resultKey });
         stopResult();
       }
       if (!fileAttempt && !filePane && resultKey && (!state.verified || !adapter.resultOpen())) {
         const key = resultKey;
-        stopResult();
-        ipcRenderer.send(IPC_CHANNELS.providerResultClosed, key);
+        let reopened = false;
+        let retained: string | undefined;
+        // A provider can replace the entire loading reply, leaving earlier
+        // previews intact. Reconnect only the same verified turn, with fresh
+        // handles and frame checks. Closing the panel would hide them all.
+        if (state.verified && resultNode && !resultNode.isConnected) {
+          replacement = adapter.snapshot(true);
+          const live = replacement.stale
+            ? []
+            : replacement.messages.flatMap(row =>
+                row.role === 'assistant' && row.hasLiveResult && row.liveKey ? [row.liveKey] : [],
+              );
+          if (live.includes(key)) {
+            try {
+              showResult(key, true);
+              reopened = adapter.resultOpen();
+            } catch {
+              // If the replacement disappeared too, close as usual below.
+            }
+          } else retained = live.find(other => earlierFrames.has(other));
+        }
+        if (!reopened) {
+          // A new turn ID must be chosen by the shell after the snapshot is
+          // accepted. Never assign the old controls to a different answer.
+          stopResult(Boolean(retained));
+          ipcRenderer.send(IPC_CHANNELS.providerResultClosed, { key, retained });
+        }
       }
       const stateKey = JSON.stringify(state);
       if (forceSnapshot || lastState !== stateKey) {
@@ -837,7 +1171,7 @@ if (
     }
     // Occluded and hidden windows can defer ResizeObserver until their next paint.
     if (!controlBusy) reportHeight();
-    const captured = adapter.snapshot(true);
+    const captured = replacement ?? adapter.snapshot(true);
     if (captured.stale) return { sentSnapshot: false, skippedReason: 'stale-route' };
     const { messages, truncated } = boundSnapshotMessages(captured.messages);
     if (messages.length > 0) markRouteVerified(captured.routeKey);
@@ -993,21 +1327,24 @@ if (
             }
             if (isFrameHandle) {
               const frameRef = handle.frame;
-              const currentUrl = frameRef.node.hasAttribute('srcdoc')
-                ? 'about:srcdoc'
-                : frameRef.node.src;
+              const source = previewSource(frameRef.node);
               if (
                 embeddedFrames.get(frameRef.node) !== frameRef ||
                 frameRef.unavailable ||
-                currentUrl !== frameRef.url
+                source.url !== frameRef.url ||
+                source.nested !== frameRef.nested
               ) {
                 throw new Error('Control unavailable.');
               }
               if (frameRef.token) {
+                frameRef.awaitingControl = true;
                 frameRef.node.contentWindow?.postMessage(
                   { jcWidget: frameRef.token, control: handle.control, value },
                   '*',
                 );
+                // Wait for the child to commit its change before collecting
+                // the surrounding reply again.
+                break;
               } else {
                 const nestedHandle = frameRef.controls?.get(handle.control);
                 if (
@@ -1043,34 +1380,12 @@ if (
                 return;
               }
             }
-            nextLayoutAt = 0;
-            scheduleLayout();
+            scheduleImmediateLayout();
             break;
           }
-          case 'result': {
-            stopResult();
-            const { key, inline } = request.value;
-            const node = adapter.showResult(key, inline);
-            resultKey = key;
-            if (inline) {
-              resultNode = node;
-              restoreColors = themeAnswer(
-                node,
-                frameStyles,
-                choiceStyles,
-                adapter.claudeStatusSelector,
-              );
-              layoutWatch = watchWidgetLayout(scheduleLayout, onlyClaudeStatus);
-              layoutWatch.observe(node);
-              observer = new ResizeObserver(() => {
-                reportHeight();
-                scheduleLayout();
-              });
-              observer.observe(node);
-              reportLayout();
-            }
+          case 'result':
+            showResult(request.value.key, request.value.inline);
             break;
-          }
           case 'control-options': {
             controlBusy = true;
             let options;
@@ -1139,7 +1454,9 @@ if (
       if (oldest !== undefined) capturedArchives.delete(oldest);
     }
   });
-  ipcRenderer.on(IPC_CHANNELS.providerCloseResult, stopResult);
+  ipcRenderer.on(IPC_CHANNELS.providerCloseResult, () => {
+    stopResult();
+  });
   ipcRenderer.on(IPC_CHANNELS.providerFileCancel, () => {
     fileAttempt = null;
   });
@@ -1172,6 +1489,19 @@ if (
     });
     let refreshMessages = false;
     const mutationObserver = new MutationObserver(records => {
+      // A removed reply no longer paints. Check for its replacement now,
+      // before waiting for the next batch of streaming text.
+      const removedEarlier =
+        earlierFrames.size > 0 &&
+        records.some(record => record.removedNodes.length > 0) &&
+        [...earlierFrames.values()].some(({ root }) => !root.isConnected);
+      if (!controlBusy && (removedEarlier || (resultNode && !resultNode.isConnected))) {
+        if (scheduled) clearTimeout(scheduled);
+        scheduled = null;
+        refreshMessages = false;
+        report();
+        return;
+      }
       adapter.syncRouteNodes();
       if (provider === GEMINI_ID) adapter.dismissSidebar();
       if (lastVerified && !adapter.privateState().verified) report(false);
@@ -1190,6 +1520,8 @@ if (
       attributes: true,
       attributeFilter: [
         'lang',
+        'srcdoc',
+        'sandbox',
         'aria-pressed',
         'aria-checked',
         'aria-selected',

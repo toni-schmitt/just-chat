@@ -68,6 +68,7 @@ export function matchesRenderedPrompt(echo: string, draft: string | undefined): 
   const open: { marker: string; visible: boolean }[] = [];
   let from = 0;
   let offset = 0;
+  let renderedFenceEnd = -1;
   let quoted = draft.startsWith('> ');
   const consume = (value: string): boolean => {
     if (!echo.startsWith(value, offset)) return false;
@@ -86,8 +87,10 @@ export function matchesRenderedPrompt(echo: string, draft: string | undefined): 
       // Skip the entire block, including any literal backticks in the code.
       const end = draft.indexOf('\n```', from);
       if (end < 0) return false;
-      if (!consume(draft.slice(token.index, end + 4)) && !consume(draft.slice(from + 1, end)))
-        return false;
+      if (!consume(draft.slice(token.index, end + 4))) {
+        if (!consume(draft.slice(from + 1, end))) return false;
+        renderedFenceEnd = end + 4;
+      }
       from = end + 4;
       tokens.lastIndex = from;
       continue;
@@ -110,6 +113,9 @@ export function matchesRenderedPrompt(echo: string, draft: string | undefined): 
     }
     if (marker.startsWith('\n')) {
       if (open.some(span => !span.visible)) return false;
+      // ChatGPT sometimes removes the closing fence but keeps its line
+      // break. Only accept that extra newline after an exact code match.
+      if (token.index === renderedFenceEnd && echo.startsWith('\n' + marker, offset)) offset++;
       // Claude puts a paragraph break on either side of the quoted history.
       const nextQuoted = draft.startsWith('> ', from);
       if (quoted !== nextQuoted && marker === '\n' && echo.startsWith('\n\n', offset)) offset++;

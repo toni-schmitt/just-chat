@@ -55,6 +55,7 @@ import {
 import { checkSavedChats } from './history-check.ts';
 import { editInlineResult, readInlineResult } from './inline-result.ts';
 import { checkComposerCycle, checkOptionsKeyboard } from './keyboard-check.ts';
+import { checkLiveWidget } from './live-widget.ts';
 import { checkListContinuation } from './list-continuation.ts';
 import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
 import { checkChatLayout, checkContinuedChat, checkReadingPosition } from './chat-layout.ts';
@@ -243,7 +244,7 @@ export function fixture(provider: ProviderId, signingIn = false): string {
           const content = document.createElement('div');
           content.className = 'whitespace-pre-wrap';
           content.style.cssText = 'max-height: 48px; overflow: hidden; white-space: pre-wrap';
-          content.textContent = userText;
+          content.textContent = window.fixtureUserText ?? userText;
           const expand = document.createElement('button');
           expand.textContent = 'Show more';
           expand.onclick = () => { content.style.maxHeight = ''; };
@@ -285,6 +286,7 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         if ('value' in box) box.value = ''; else box.textContent = '';
         if (window.fixtureEchoOnly) return;
         const answer = document.createElement(isGemini ? 'model-response' : 'div');
+        if (window.fixtureMessageId) answer.dataset.messageId = window.fixtureMessageId;
         if (window.fixtureStream) { window.fixtureStream(answer); return; }
         if (sharedTurn) {
           const turn = document.createElement('div');
@@ -4573,7 +4575,13 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   await checkSavedRepeat({ dispatch, current });
   results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');
   await checkChatGPTProgress(context);
-  for (const provider of PROVIDER_IDS) await checkWidgetSelection(provider, context, until);
+  for (const provider of PROVIDER_IDS) {
+    await checkWidgetSelection(provider, context, until);
+    await checkLiveWidget(provider, context, until);
+  }
+  results.push(
+    'All four providers kept widgets interactive during drawing, scrolling and theme changes. Both selections survived switching views. Replacing either reply kept the other preview running. Losing private mode closed the remaining preview.',
+  );
   await checkGestureFixture(context, until);
   await checkReplySources(context, until);
   for (const provider of PROVIDER_IDS) await checkAnswerFormat(provider, context);
