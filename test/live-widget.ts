@@ -274,18 +274,31 @@ export async function checkLiveWidget(
   } finally {
     await dispatch('appearance', { mode: previous });
   }
-  const checkNavigation = async (): Promise<void> => {
-    let blocked = false;
+  const checkNavigation = async (target = frame): Promise<void> => {
+    let blocked: boolean | undefined;
     guest.once('will-frame-navigate', event => {
-      blocked = event.frame?.frameTreeNodeId === frame.frameTreeNodeId && event.defaultPrevented;
+      blocked = event.frame?.frameTreeNodeId === target.frameTreeNodeId && event.defaultPrevented;
+      event.preventDefault();
     });
-    await evalVoid(frame, "location.assign('https://other.example/leaving-the-preview')");
-    await until(
-      () => blocked && !frame.detached,
-      'the live preview cannot navigate the slot to an unrelated site',
-    );
+    await evalVoid(target, "location.assign('https://other.example/leaving-the-preview')");
+    await until(() => blocked !== undefined, 'the preview attempted navigation');
+    assert.ok(blocked && !target.detached, 'only preview documents can appear inside a live slot');
   };
   await checkNavigation();
+  await evalVoid(
+    frame,
+    `(() => {
+      const child = document.createElement('iframe');
+      child.hidden = true;
+      child.srcdoc = '<iframe srcdoc="Nested drawing"></iframe>';
+      document.body.append(child);
+    })()`,
+  );
+  await until(() => frame.frames[0]?.frames[0]?.url === 'about:srcdoc', 'nested preview loads');
+  const nested = frame.frames[0]?.frames[0];
+  assert.ok(nested);
+  await checkNavigation(nested);
+  await evalVoid(frame, "document.querySelector('iframe').remove()");
   // The widget adds more content during each resize, before the next paint.
   await evalVoid(frame, "window.growing = [410,850,1440]; document.body.style.minHeight = '340px'");
   await until(

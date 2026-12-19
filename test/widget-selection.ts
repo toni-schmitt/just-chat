@@ -733,4 +733,21 @@ export async function checkWidgetSelection(
     'a trusted click reaches the guide after the loading page creates its inner document',
   );
   await settled(true);
+  const wrapper = placeholder.parent;
+  assert.ok(wrapper);
+  let blockedSibling: boolean | undefined;
+  guest.once('will-frame-navigate', event => {
+    blockedSibling = event.frame?.parent === wrapper && event.defaultPrevented;
+    event.preventDefault();
+  });
+  await evalVoid(
+    wrapper,
+    `(() => {
+      const sibling = document.createElement('iframe');
+      sibling.src = 'https://guide.web-sandbox.oaiusercontent.com/fixture-gesture-preview';
+      document.body.append(sibling);
+    })()`,
+  );
+  await until(() => blockedSibling !== undefined, 'the wrapper attempted to open a second guide');
+  assert.ok(blockedSibling, 'the blank container only admits its single verified guide');
 }

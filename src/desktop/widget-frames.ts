@@ -72,14 +72,28 @@ export function allowsWidgetNavigation(
   url: string,
 ): boolean {
   const previews = visiblePreviews.get(chat);
-  if (!previews || !frame) return true;
-  const parent = frame.parent;
-  for (const preview of previews.values()) {
-    if (frame.frameTreeNodeId === preview.wrapperId) return false;
-    if (frame.frameTreeNodeId === preview.frameId) {
-      return matchesWidgetSource(preview.source, url, chat.record.provider, preview.title);
+  if (!previews?.size || !frame) return true;
+  // A nested drawing may itself contain frames. Only the checked sandbox
+  // can host them, even when it sits inside a blank provider container.
+  for (let ancestor: WebFrameMain | null = frame; ancestor; ancestor = ancestor.parent) {
+    for (const preview of previews.values()) {
+      if (ancestor.frameTreeNodeId === preview.frameId) {
+        return ancestor === frame
+          ? matchesWidgetSource(preview.source, url, chat.record.provider, preview.title)
+          : isInnerWidgetDocument(url, ancestor.url);
+      }
+      if (ancestor.frameTreeNodeId !== preview.wrapperId) continue;
+      // ChatGPT can replace its only sandbox before the preload rebinds it.
+      // Never let the wrapper itself navigate or admit a second child.
+      const children = ancestor.frames;
+      const replacement = children[0];
+      if (ancestor === frame || children.length !== 1 || !replacement) return false;
+      const source = replacement === frame ? url : replacement.url;
+      return (
+        matchesWidgetSource(preview.source, source, chat.record.provider, preview.title) &&
+        (replacement === frame || isInnerWidgetDocument(url, source))
+      );
     }
-    if (parent?.frameTreeNodeId === preview.frameId) return isInnerWidgetDocument(url, parent.url);
   }
   return true;
 }
@@ -264,6 +278,10 @@ export function registerWidgetFrames(
         request.frame.frameToken === request.document &&
         request.frame.url === request.url &&
         request.frame.parent === (wrapper?.frame ?? top) &&
+        (!request.live ||
+          request.frame.framesInSubtree.every(
+            child => child === request.frame || isInnerWidgetDocument(child.url, request.url),
+          )) &&
         (!wrapper ||
           (!wrapper.frame.detached &&
             wrapper.frame.parent === top &&
