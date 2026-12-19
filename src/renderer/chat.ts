@@ -217,7 +217,9 @@ function foldPrompt(turn: HTMLElement, body: HTMLElement): () => void {
     if (height <= limit) toggle.remove();
     else if (!turn.contains(toggle)) turn.append(toggle);
   }
-  new ResizeObserver(measure).observe(body);
+  // Adding or removing the toggle resizes the observed transcript. Finish
+  // delivering the current resize notifications before changing its height.
+  new ResizeObserver(() => requestAnimationFrame(measure)).observe(body);
   return measure;
 }
 
