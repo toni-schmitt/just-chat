@@ -3271,9 +3271,11 @@ async function openProvider(
 // Moving the original response to the top layer preserves iframe browsing contexts.
 const resultBackdrop =
   'html:not(:has([data-just-chat-result]:popover-open,[data-just-chat-file]:is(:popover-open,:modal)))::after';
+const liveFrame = 'iframe[data-jc-frame-slot][data-jc-live-frame]:popover-open';
+const inlineTargets = `[data-just-chat-result=inline]:popover-open, ${liveFrame}`;
 const inlineTheme = readFileSync(path.join(distRoot, 'renderer', 'theme.css'), 'utf8').replace(
   ':root',
-  `[data-just-chat-result=inline]:popover-open, ${resultBackdrop}`,
+  `${inlineTargets}, ${resultBackdrop}`,
 );
 const resultCSS = `
   ${inlineTheme}
@@ -3302,12 +3304,13 @@ const resultCSS = `
     background:var(--still-surface) !important; z-index:2147483647 !important;
     pointer-events:auto !important;
   }
-  iframe[data-jc-frame-slot][data-jc-live-frame]:popover-open {
+  ${liveFrame} {
     display:block !important; position:fixed !important; inset:attr(data-jc-frame-top px, 0px) 0 auto !important;
     width:100% !important; height:attr(data-jc-live-frame px) !important; box-sizing:border-box !important;
     min-width:0 !important; min-height:0 !important; max-width:none !important; max-height:none !important;
     padding:0 !important; margin:0 !important; border:0 !important; transform:none !important;
-    visibility:visible !important; pointer-events:auto !important; background:var(--still-surface) !important;
+    visibility:visible !important; pointer-events:auto !important;
+    color-scheme:light dark !important; background:var(--still-surface) !important;
   }
   iframe[data-jc-live-frame]::backdrop { background:transparent !important; pointer-events:none !important; }
   [data-just-chat-file]:is(:popover-open,:modal) { overflow:hidden !important; padding:0 !important; }
@@ -3316,8 +3319,7 @@ const resultCSS = `
     position:fixed !important; inset:0 !important; width:100% !important; height:100% !important;
     margin:0 !important; border:0 !important; visibility:visible !important; pointer-events:auto !important;
   }
-  html:has([data-just-chat-result=inline]:popover-open),
-  html:has([data-just-chat-result=inline]:popover-open) body { overflow:clip !important; }
+  html:has(${inlineTargets}), html:has(${inlineTargets}) body { overflow:clip !important; }
   [data-just-chat-result]::backdrop { background: Canvas !important; }
   [data-just-chat-result=inline]::backdrop { background:var(--still-surface) !important; }
   ${resultBackdrop} {

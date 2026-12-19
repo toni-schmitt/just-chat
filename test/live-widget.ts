@@ -693,7 +693,11 @@ export async function checkLiveWidget(
       );
     }
   }
-  await evalVoid(guest, "document.querySelector('[data-just-chat-result=inline]').remove()");
+  await evalVoid(
+    guest,
+    `document.body.style.minHeight = '2400px';
+     document.querySelector('[data-just-chat-result=inline]').remove()`,
+  );
   await until(
     () =>
       session.panel === 'inline' &&
@@ -703,6 +707,19 @@ export async function checkLiveWidget(
         "document.querySelectorAll('iframe[data-jc-live-frame]:popover-open').length === 1",
       ),
     'the selected answer can disappear while another verified preview stays open',
+  );
+  const background = await evalString(
+    shell,
+    "getComputedStyle(document.querySelector('.unified-chat')).backgroundColor",
+  );
+  assert.ok(
+    await evalBool(
+      guest,
+      `getComputedStyle(document.documentElement).overflow === 'clip' &&
+       getComputedStyle(document.body).overflow === 'clip' &&
+       getComputedStyle(document.querySelector('iframe[data-jc-live-frame]:popover-open')).backgroundColor === ${JSON.stringify(background)}`,
+    ),
+    'a retained guide keeps the chat background and the tall provider page cannot scroll',
   );
   await evalVoid(second, "document.body.style.minHeight = '134px'");
   await until(
