@@ -354,14 +354,18 @@ export async function checkPreviewKeyboard(
     () => focusReply(0, 'Enter'),
     'the provider rejects a guide with a changed sandbox',
   );
-  await evalVoid(shell, "window.justChat.invoke('state')");
+  // The sandbox change also retires the live frame independently of Enter.
+  // Check focus after the replacement has reached the chat.
+  await until(() => evalBool(shell, `!${marker}`), 'the changed sandbox leaves live mode');
+  assert.equal(session.panelVersion, beforeRejection + 1, 'only the changed guide rebinds');
   assert.ok(
     await evalBool(shell, "document.activeElement === document.querySelector('.inline-result')"),
     'a rejected guide leaves focus on the requested reply',
   );
   assert.ok(await evalBool(guest, `document.activeElement !== ${target}`));
   assert.ok(await evalBool(peer, '!window.reentered && !document.hasFocus()'));
-  assert.equal(session.panelVersion, beforeRejection);
+  await clickLiveWidget(guest, shell, peer, button);
+  assert.equal(await evalString(peer, `${button}.textContent`), '2');
 }
 
 export async function checkHomeHistoryKeyboard(shell: WebContents, until: UntilFn): Promise<void> {
