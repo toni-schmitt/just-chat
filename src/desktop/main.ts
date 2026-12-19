@@ -3638,13 +3638,21 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
     function finish(error?: string, data?: ProviderReplyData): void {
       if (delivery) delete delivery.onEcho;
       clearTimeout(timer);
-      target.contents.removeListener('render-process-gone', onGone);
+      if (!target.contents.isDestroyed()) {
+        target.contents.removeListener('render-process-gone', onGone);
+        target.contents.removeListener('destroyed', onPreviewClosed);
+      }
       ipcMain.removeListener(IPC_CHANNELS.providerReply, onReply);
       if (error) reject(new Error(error.slice(0, 300)));
       else resolve(data);
     }
     function onGone(): void {
       finish('The website stopped responding.');
+    }
+    // A normal chat switch destroys the guest without a renderer crash.
+    // The old preview cannot reply, and the next chat needs to bind its own.
+    function onPreviewClosed(): void {
+      finish();
     }
     function onReply(
       event: IpcMainEvent,
@@ -3680,6 +3688,8 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
       };
     ipcMain.on(IPC_CHANNELS.providerReply, onReply);
     target.contents.once('render-process-gone', onGone);
+    if (action === 'result' || action === 'prepare-widget-focus')
+      target.contents.once('destroyed', onPreviewClosed);
     target.contents.send(IPC_CHANNELS.providerCommand, request);
   });
 }
