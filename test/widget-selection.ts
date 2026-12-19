@@ -605,12 +605,45 @@ export async function checkWidgetSelection(
       () => blocked && !preview.detached,
       'the active mini app cannot navigate to another Gemini sandbox',
     );
-    await clickLiveWidget(guest, shell, preview, "document.querySelector('#edge')");
+    const edge = "document.querySelector('#edge')";
+    const selected = `${edge}.textContent === 'Right edge selected'`;
+    const initialEdge = `${edge}.textContent === 'Right edge'`;
+    await clickLiveWidget(guest, shell, preview, edge);
+    await until(() => evalBool(preview, selected), 'the Gemini mini app receives a trusted click');
+    // Both out-of-process frames have the same source URL. The provider
+    // replaces the loader with a separate document for each guide.
+    const firstKey = session.resultKey;
+    await send('Show a tablet mini app');
     await until(
       () =>
-        evalBool(preview, "document.querySelector('#edge').textContent === 'Right edge selected'"),
-      'the Gemini mini app receives a trusted click',
+        session.generating && evalBool(guest, "document.querySelectorAll('mini-app').length === 2"),
+      'Gemini starts the second mini app',
     );
+    await evalVoid(guest, 'window.finishPreview()');
+    await until(
+      async () =>
+        !session.generating &&
+        session.resultKey !== firstKey &&
+        (await evalBool(
+          guest,
+          "document.querySelectorAll('iframe[data-jc-live-frame]:popover-open').length === 2",
+        )) &&
+        Boolean(await liveWidgetFrame(guest, shell)),
+      'both hosted mini apps are visible at the same time',
+    );
+    const tablet = await liveWidgetFrame(guest, shell);
+    assert.ok(tablet && tablet !== preview);
+    assert.ok(await evalBool(tablet, initialEdge));
+    await clickLiveWidget(guest, shell, tablet, edge);
+    await until(() => evalBool(tablet, selected), 'the second hosted guide receives its own press');
+    await evalVoid(guest, 'window.finishPreview()');
+    await until(async () => {
+      const replacement = await liveWidgetFrame(guest, shell);
+      if (!replacement || replacement === tablet || replacement === preview) return false;
+      return evalBool(replacement, initialEdge);
+    }, 'replacing the second mini app binds its new document');
+    assert.ok(await evalBool(preview, selected));
+    await clickLiveWidget(guest, shell, preview, edge);
     await settled(true);
     return;
   }
