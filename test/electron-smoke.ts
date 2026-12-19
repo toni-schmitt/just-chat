@@ -54,7 +54,11 @@ import {
 } from './eval-helpers.ts';
 import { checkSavedChats } from './history-check.ts';
 import { editInlineResult, readInlineResult } from './inline-result.ts';
-import { checkComposerCycle, checkOptionsKeyboard } from './keyboard-check.ts';
+import {
+  checkComposerCycle,
+  checkOptionsKeyboard,
+  checkPreviewKeyboard,
+} from './keyboard-check.ts';
 import { checkLiveWidget } from './live-widget.ts';
 import { checkListContinuation } from './list-continuation.ts';
 import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
@@ -4578,9 +4582,13 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   for (const provider of PROVIDER_IDS) {
     await checkWidgetSelection(provider, context, until);
     await checkLiveWidget(provider, context, until);
+    await checkPreviewKeyboard(provider, context, until);
   }
   results.push(
     'All four providers kept widgets interactive during drawing, scrolling and theme changes. Both selections survived switching views. Replacing either reply kept the other preview running. Losing private mode closed the remaining preview.',
+  );
+  results.push(
+    'Enter and Space focused running guides without reopening them. Tab reached the guide controls. When the focused reply disappeared, the other guide stayed interactive across view changes for all four providers.',
   );
   await checkGestureFixture(context, until);
   await checkReplySources(context, until);

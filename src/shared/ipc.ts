@@ -29,6 +29,7 @@ export const IPC_CHANNELS = {
   appShortcut: 'app:shortcut',
   appProviderBounds: 'app:provider-bounds',
   appWidgetOffsets: 'app:widget-offsets',
+  appFocusWidget: 'app:focus-widget',
   appFocusProvider: 'app:focus-provider',
   appHistoryToggle: 'app:history-toggle',
   appHistoryVisibility: 'app:history-visibility',
@@ -60,6 +61,7 @@ export const IPC_CHANNELS = {
   providerFrameBound: 'provider:frame-bound',
   providerFrameFailed: 'provider:frame-failed',
   providerWidgetOffsets: 'provider:widget-offsets',
+  providerFocusWidget: 'provider:focus-widget',
 } as const;
 
 const emptyPayloadSchema = z.custom<Record<string, never> | undefined>(value => {
@@ -376,10 +378,16 @@ export interface RendererEventPayloads {
 export type VoidRendererEventChannel = typeof IPC_CHANNELS.appUnmountProvider;
 
 export const providerBoundsArgsSchema = z.tuple([z.string().min(1), boundsSchema]);
+export const widgetKeySchema = z.string().min(1).max(256);
+export const widgetFocusArgsSchema = z.tuple([
+  z.string().min(1),
+  z.number().int().nonnegative(),
+  widgetKeySchema,
+]);
 export const widgetOffsetsSchema = z
   .array(
     z.strictObject({
-      key: z.string().min(1).max(256),
+      key: widgetKeySchema,
       top: z.number().int().min(0).max(2_000_000),
     }),
   )
@@ -824,5 +832,6 @@ export interface JustChatBridge {
   readonly historyAction: (...args: z.infer<typeof historyActionArgsSchema>) => void;
   readonly setProviderBounds: (id: string, bounds: Bounds) => void;
   readonly setWidgetOffsets: (...args: z.infer<typeof widgetOffsetsArgsSchema>) => void;
+  readonly focusWidget: (...args: z.infer<typeof widgetFocusArgsSchema>) => void;
   readonly focusProvider: () => void;
 }

@@ -589,6 +589,22 @@ function placeLivePreviews(
   return true;
 }
 
+// Keyboard focus belongs to the running frame. Selecting its reply again
+// would close the current answer before the provider can move focus.
+function focusRunningWidget(key: string): boolean {
+  const packet = widgetLayouts.get(key);
+  if (
+    !packet?.layout?.liveFrameHeight ||
+    !guest ||
+    guest.inert ||
+    guest.dataset['mounted'] !== 'inline'
+  )
+    return false;
+  guest.focus({ preventScroll: true });
+  window.justChat.focusWidget(measuredSession, packet.version, key);
+  return true;
+}
+
 function measureProvider(): void {
   const currentAuth = state?.auth ?? null;
   const covered =
@@ -644,6 +660,7 @@ function measureProvider(): void {
   }
   const separate = isSeparatePanel(view.panel);
   const liveKeys = new Set(Object.values(view.liveKeys));
+  if (focusKey && !liveKeys.has(focusKey)) focusKey = '';
   // An old card can reserve its height while the provider finishes a turn.
   // It must not expose a strip of the guest or shift the surviving frames.
   const liveSlots = slots.filter(slot => liveKeys.has(slot.dataset['key'] ?? ''));
@@ -830,8 +847,8 @@ function measureProvider(): void {
   guestHost.setAttribute('data-mounted', view.panel);
   if (focusKey && view.resultKey === focusKey && target.hasAttribute('data-projected')) {
     preferredAt = chatScroll.scrollTop;
+    focusRunningWidget(focusKey);
     focusKey = '';
-    if (!localLayout) guest.focus({ preventScroll: true });
   }
 }
 
@@ -860,6 +877,7 @@ chatScroll.addEventListener('activate-result', event => {
     void invoke('panel', { id: state.current.id, mode: 'result', key }).catch(() => undefined);
     return;
   }
+  if (focusRunningWidget(key)) return;
   focusKey = key;
   preferredKey = key;
   preferredAt = chatScroll.scrollTop;

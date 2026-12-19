@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import type { WebContents } from 'electron';
+import type { SmokeContext } from '../src/desktop/test-hooks.ts';
+import type { ProviderId } from '../src/shared/ids.ts';
 import { IPC_CHANNELS } from '../src/shared/ipc.ts';
+import { clickLiveWidget } from './claude-sailfish.ts';
 import { evalBool, evalString, evalVoid } from './eval-helpers.ts';
-import { type UntilFn } from './inline-result.ts';
+import { liveWidgetFrame, type UntilFn } from './inline-result.ts';
 
 function press(shell: WebContents, keyCode: string, shortcut = false): void {
   const modifier = process.platform === 'darwin' ? 'meta' : 'control';
@@ -15,6 +18,104 @@ function press(shell: WebContents, keyCode: string, shortcut = false): void {
 const draft = "document.querySelector('#chat-draft')";
 const focused =
   "document.activeElement.id === 'chat-draft' && document.activeElement.checkVisibility()";
+
+export async function checkPreviewKeyboard(
+  provider: ProviderId,
+  { dispatch, current, shellContents: shell }: SmokeContext,
+  until: UntilFn,
+): Promise<void> {
+  await dispatch('new', { provider });
+  const session = current();
+  assert.ok(session);
+  const guest = session.contents;
+  await until(() => session.verified && session.composerReady, 'ready for keyboard input');
+  await evalVoid(
+    guest,
+    `window.fixtureDelay = 0;
+    window.fixtureStream = answer => {
+      answer.dataset.messageAuthorRole = 'assistant';
+      answer.innerHTML = '<div class="markdown">Choose an edge.</div><iframe title="Guide" sandbox="allow-scripts"></iframe>';
+      answer.querySelector('iframe').srcdoc = '<button onclick="this.textContent = Number(this.textContent) + 1">0</button>';
+      document.querySelector('#messages').append(answer);
+    }; void 0`,
+  );
+  const add = async (id: string) => {
+    const previous = session.resultKey;
+    await evalVoid(guest, `window.fixtureMessageId = ${JSON.stringify(id)}`);
+    await dispatch('send', { id: session.record.id, text: `Show a ${id} guide` });
+    await until(
+      async () =>
+        session.reply.status === 'complete' &&
+        session.resultKey !== previous &&
+        Boolean(await liveWidgetFrame(guest, shell)),
+      `${provider} opens the ${id} guide`,
+    );
+    const frame = await liveWidgetFrame(guest, shell);
+    assert.ok(frame);
+    return frame;
+  };
+  const first = await add('phone');
+  const second = await add('tablet');
+  const version = session.panelVersion;
+  const button = "document.querySelector('button')";
+  await clickLiveWidget(guest, shell, second, button);
+  const focusReply = async (index: number, key: string): Promise<void> => {
+    await evalVoid(shell, `document.querySelectorAll('.inline-result')[${String(index)}].focus()`);
+    press(shell, key);
+  };
+  await focusReply(0, 'Space');
+  await until(() => guest.focusedFrame === first, 'Space focuses the earlier running guide');
+  assert.equal(session.panelVersion, version, 'keyboard focus does not reopen a reply');
+  guest.debugger.attach('1.3');
+  try {
+    for (const type of ['rawKeyDown', 'keyUp']) {
+      await guest.debugger.sendCommand('Input.dispatchKeyEvent', {
+        type,
+        key: 'Tab',
+        code: 'Tab',
+        windowsVirtualKeyCode: 9,
+      });
+    }
+  } finally {
+    guest.debugger.detach();
+  }
+  await until(
+    () => evalBool(first, `document.activeElement === ${button}`),
+    'Tab enters the guide',
+  );
+  await focusReply(1, 'Enter');
+  await until(() => guest.focusedFrame === second, 'Enter focuses the later guide');
+  // The provider removes the first answer during activation. Reopening it
+  // used to close the selected answer before the missing one could open.
+  await evalVoid(
+    guest,
+    `(() => {
+    const older = document.querySelector('[data-message-id=phone]');
+    const remove = () => older.remove();
+    older.querySelector('iframe').addEventListener('focus', remove, { once: true });
+    document.querySelector('[data-just-chat-result=inline]').addEventListener('beforetoggle', remove, { once: true });
+  })()`,
+  );
+  await focusReply(0, 'Enter');
+  await until(
+    async () =>
+      first.detached &&
+      (await evalBool(shell, "document.querySelectorAll('.inline-result').length === 1")) &&
+      (await liveWidgetFrame(guest, shell)) === second,
+    'the other guide stays visible when the focused answer disappears',
+  );
+  assert.equal(session.panelVersion, version, 'neither guide needed to reopen');
+  await evalVoid(shell, "document.querySelector('[data-mode=original]').click()");
+  await until(() => session.panel === 'original', 'switch to Original after removal');
+  await evalVoid(shell, "document.querySelector('[data-mode=unified]').click()");
+  await until(
+    async () => (await liveWidgetFrame(guest, shell)) === second,
+    'the surviving guide returns in Unified',
+  );
+  assert.equal(await evalString(second, `${button}.textContent`), '1');
+  await clickLiveWidget(guest, shell, second, button);
+  assert.equal(await evalString(second, `${button}.textContent`), '2');
+}
 
 export async function checkOptionsKeyboard(
   shell: WebContents,

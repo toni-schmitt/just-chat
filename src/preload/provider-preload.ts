@@ -12,6 +12,7 @@ import {
   providerFrameBoundPayloadSchema,
   providerFrameFailedPayloadSchema,
   providerSnapshotAcceptedPayloadSchema,
+  widgetKeySchema,
   widgetOffsetsSchema,
   type ProviderStatePayload,
 } from '../shared/ipc.ts';
@@ -312,6 +313,17 @@ if (
     for (const [key, { entry }] of earlierFrames) positionFrame(key, entry);
     for (const entry of embeddedFrames.values()) {
       if (entry.liveHeight) positionFrame(resultKey, entry);
+    }
+  });
+  ipcRenderer.on(IPC_CHANNELS.providerFocusWidget, (_event, raw: unknown) => {
+    const parsed = widgetKeySchema.safeParse(raw);
+    if (!parsed.success || !offsets.has(parsed.data) || !adapter.privateState().verified) return;
+    const entry =
+      parsed.data === resultKey
+        ? [...embeddedFrames.values()].find(frame => frame.liveHeight)
+        : earlierFrames.get(parsed.data)?.entry;
+    if (entry?.liveHeight && entry.node.matches(':popover-open')) {
+      entry.node.focus({ preventScroll: true });
     }
   });
   widgetIds.watchShadow = root => layoutWatch?.observe(root);

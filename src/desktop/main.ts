@@ -53,6 +53,7 @@ import {
   providerSnapshotPayloadSchema,
   providerStatePayloadSchema,
   providerWidgetLayoutArgsSchema,
+  widgetFocusArgsSchema,
   widgetOffsetsArgsSchema,
   type ActionMap,
   type ActionName,
@@ -559,6 +560,27 @@ ipcMain.on(IPC_CHANNELS.appWidgetOffsets, (event, ...args: unknown[]) => {
   const keys = new Set(Object.values(current.liveKeys));
   if (offsets.some(frame => !keys.has(frame.key))) return;
   current.contents.send(IPC_CHANNELS.providerWidgetOffsets, offsets);
+});
+
+ipcMain.on(IPC_CHANNELS.appFocusWidget, (event, ...args: unknown[]) => {
+  if (
+    !isLocalSender(event) ||
+    screen !== 'provider' ||
+    !current?.verified ||
+    current.panel !== 'inline'
+  )
+    return;
+  const parsed = widgetFocusArgsSchema.safeParse(args);
+  if (!parsed.success) return;
+  const [sessionId, version, key] = parsed.data;
+  // An earlier guide keeps its own binding when a later reply is selected.
+  if (
+    current.sessionId !== sessionId ||
+    !Object.values(current.liveKeys).includes(key) ||
+    widgetFrameVersion(current, key) !== version
+  )
+    return;
+  current.contents.send(IPC_CHANNELS.providerFocusWidget, key);
 });
 
 ipcMain.on(IPC_CHANNELS.appFocusProvider, event => {

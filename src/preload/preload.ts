@@ -62,6 +62,9 @@ const bridge: JustChatBridge = {
   setWidgetOffsets: (...args) => {
     ipcRenderer.send(IPC_CHANNELS.appWidgetOffsets, ...args);
   },
+  focusWidget: (...args) => {
+    ipcRenderer.send(IPC_CHANNELS.appFocusWidget, ...args);
+  },
   focusProvider: () => {
     ipcRenderer.send(IPC_CHANNELS.appFocusProvider);
   },

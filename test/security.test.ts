@@ -20,6 +20,7 @@ import {
   providerSnapshotPayloadSchema,
   providerStatePayloadSchema,
   providerWidgetLayoutArgsSchema,
+  widgetFocusArgsSchema,
   widgetOffsetsArgsSchema,
 } from '../src/shared/ipc.ts';
 
@@ -254,6 +255,17 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
     { key: 'loading', retained: 'earlier', layout: {} },
   ]) {
     assert.equal(providerResultClosedPayloadSchema.safeParse(invalid).success, false);
+  }
+  assert.ok(widgetFocusArgsSchema.safeParse(['chat', 2, 'first']).success);
+  for (const invalid of [
+    ['', 2, 'first'],
+    ['chat', -1, 'first'],
+    ['chat', 1.5, 'first'],
+    ['chat', 2, ''],
+    ['chat', 2, 'x'.repeat(257)],
+    ['chat', 2, { key: 'first' }],
+  ]) {
+    assert.equal(widgetFocusArgsSchema.safeParse(invalid).success, false);
   }
   const positions = [
     { key: 'first', top: 0 },
