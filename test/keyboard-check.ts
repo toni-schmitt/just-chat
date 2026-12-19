@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import type { WebContents } from 'electron';
 import type { SmokeContext } from '../src/desktop/test-hooks.ts';
-import type { ProviderId } from '../src/shared/ids.ts';
+import { CHATGPT_ID, type ProviderId } from '../src/shared/ids.ts';
 import { IPC_CHANNELS } from '../src/shared/ipc.ts';
 import { clickLiveWidget } from './claude-sailfish.ts';
 import { evalBool, evalString, evalVoid } from './eval-helpers.ts';
@@ -29,19 +29,25 @@ export async function checkPreviewKeyboard(
   assert.ok(session);
   const guest = session.contents;
   await until(() => session.verified && session.composerReady, 'ready for keyboard input');
+  const guide = '<button onclick="this.textContent = Number(this.textContent) + 1">0</button>';
+  const wrapped = `<iframe sandbox="allow-scripts" src="data:text/html,${encodeURIComponent(guide)}"></iframe>`;
   await evalVoid(
     guest,
     `window.fixtureDelay = 0;
     window.fixtureStream = answer => {
       answer.dataset.messageAuthorRole = 'assistant';
-      answer.innerHTML = '<div class="markdown">Choose an edge.</div><iframe title="Guide" sandbox="allow-scripts"></iframe>';
-      answer.querySelector('iframe').srcdoc = '<button onclick="this.textContent = Number(this.textContent) + 1">0</button>';
+      answer.innerHTML = '<div class="markdown">Choose an edge.</div><button type="button">Left edge</button><iframe title="Guide" sandbox="allow-scripts"></iframe>';
+      answer.querySelector('iframe').srcdoc = window.guide;
       document.querySelector('#messages').append(answer);
     }; void 0`,
   );
   const add = async (id: string) => {
     const previous = session.resultKey;
-    await evalVoid(guest, `window.fixtureMessageId = ${JSON.stringify(id)}`);
+    const source = provider === CHATGPT_ID && id === 'phone' ? wrapped : guide;
+    await evalVoid(
+      guest,
+      `window.fixtureMessageId = ${JSON.stringify(id)}; window.guide = ${JSON.stringify(source)}`,
+    );
     await dispatch('send', { id: session.record.id, text: `Show a ${id} guide` });
     await until(
       async () =>
@@ -55,10 +61,26 @@ export async function checkPreviewKeyboard(
     return frame;
   };
   const first = await add('phone');
+  const firstKey = session.resultKey;
+  const firstVersion = session.panelVersion;
   const second = await add('tablet');
   const version = session.panelVersion;
   const button = "document.querySelector('button')";
   await clickLiveWidget(guest, shell, second, button);
+  const stale = [
+    ['previous-session', firstVersion, firstKey],
+    [session.sessionId, version, firstKey],
+    [session.sessionId, firstVersion, firstKey + '-removed'],
+  ];
+  guest.send(IPC_CHANNELS.providerFocusWidget, { key: firstKey, slot: 'retired' });
+  await evalVoid(
+    shell,
+    `(async () => {
+      for (const args of ${JSON.stringify(stale)}) window.justChat.focusWidget(...args);
+      await window.justChat.invoke('state');
+    })()`,
+  );
+  assert.ok(guest.focusedFrame === second, 'stale focus requests leave the active guide alone');
   const focusReply = async (index: number, key: string): Promise<void> => {
     await evalVoid(shell, `document.querySelectorAll('.inline-result')[${String(index)}].focus()`);
     press(shell, key);
@@ -86,6 +108,13 @@ export async function checkPreviewKeyboard(
     () => evalBool(first, `document.activeElement === ${button}`),
     'Tab enters the guide',
   );
+  await tab();
+  await until(
+    () => evalBool(second, `document.hasFocus() && document.activeElement === ${button}`),
+    'Tab continues into the next guide',
+  );
+  await tab();
+  await until(() => evalBool(shell, focused), 'Tab skips the covered provider page');
   await focusReply(1, 'Enter');
   await until(() => guest.focusedFrame === second, 'Enter focuses the later guide');
   // The earlier click left Chromium's tab order at the last button.
@@ -95,11 +124,6 @@ export async function checkPreviewKeyboard(
     'Tab enters a previously used guide from the start',
   );
   await tab();
-  await until(() => guest.focusedFrame !== second, 'Tab leaves the last control');
-  assert.ok(
-    await evalBool(guest, "document.activeElement.matches('body,iframe[data-jc-live-frame]')"),
-  );
-  if (guest.focusedFrame === guest.mainFrame) await tab();
   await until(() => evalBool(shell, focused), 'Tab reaches the Unified composer');
   // The provider removes the first answer during activation. Reopening it
   // used to close the selected answer before the missing one could open.
@@ -123,14 +147,74 @@ export async function checkPreviewKeyboard(
   assert.equal(session.panelVersion, version, 'neither guide needed to reopen');
   await evalVoid(shell, "document.querySelector('[data-mode=original]').click()");
   await until(() => session.panel === 'original', 'switch to Original after removal');
-  await evalVoid(shell, "document.querySelector('[data-mode=unified]').click()");
+  // Activate as soon as the slot returns, before the new binding arrives.
+  const restoreAndFocus = (): Promise<void> =>
+    evalVoid(
+      shell,
+      `(() => {
+      const unsubscribe = window.justChat.subscribe(({ current }) => {
+        const slot = document.querySelector('.inline-result');
+        if (current?.panel === 'original' || !slot?.checkVisibility()) return;
+        unsubscribe();
+        slot.focus();
+        slot.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      });
+      document.querySelector('[data-mode=unified]').click();
+    })()`,
+    );
+  await restoreAndFocus();
   await until(
-    async () => (await liveWidgetFrame(guest, shell)) === second,
-    'the surviving guide returns in Unified',
+    async () => guest.focusedFrame === second && (await liveWidgetFrame(guest, shell)) === second,
+    'the surviving guide receives the pending focus request in Unified',
   );
+  await tab();
+  await until(() => evalBool(second, `document.activeElement === ${button}`), 'Tab after restore');
   assert.equal(await evalString(second, `${button}.textContent`), '1');
   await clickLiveWidget(guest, shell, second, button);
   assert.equal(await evalString(second, `${button}.textContent`), '2');
+
+  // Activating a projected button beside a guide still needs the provider
+  // to select the reply. Its removal must not briefly park the other guide.
+  const third = await add('watch');
+  await evalVoid(
+    guest,
+    `document.querySelector('[data-just-chat-result=inline]').addEventListener('beforetoggle',
+      () => document.querySelector('[data-message-id=tablet]').remove(), { once: true })`,
+  );
+  await evalVoid(
+    shell,
+    `window.guideParks = 0;
+     window.stopCounting = window.justChat.onParkProvider(() => window.guideParks++);
+     document.querySelector('.widget-content').shadowRoot.querySelector('button').click()`,
+  );
+  await until(
+    async () =>
+      second.detached &&
+      (await evalBool(shell, "document.querySelectorAll('.inline-result').length === 1")),
+    'the earlier reply disappeared while its button was activated',
+  );
+  await clickLiveWidget(guest, shell, third, button);
+  assert.equal(await evalString(third, `${button}.textContent`), '1');
+  assert.ok(await evalBool(shell, 'window.stopCounting(); window.guideParks === 0'));
+
+  // Drop a pending request when its reply goes away before binding.
+  const last = await add('laptop');
+  await evalVoid(shell, "document.querySelector('[data-mode=original]').click()");
+  await until(() => session.panel === 'original', 'switch to Original with both guides');
+  await evalVoid(
+    guest,
+    `(() => {
+      const pending = document.querySelector('[data-message-id=watch]');
+      pending.addEventListener('beforetoggle', () => pending.remove(), { once: true });
+    })()`,
+  );
+  await restoreAndFocus();
+  await until(
+    async () => third.detached && (await liveWidgetFrame(guest, shell)) === last,
+    'losing a pending guide does not block the other guide from returning',
+  );
+  await clickLiveWidget(guest, shell, last, button);
+  assert.equal(await evalString(last, `${button}.textContent`), '1');
 }
 
 export async function checkOptionsKeyboard(

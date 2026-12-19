@@ -4588,7 +4588,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     'All four providers kept widgets interactive during drawing, scrolling and theme changes. Both selections survived switching views. Replacing either reply kept the other preview running. Losing private mode closed the remaining preview.',
   );
   results.push(
-    'Enter and Space focused running guides without reopening them. Tab reached the guide controls. When the focused reply disappeared, the other guide stayed interactive across view changes for all four providers.',
+    'All four providers ignored stale focus requests. Enter and Space entered running guides without reopening them. Tab moved through both guides to the composer. Removing a reply during activation or restoration left the other guide interactive.',
   );
   await checkGestureFixture(context, until);
   await checkReplySources(context, until);
