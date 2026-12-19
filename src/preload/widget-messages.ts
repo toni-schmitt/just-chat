@@ -1,7 +1,6 @@
 interface WidgetHandlers {
   start(): void;
   stop(): void;
-  focus?(): void;
   control?(id: number, value: unknown): void;
   child?(source: MessageEventSource | null, message: Record<string, unknown>): void;
 }
@@ -32,8 +31,6 @@ export function listenForWidget(token: string, handlers: WidgetHandlers): void {
       clearTimeout(pending);
       active = true;
       handlers.start();
-    } else if (active && data['focus'] === true) {
-      handlers.focus?.();
     } else if (
       active &&
       typeof data['control'] === 'number' &&

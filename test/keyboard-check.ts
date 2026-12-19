@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import type { WebContents } from 'electron';
 import type { SmokeContext } from '../src/desktop/test-hooks.ts';
 import { CHATGPT_ID, type ProviderId } from '../src/shared/ids.ts';
-import { IPC_CHANNELS, providerReplyArgsSchema } from '../src/shared/ipc.ts';
+import {
+  IPC_CHANNELS,
+  providerReplyArgsSchema,
+  type ProviderCommandRequest,
+} from '../src/shared/ipc.ts';
 import { clickLiveWidget } from './claude-sailfish.ts';
 import { evalBool, evalString, evalVoid } from './eval-helpers.ts';
 import { liveWidgetFrame, type UntilFn } from './inline-result.ts';
@@ -81,15 +85,36 @@ export async function checkPreviewKeyboard(
     [session.sessionId, version, firstKey],
     [session.sessionId, firstVersion, firstKey + '-removed'],
   ];
-  guest.send(IPC_CHANNELS.providerFocusWidget, { key: firstKey, slot: 'retired' });
-  await evalVoid(
-    shell,
-    `(async () => {
-      for (const args of ${JSON.stringify(stale)}) window.justChat.focusWidget(...args);
-      await window.justChat.invoke('state');
-    })()`,
+  const expectRejection = async (activate: () => void | Promise<void>, label: string) => {
+    let rejected = false;
+    const onReply = (_event: unknown, ...args: unknown[]): void => {
+      const reply = providerReplyArgsSchema.safeParse(args);
+      if (reply.success && reply.data[2]?.canFocusWidget === false) rejected = true;
+    };
+    guest.ipc.on(IPC_CHANNELS.providerReply, onReply);
+    try {
+      await activate();
+      await until(() => rejected, label);
+    } finally {
+      guest.ipc.off(IPC_CHANNELS.providerReply, onReply);
+    }
+  };
+  await expectRejection(() => {
+    guest.send(IPC_CHANNELS.providerCommand, {
+      id: 'retired-slot',
+      action: 'prepare-widget-focus',
+      value: { key: firstKey, slot: 'retired' },
+      expiresAt: Date.now() + 3000,
+    } satisfies ProviderCommandRequest);
+  }, 'the provider rejects a retired slot');
+  assert.ok(
+    await evalBool(
+      shell,
+      `Promise.all(${JSON.stringify(stale)}.map(args => window.justChat.focusWidget(...args)))
+        .then(results => results.every(ready => ready === false))`,
+    ),
+    'the shell receives a rejection for every stale request',
   );
-  await evalVoid(guest, 'void 0');
   assert.ok(guest.focusedFrame === second, 'stale focus requests leave the active guide alone');
   const focusReply = async (index: number, key: string): Promise<void> => {
     await evalVoid(shell, `document.querySelectorAll('.inline-result')[${String(index)}].focus()`);
@@ -324,27 +349,19 @@ export async function checkPreviewKeyboard(
     "window.reentered = false; addEventListener('focus', () => { window.reentered = true })",
   );
   const target = "document.querySelector('[data-message-id=laptop] iframe')";
-  let rejected = false;
-  const onReply = (_event: unknown, ...args: unknown[]): void => {
-    const reply = providerReplyArgsSchema.safeParse(args);
-    if (reply.success && reply.data[2]?.canFocusWidget === false) rejected = true;
-  };
-  guest.ipc.on(IPC_CHANNELS.providerReply, onReply);
-  try {
-    await evalVoid(guest, `${target}.sandbox.remove('allow-scripts')`);
-    await focusReply(0, 'Enter');
-    await until(() => rejected, 'the provider rejects a guide with a changed sandbox');
-    await evalVoid(shell, "window.justChat.invoke('state')");
-    assert.ok(
-      await evalBool(shell, "document.activeElement === document.querySelector('.inline-result')"),
-      'a rejected guide leaves focus on the requested reply',
-    );
-    assert.ok(await evalBool(guest, `document.activeElement !== ${target}`));
-    assert.ok(await evalBool(peer, '!window.reentered && !document.hasFocus()'));
-    assert.equal(session.panelVersion, beforeRejection);
-  } finally {
-    guest.ipc.off(IPC_CHANNELS.providerReply, onReply);
-  }
+  await evalVoid(guest, `${target}.sandbox.remove('allow-scripts')`);
+  await expectRejection(
+    () => focusReply(0, 'Enter'),
+    'the provider rejects a guide with a changed sandbox',
+  );
+  await evalVoid(shell, "window.justChat.invoke('state')");
+  assert.ok(
+    await evalBool(shell, "document.activeElement === document.querySelector('.inline-result')"),
+    'a rejected guide leaves focus on the requested reply',
+  );
+  assert.ok(await evalBool(guest, `document.activeElement !== ${target}`));
+  assert.ok(await evalBool(peer, '!window.reentered && !document.hasFocus()'));
+  assert.equal(session.panelVersion, beforeRejection);
 }
 
 export async function checkHomeHistoryKeyboard(shell: WebContents, until: UntilFn): Promise<void> {

@@ -647,9 +647,7 @@ async function focusRunningWidget(key: string): Promise<void> {
   const requester = document.activeElement;
   // The slot can outlive a provider update. Leave focus on the reply until
   // the provider confirms the same guide is still available.
-  const ready = await window.justChat
-    .prepareWidgetFocus(sessionId, version, key)
-    .catch(() => false);
+  const ready = await window.justChat.focusWidget(sessionId, version, key).catch(() => false);
   if (
     !ready ||
     sessionId !== measuredSession ||
@@ -661,7 +659,6 @@ async function focusRunningWidget(key: string): Promise<void> {
   )
     return;
   guest.focus({ preventScroll: true });
-  window.justChat.focusWidget(sessionId, version, key);
 }
 
 function measureProvider(): void {

@@ -9,7 +9,6 @@ import {
   MAX_SNAPSHOT_TOTAL_CHARS,
   providerCommandRequestSchema,
   providerFlushPayloadSchema,
-  providerFocusWidgetSchema,
   providerFrameBoundPayloadSchema,
   providerFrameFailedPayloadSchema,
   providerSnapshotAcceptedPayloadSchema,
@@ -295,6 +294,7 @@ if (
   widgetIds.watchImage = watchWidgetImages(scheduleLayout);
   const embeddedFrames = new Map<HTMLIFrameElement, EmbeddedFrameState>();
   const earlierFrames = new Map<string, { root: Element; entry: EmbeddedFrameState }>();
+  let preparedFocus: { key: string; slot: string } | undefined;
   let offsets = new Map<string, number>();
 
   function positionFrame(key: string, entry: EmbeddedFrameState): void {
@@ -335,22 +335,28 @@ if (
     const entry = focusTarget(key, slot);
     if (!entry || document.hasFocus()) return false;
     entry.node.focus({ preventScroll: true });
-    return document.activeElement === entry.node && focusTarget(key, slot) === entry;
+    if (document.activeElement !== entry.node || focusTarget(key, slot) !== entry) return false;
+    document.documentElement.toggleAttribute('data-jc-widget-focus', true);
+    preparedFocus = { key, slot };
+    return true;
   }
 
-  ipcRenderer.on(IPC_CHANNELS.providerFocusWidget, (_event, raw: unknown) => {
-    const parsed = providerFocusWidgetSchema.safeParse(raw);
-    if (!parsed.success) return;
-    const { key, slot } = parsed.data;
-    const entry = focusTarget(key, slot);
-    if (!entry) return;
-    document.documentElement.toggleAttribute('data-jc-widget-focus', true);
-    entry.node.focus({ preventScroll: true });
-    if (document.activeElement !== entry.node || !entry.node.isConnected) return;
-    // Re-entering the same iframe can leave only its element focused.
-    const child = entry.node.contentWindow;
-    child?.focus();
-    child?.postMessage({ jcWidget: entry.token, focus: true }, '*');
+  window.addEventListener('focus', () => {
+    const request = preparedFocus;
+    if (!request) return;
+    // Chromium can overwrite a focus change during native activation.
+    // Enter the selected document in the next task if it still owns focus.
+    setTimeout(() => {
+      if (preparedFocus !== request) return;
+      preparedFocus = undefined;
+      const entry = focusTarget(request.key, request.slot);
+      if (document.activeElement !== entry?.node || !document.hasFocus()) return;
+      entry.node.contentWindow?.focus();
+    }, 0);
+  });
+  window.addEventListener('blur', () => {
+    // Tab may have entered the guide before the focus task ran.
+    preparedFocus = undefined;
   });
   widgetIds.watchShadow = root => layoutWatch?.observe(root);
 
@@ -813,6 +819,7 @@ if (
   function stopResult(keepWidgets = false): void {
     closeFile();
     if (!keepWidgets) {
+      preparedFocus = undefined;
       document.documentElement.removeAttribute('data-jc-widget-focus');
       for (const { entry } of earlierFrames.values()) releaseFrame(entry);
       offsets.clear();

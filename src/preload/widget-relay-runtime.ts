@@ -8,6 +8,17 @@ export function installRelay(token: string, live: boolean): boolean {
   const frame = document.body.querySelector('iframe');
   if (!frame || document.querySelectorAll('iframe').length !== 1) return false;
   const sheet = new CSSStyleSheet();
+  let entryTimer = 0;
+  const enterFrame = (): void => {
+    clearTimeout(entryTimer);
+    enterWidgetDocument();
+    // The wrapper can receive native focus directly. Leave any control
+    // reached by Tab alone while Chromium finishes activating the frame.
+    entryTimer = window.setTimeout(() => {
+      if (frame.isConnected && document.hasFocus() && document.activeElement === document.body)
+        frame.contentWindow?.focus();
+    }, 0);
+  };
   const notify = (): void => {
     parent.postMessage({ jcWidget: token, rebind: true }, '*');
   };
@@ -29,21 +40,16 @@ export function installRelay(token: string, live: boolean): boolean {
       document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
       mutations.observe(document.body, { childList: true, subtree: true });
       frame.addEventListener('load', notify);
-      if (live) window.addEventListener('focus', enterWidgetDocument);
+      if (live) window.addEventListener('focus', enterFrame);
       frame.contentWindow?.postMessage({ jcWidget: token, refresh: true }, '*');
     },
     stop() {
       frame.contentWindow?.postMessage({ jcWidget: token, stop: true }, '*');
       frame.removeEventListener('load', notify);
-      window.removeEventListener('focus', enterWidgetDocument);
+      window.removeEventListener('focus', enterFrame);
+      clearTimeout(entryTimer);
       mutations.disconnect();
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== sheet);
-    },
-    focus() {
-      if (!live || !frame.isConnected || !document.hasFocus() || document.activeElement === frame)
-        return;
-      frame.contentWindow?.focus();
-      frame.contentWindow?.postMessage({ jcWidget: token, focus: true }, '*');
     },
     control(id, value) {
       if (!live) frame.contentWindow?.postMessage({ jcWidget: token, control: id, value }, '*');

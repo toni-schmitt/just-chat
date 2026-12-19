@@ -566,7 +566,7 @@ ipcMain.on(IPC_CHANNELS.appWidgetOffsets, (event, ...args: unknown[]) => {
   current.contents.send(IPC_CHANNELS.providerWidgetOffsets, offsets);
 });
 
-function widgetFocusRequest(event: IpcMainEvent | IpcMainInvokeEvent, args: unknown[]) {
+function widgetFocusRequest(event: IpcMainInvokeEvent, args: unknown[]) {
   if (
     !isLocalSender(event) ||
     screen !== 'provider' ||
@@ -588,19 +588,12 @@ function widgetFocusRequest(event: IpcMainEvent | IpcMainInvokeEvent, args: unkn
   return { target: current, key, slot: frame.slot };
 }
 
-ipcMain.handle(IPC_CHANNELS.appPrepareWidgetFocus, async (event, ...args: unknown[]) => {
+ipcMain.handle(IPC_CHANNELS.appFocusWidget, async (event, ...args: unknown[]) => {
   const request = widgetFocusRequest(event, args);
   if (!request) return false;
   const { target, key, slot } = request;
   const reply = await providerCommand(target, 'prepare-widget-focus', { key, slot });
   return reply?.canFocusWidget === true && widgetFocusRequest(event, args)?.slot === slot;
-});
-
-ipcMain.on(IPC_CHANNELS.appFocusWidget, (event, ...args: unknown[]) => {
-  const request = widgetFocusRequest(event, args);
-  if (!request) return;
-  const { target, key, slot } = request;
-  target.contents.send(IPC_CHANNELS.providerFocusWidget, { key, slot });
 });
 
 ipcMain.on(IPC_CHANNELS.appFocusProvider, event => {
