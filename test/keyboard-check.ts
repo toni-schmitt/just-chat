@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import type { WebContents } from 'electron';
 import type { SmokeContext } from '../src/desktop/test-hooks.ts';
 import { CHATGPT_ID, type ProviderId } from '../src/shared/ids.ts';
-import { IPC_CHANNELS } from '../src/shared/ipc.ts';
+import { IPC_CHANNELS, providerReplyArgsSchema } from '../src/shared/ipc.ts';
 import { clickLiveWidget } from './claude-sailfish.ts';
 import { evalBool, evalString, evalVoid } from './eval-helpers.ts';
 import { liveWidgetFrame, type UntilFn } from './inline-result.ts';
@@ -156,9 +156,14 @@ export async function checkPreviewKeyboard(
     "document.querySelector('.widget-content').shadowRoot.querySelector('[data-live-frame]')";
   await evalVoid(
     shell,
-    `${marker}.style.display = 'none'; window.dispatchEvent(new Event('resize'))`,
+    `${marker}.style.display = 'none'; window.dispatchEvent(new Event('resize'));
+    window.activationSeen = false;
+    window.addEventListener('activate-result', () => { window.activationSeen = true }, { once: true })`,
   );
   await focusReply(0, 'Enter');
+  await until(() => evalBool(shell, 'window.activationSeen'), 'Enter activates the hidden reply');
+  await evalVoid(shell, "window.justChat.invoke('state')");
+  assert.equal(session.panelVersion, version, 'a hidden guide does not reopen');
   assert.ok(
     await evalBool(shell, "document.activeElement === document.querySelector('.inline-result')"),
     'activating a hidden guide leaves focus on its reply',
@@ -303,15 +308,36 @@ export async function checkPreviewKeyboard(
   assert.equal(await evalString(last, `${button}.textContent`), '1');
 
   // A valid request can arrive after the provider changes the sandbox.
-  const target = "document.querySelector('[data-message-id=laptop] iframe')";
-  const slot = await evalString(guest, `${target}.dataset.jcFrameSlot`);
-  assert.ok(slot);
-  await evalVoid(guest, `${target}.blur(); ${target}.sandbox.remove('allow-scripts')`);
-  guest.send(IPC_CHANNELS.providerFocusWidget, { key: session.resultKey, slot });
-  assert.ok(
-    await evalBool(guest, `document.activeElement !== ${target}`),
-    'a guide with a changed sandbox cannot take focus',
+  // Wait for that rejection, including the trip back to the shell.
+  const peer = await add('desktop');
+  const beforeRejection = session.panelVersion;
+  await clickLiveWidget(guest, shell, peer, button);
+  await evalVoid(
+    peer,
+    "window.reentered = false; addEventListener('focus', () => { window.reentered = true })",
   );
+  const target = "document.querySelector('[data-message-id=laptop] iframe')";
+  let rejected = false;
+  const onReply = (_event: unknown, ...args: unknown[]): void => {
+    const reply = providerReplyArgsSchema.safeParse(args);
+    if (reply.success && reply.data[2]?.canFocusWidget === false) rejected = true;
+  };
+  guest.ipc.on(IPC_CHANNELS.providerReply, onReply);
+  try {
+    await evalVoid(guest, `${target}.sandbox.remove('allow-scripts')`);
+    await focusReply(0, 'Enter');
+    await until(() => rejected, 'the provider rejects a guide with a changed sandbox');
+    await evalVoid(shell, "window.justChat.invoke('state')");
+    assert.ok(
+      await evalBool(shell, "document.activeElement === document.querySelector('.inline-result')"),
+      'a rejected guide leaves focus on the requested reply',
+    );
+    assert.ok(await evalBool(guest, `document.activeElement !== ${target}`));
+    assert.ok(await evalBool(peer, '!window.reentered && !document.hasFocus()'));
+    assert.equal(session.panelVersion, beforeRejection);
+  } finally {
+    guest.ipc.off(IPC_CHANNELS.providerReply, onReply);
+  }
 }
 
 export async function checkHomeHistoryKeyboard(shell: WebContents, until: UntilFn): Promise<void> {
