@@ -328,6 +328,10 @@ if (
         : held?.entry;
     if (root && entry?.liveHeight && entry.slot === slot && validPreview(root, entry)) {
       entry.node.focus({ preventScroll: true });
+      // Re-entering the same iframe can leave only its element focused.
+      const child = entry.node.contentWindow;
+      child?.focus();
+      child?.postMessage({ jcWidget: entry.token, focus: true }, '*');
     }
   });
   widgetIds.watchShadow = root => layoutWatch?.observe(root);

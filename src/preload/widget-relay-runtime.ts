@@ -36,6 +36,11 @@ export function installRelay(token: string, live: boolean): boolean {
       mutations.disconnect();
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== sheet);
     },
+    focus() {
+      if (!live || !frame.isConnected || !document.hasFocus()) return;
+      frame.contentWindow?.focus();
+      frame.contentWindow?.postMessage({ jcWidget: token, focus: true }, '*');
+    },
     control(id, value) {
       if (!live) frame.contentWindow?.postMessage({ jcWidget: token, control: id, value }, '*');
     },
