@@ -82,6 +82,20 @@ export async function checkLandscapes(shell: WebContents, until: UntilFn): Promi
     && !document.querySelector('.painting')`,
     ),
   );
+  assert.ok(
+    await evalBool(
+      shell,
+      `(() => {
+        const range = document.querySelector('#chat-strength');
+        const label = range.labels[0];
+        const output = document.querySelector('.strength output');
+        label?.click();
+        return document.activeElement === range && label?.textContent.trim() === 'Background in chats'
+          && output.htmlFor.contains(range.id) && output.value === '65%';
+      })()`,
+    ),
+    'the background label names and focuses the slider, with a separate percentage',
+  );
   await click('#large-text');
   const media = (theme: string, motion = 'no-preference') =>
     shell.debugger.sendCommand('Emulation.setEmulatedMedia', {

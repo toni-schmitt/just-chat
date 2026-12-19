@@ -54,8 +54,11 @@ export function landscapeControls(icon: (name: string) => string): string {
       <button class="text-button photo-remove">Remove photo</button></div>
     <label class="text-size painting-motion"><input type="checkbox" id="painting-motion">Animate paintings
       <span>Reduce Motion is on</span></label>
-    <label class="strength">Background in chats <output></output>
-      <input id="chat-strength" type="range" min="0" max="100" step="5"></label>
+    <div class="strength">
+      <label for="chat-strength">Background in chats</label>
+      <output for="chat-strength"></output>
+      <input id="chat-strength" type="range" min="0" max="100" step="5">
+    </div>
     <label class="text-size"><input type="checkbox" id="large-text">Larger chat text</label>
   </fieldset>`;
 }
