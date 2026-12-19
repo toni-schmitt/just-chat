@@ -107,7 +107,10 @@ export function createWidgetLabelReader(
 ): (el: Element, style: CSSStyleDeclaration) => boolean {
   const color = createColorSampler(root);
   const painted = new WeakSet<Element>();
+  const ink = root.ownerDocument.defaultView?.getComputedStyle(root).color;
   return (el, style) => {
+    // The preview surface itself is themed, even when its background is blue.
+    if (el === root) return false;
     if (el.parentElement && painted.has(el.parentElement)) {
       painted.add(el);
       return false;
@@ -121,7 +124,9 @@ export function createWidgetLabelReader(
       painted.add(el);
       return false;
     }
-    if (!button) return false;
+    // A cached reply must follow theme changes after the provider moves on.
+    // Its inherited text can be the chat's green ink rather than a neutral gray.
+    if (!button) return style.color === ink;
     for (const side of ['::before', '::after']) {
       const layer = el.ownerDocument.defaultView?.getComputedStyle(el, side);
       if (

@@ -244,11 +244,11 @@ export async function checkLiveWidget(
         shell,
         `(() => {
           const sample = document.createElement('span');
-          sample.style.cssText = 'background:var(--accent);color:var(--accent-text)';
+          sample.style.background = 'var(--field)';
           document.body.append(sample);
-          const chat = getComputedStyle(document.querySelector('.unified-chat'));
-          const button = getComputedStyle(sample);
-          const palette = [chat.backgroundColor, chat.color, chat.fontFamily, chat.webkitFontSmoothing, button.backgroundColor, button.color];
+          const chat = getComputedStyle(document.querySelector('.chat-turn.assistant'));
+          const button = getComputedStyle(document.querySelector('[data-mode=unified]'));
+          const palette = [getComputedStyle(sample).backgroundColor, chat.color, chat.fontFamily, chat.webkitFontSmoothing, button.backgroundColor, button.color, button.borderRadius];
           sample.remove();
           return JSON.stringify(palette);
         })()`,
@@ -263,8 +263,8 @@ export async function checkLiveWidget(
           const band = getComputedStyle(document.querySelector('#band'));
           return diagram.color === 'rgb(255, 255, 255)' && diagram.backgroundColor === 'rgb(22, 71, 88)' &&
             band.color === 'rgb(255, 255, 255)' && band.backgroundColor === 'rgb(51, 30, 36)' &&
-            JSON.stringify([body.backgroundColor, body.color, body.fontFamily, body.webkitFontSmoothing, button.backgroundColor, button.color]) === ${JSON.stringify(palette)} &&
-            body.fontSize === '15px' && button.borderRadius === '8px' &&
+            JSON.stringify([body.backgroundColor, body.color, body.fontFamily, body.webkitFontSmoothing, button.backgroundColor, button.color, button.borderRadius]) === ${JSON.stringify(palette)} &&
+            body.fontSize === '15px' &&
             document.querySelector('#side').textContent === 'Right edge';
         })()`,
           ),
@@ -730,7 +730,7 @@ export async function checkLiveWidget(
   );
   const background = await evalString(
     shell,
-    "getComputedStyle(document.querySelector('.unified-chat')).backgroundColor",
+    "getComputedStyle(document.querySelector('.provider-surface')).backgroundColor",
   );
   assert.ok(
     await evalBool(

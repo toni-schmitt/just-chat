@@ -105,7 +105,7 @@ export async function checkWidgetSelection(
     window.fixtureStream = answer => {
       delete window.fixtureStream;
       answer.dataset.messageAuthorRole = 'assistant';
-      answer.innerHTML = '<div class="markdown">Choose an edge.</div><iframe title="Gesture guide"></iframe>';
+      answer.innerHTML = '<div class="markdown"><strong>Choose an edge.</strong></div><iframe title="Gesture guide"></iframe>';
       const frame = answer.querySelector('iframe');
       frame.height = '460';
       frame.sandbox = 'allow-scripts';
@@ -172,9 +172,9 @@ export async function checkWidgetSelection(
       sample.style.cssText = 'background:var(--' + fill + ');color:var(--' + ink + ')';
       const style = getComputedStyle(button), expected = getComputedStyle(sample);
       return style.backgroundColor === expected.backgroundColor && style.color === expected.color &&
-        style.fontSize === '13px' && style.borderRadius === '8px';
+        style.fontSize === '13px' && parseFloat(style.borderRadius) >= button.offsetHeight / 2;
     };
-    const matchesTheme = matches(selected, 'accent', 'accent-text') && matches(idle, 'surface', 'text');
+    const matchesTheme = matches(selected, 'jc-water', 'jc-on-water') && matches(idle, 'jc-field', 'jc-ink');
     sample.remove();
     return matchesTheme && area.querySelector('#status')?.textContent ===
       '${right ? 'Right' : 'Left'} edge selected';
@@ -247,7 +247,7 @@ export async function checkWidgetSelection(
       `(() => {
       const key = ${root}.querySelector('#legend-key');
       const thumb = ${root}.querySelector('[role=switch] > span[aria-hidden=true]');
-      return key.dataset.jcPaper === 'selected' && getComputedStyle(key).borderRadius === '8px' &&
+      return key.dataset.jcPaper === 'selected' && parseFloat(getComputedStyle(key).borderRadius) >= key.offsetHeight / 2 &&
         getComputedStyle(key).fontSize === '13px' && thumb?.offsetWidth === 14;
     })()`,
     ),
@@ -365,10 +365,10 @@ export async function checkWidgetSelection(
         sample.style.cssText = 'background:var(--' + fill + ');color:var(--' + ink + ')';
         const style = getComputedStyle(button), expected = getComputedStyle(sample);
         return style.backgroundColor === expected.backgroundColor && style.color === expected.color &&
-          getComputedStyle(button.lastElementChild).color === expected.color && style.borderRadius === '8px' &&
+          getComputedStyle(button.lastElementChild).color === expected.color && parseFloat(style.borderRadius) >= button.offsetHeight / 2 &&
           !button.querySelector('[aria-hidden=true]');
       };
-      const correct = matches(chosen,'accent','accent-text') && matches(idle,'surface','text');
+      const correct = matches(chosen,'water','on-water') && matches(idle,'field','ink');
       sample.remove();
       return correct;
     })()`;
@@ -402,9 +402,13 @@ export async function checkWidgetSelection(
   try {
     for (const mode of ['dark', 'light'] as const) {
       await dispatch('appearance', { mode });
-      const ink = mode === 'dark' ? 'rgb(237, 236, 232)' : 'rgb(41, 45, 42)';
       await until(
-        () => evalBool(shell, `getComputedStyle(${root}.host).color === '${ink}'`),
+        () =>
+          evalBool(
+            shell,
+            `matchMedia('(prefers-color-scheme: ${mode})').matches &&
+          getComputedStyle(${root}.host).color === getComputedStyle(document.querySelector('.chat-turn.assistant')).color`,
+          ),
         `the widget uses the ${mode} theme`,
       );
       for (const index of [1, 0]) {
@@ -520,13 +524,14 @@ export async function checkWidgetSelection(
             const area = ${root};
             const pages = Array.from(area.querySelectorAll('[data-embedded-widget]'));
             const sample = document.createElement('span');
-            sample.style.cssText = 'background:var(--still-surface);color:var(--text)';
+            sample.style.cssText = 'background:var(--field);color:var(--ink)';
             document.body.append(sample);
             const expected = getComputedStyle(sample);
             const matches = pages.length === 2 && pages.every(page => {
               const style = getComputedStyle(page);
               return style.backgroundColor === expected.backgroundColor && style.color === expected.color;
-            }) && getComputedStyle(area.querySelector('#status')).color === expected.color;
+            }) && getComputedStyle(area.querySelector('#status')).color === expected.color &&
+            getComputedStyle(area.querySelector('strong')).color === expected.color;
             sample.remove();
             return matches;
           })()`,
@@ -544,9 +549,11 @@ export async function checkWidgetSelection(
         const area = ${root}, host = area.host;
         const guide = area.querySelector('#status').closest('section');
         const legend = area.querySelector('#legend-row');
-        const fits = () => [guide, legend].every(row =>
-          Math.abs(row.offsetWidth - row.closest('[data-embedded-widget]').clientWidth) <= 1
-        ) && Math.abs(legend.querySelector('[role=switch]').getBoundingClientRect().right -
+        const fits = () => [guide, legend].every(row => {
+          const page = row.closest('[data-embedded-widget]'), style = getComputedStyle(page);
+          const content = page.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+          return Math.abs(row.offsetWidth - content) <= 1;
+        }) && Math.abs(legend.querySelector('[role=switch]').getBoundingClientRect().right -
           legend.getBoundingClientRect().right) <= 1;
         if (!fits()) return false;
         const width = guide.offsetWidth, initial = host.style.width;

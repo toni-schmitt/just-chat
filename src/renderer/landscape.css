@@ -141,8 +141,11 @@ body[data-screen='provider']:not(:has(.composing)) .scene-switch,
 body:has(.shell-panel:not([hidden])) .scene-switch {
   display: none;
 }
+.large-chat {
+  --chat-text-size: 19px;
+}
 .large-chat :is(.answer-body, .transcript-text, .reading-preview, .chat-composer textarea) {
-  font-size: 19px;
+  font-size: var(--chat-text-size);
 }
 .chat-turn.assistant {
   color: var(--ink);

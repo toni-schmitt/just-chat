@@ -24,12 +24,15 @@
   --still-ink: light-dark(#475772, #b7c9e4);
   --still-wash: light-dark(#e9edf3, #303c4c);
 
-  /* Shared by the shell and Just Chat's fallback controls in live results. */
+  /* The shell, running previews and filtered replies share these colors. */
   --jc-ink: light-dark(#193c3a, #fff5ed);
   --jc-field: light-dark(#fffcf6, #293650);
   --jc-water: light-dark(#20594e, #f7ceac);
   --jc-on-water: light-dark(#fffdf6, #232d44);
   --jc-line: color-mix(in srgb, var(--jc-ink) 15%, transparent);
+  --jc-tone: light-dark(#dcece3, #394968);
+  --jc-quiet: light-dark(#416159, #c0cfe6);
+  --jc-control-fill: color-mix(in srgb, var(--jc-ink) 5%, var(--jc-field));
   --jc-button-shadow:
     inset 0 1px 0 light-dark(#fffc, #ffffff0f), 0 1px 3px light-dark(#30493912, #070e221f);
 

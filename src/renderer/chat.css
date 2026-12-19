@@ -802,7 +802,7 @@ button.chat-link {
   opacity: 0;
   pointer-events: none;
   z-index: -1;
-  background: var(--still-surface);
+  background: var(--field);
 }
 .provider-surface[data-mounted] {
   position-anchor: --live-answer;

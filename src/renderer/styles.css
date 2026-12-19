@@ -7,11 +7,11 @@
   --field: var(--jc-field);
   --glass: color-mix(in srgb, var(--field) 88%, transparent);
   --line: var(--jc-line);
-  --tone: light-dark(#dcece3, #394968);
+  --tone: var(--jc-tone);
   --focus: var(--water);
   --tool-shadow: var(--jc-button-shadow);
-  --control-fill: color-mix(in srgb, var(--ink) 5%, var(--field));
-  --quiet: light-dark(#416159, #c0cfe6);
+  --control-fill: var(--jc-control-fill);
+  --quiet: var(--jc-quiet);
 }
 * {
   box-sizing: border-box;

@@ -3357,16 +3357,16 @@ const resultCSS = `
     inset: 0 0 auto 0 !important;
     height: auto !important; max-height: none !important; min-height:0 !important;
     overflow:clip !important; padding:3px !important; color-scheme:light dark !important;
-    background:var(--still-surface) !important; color:var(--text) !important;
+    background:var(--jc-field) !important; color:var(--jc-ink) !important;
     font-family:var(--jc-font) !important; font-size:15px !important; line-height:1.65 !important;
-    --color-background-primary:var(--still-surface); --color-background-secondary:var(--subtle);
-    --color-text-primary:var(--text); --color-text-secondary:var(--muted);
-    --color-border-secondary:var(--border); --color-border-tertiary:var(--border);
+    --color-background-primary:var(--jc-field); --color-background-secondary:var(--jc-control-fill);
+    --color-text-primary:var(--jc-ink); --color-text-secondary:var(--jc-quiet);
+    --color-border-secondary:var(--jc-line); --color-border-tertiary:var(--jc-line);
   }
   /* Cover the provider page behind the promoted preview documents. */
   [data-just-chat-result=inline][data-jc-has-live-frame]:popover-open::after {
     content:'' !important; position:fixed !important; inset:0 !important;
-    background:var(--still-surface) !important; z-index:2147483647 !important;
+    background:var(--jc-field) !important; z-index:2147483647 !important;
     pointer-events:auto !important;
   }
   /* The browser drops :focus from the outer iframe when Tab passes from
@@ -3380,7 +3380,7 @@ const resultCSS = `
     min-width:0 !important; min-height:0 !important; max-width:none !important; max-height:none !important;
     padding:0 !important; margin:0 !important; border:0 !important; transform:none !important;
     visibility:visible !important; pointer-events:auto !important;
-    color-scheme:light dark !important; background:var(--still-surface) !important;
+    color-scheme:light dark !important; background:var(--jc-field) !important;
   }
   iframe[data-jc-live-frame]::backdrop { background:transparent !important; pointer-events:none !important; }
   [data-just-chat-file]:is(:popover-open,:modal) { overflow:hidden !important; padding:0 !important; }
@@ -3391,10 +3391,10 @@ const resultCSS = `
   }
   html:has(${inlineTargets}), html:has(${inlineTargets}) body { overflow:clip !important; }
   [data-just-chat-result]::backdrop { background: Canvas !important; }
-  [data-just-chat-result=inline]::backdrop { background:var(--still-surface) !important; }
+  [data-just-chat-result=inline]::backdrop { background:var(--jc-field) !important; }
   ${resultBackdrop} {
     content: ''; position: fixed; inset: 0; z-index: 2147483647;
-    color-scheme:light dark !important; background:var(--still-surface) !important;
+    color-scheme:light dark !important; background:var(--jc-field) !important;
   }`;
 
 function closePanel(target: LiveSession): void {
