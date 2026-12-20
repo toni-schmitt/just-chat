@@ -3,8 +3,9 @@ import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { WebContents, WebFrameMain } from 'electron';
 import { z } from 'zod';
-import { type PrivateCheckContext } from '../src/desktop/test-hooks.ts';
+import type { PrivateCheckContext } from '../src/desktop/test-hooks.ts';
 import { evalBool, evalSchema, evalSchemaOrNull, evalString, evalVoid } from './eval-helpers.ts';
+import { liveWidgetFrame } from './inline-result.ts';
 
 const projected =
   "document.querySelector('.inline-result[data-projected] .widget-content')?.shadowRoot";
@@ -44,9 +45,13 @@ export type Point = z.infer<typeof pointSchema>;
 export interface ClickFrameTarget {
   readonly url: string;
   readonly point: Point;
+  readonly source?: WebFrameMain;
 }
 
-async function controlPoint(frame: WebFrameMain, expression: string): Promise<Point | null> {
+export async function controlPoint(
+  frame: WebFrameMain | WebContents,
+  expression: string,
+): Promise<Point | null> {
   return evalSchemaOrNull(
     frame,
     `(() => {
@@ -62,7 +67,13 @@ async function controlPoint(frame: WebFrameMain, expression: string): Promise<Po
 }
 
 const getTargetsResultSchema = z.object({
-  targetInfos: z.array(z.object({ targetId: z.string(), type: z.string(), url: z.string() })),
+  targetInfos: z.array(
+    z.object({
+      targetId: z.string(),
+      type: z.string(),
+      url: z.string(),
+    }),
+  ),
 });
 const attachResultSchema = z.object({ sessionId: z.string() });
 
@@ -73,24 +84,54 @@ export async function clickAt(
 ): Promise<void> {
   assert.ok(point, 'The test action must be visible.');
   let clickPoint = point;
-  contents.debugger.attach('1.3');
+  const attach = !contents.debugger.isAttached();
+  if (attach) contents.debugger.attach('1.3');
   try {
     let sessionId: string | undefined;
     if (frames.length) {
       const targetsRaw: unknown = await contents.debugger.sendCommand('Target.getTargets');
       const { targetInfos } = getTargetsResultSchema.parse(targetsRaw);
+      const iframes = targetInfos.filter(target => target.type === 'iframe');
       for (const frame of frames) {
-        const matches = targetInfos.filter(
-          target => target.type === 'iframe' && target.url === frame.url,
-        );
-        if (matches.length !== 1 || !matches[0]) continue;
-        const attachedRaw: unknown = await contents.debugger.sendCommand('Target.attachToTarget', {
-          targetId: matches[0].targetId,
-          flatten: true,
-        });
-        sessionId = attachResultSchema.parse(attachedRaw).sessionId;
-        clickPoint = frame.point;
-        break;
+        const matches = iframes.filter(target => target.url === frame.url);
+        if (matches.length > 1 && !frame.source) continue;
+        // Even sibling frames can share a URL. Check the same window path
+        // we hit-tested rather than assuming CDP lists them in DOM order.
+        let path = '';
+        if (matches.length > 1) {
+          for (let child = frame.source; child?.parent; child = child.parent) {
+            const index = child.parent.frames.indexOf(child);
+            assert.ok(index >= 0);
+            path = `[${String(index)}]${path}`;
+          }
+        }
+        for (const candidate of matches) {
+          const attachedRaw: unknown = await contents.debugger.sendCommand(
+            'Target.attachToTarget',
+            {
+              targetId: candidate.targetId,
+              flatten: true,
+            },
+          );
+          const attached = attachResultSchema.parse(attachedRaw);
+          if (path) {
+            const response: unknown = await contents.debugger.sendCommand(
+              'Runtime.evaluate',
+              { expression: `window.top${path} === window` },
+              attached.sessionId,
+            );
+            if (
+              !z.object({ result: z.object({ value: z.boolean() }) }).parse(response).result.value
+            ) {
+              await contents.debugger.sendCommand('Target.detachFromTarget', attached);
+              continue;
+            }
+          }
+          sessionId = attached.sessionId;
+          clickPoint = frame.point;
+          break;
+        }
+        if (sessionId) break;
       }
     }
     await contents.debugger.sendCommand(
@@ -106,12 +147,72 @@ export async function clickAt(
       );
     }
   } finally {
-    contents.debugger.detach();
+    if (attach) contents.debugger.detach();
   }
 }
 
 export async function clickElement(contents: WebContents, expression: string): Promise<void> {
   await clickAt(contents, await controlPoint(contents.mainFrame, expression));
+}
+
+// Hidden Electron hosts don't forward debugger input into a separate guest.
+// Check every hit target at the real screen position before sending the
+// pointer event to the document Chromium paints there.
+export async function clickLiveWidget(
+  guest: WebContents,
+  shell: WebContents,
+  frame: WebFrameMain,
+  expression: string,
+): Promise<void> {
+  // A follow-up preview can be below the fold. Chromium pauses animation
+  // callbacks in clipped child frames, so wait on the shell before measuring.
+  await evalVoid(
+    shell,
+    'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))',
+  );
+  const point = await controlPoint(frame, expression);
+  assert.ok(point, 'The live widget control is visible.');
+  const coords = `${String(point.x)}, ${String(point.y)}`;
+  assert.ok(
+    await evalBool(frame, `(${expression}).contains(document.elementFromPoint(${coords}))`),
+  );
+  const targets = [{ url: frame.url, point, source: frame }];
+  let outer = frame;
+  for (let parent = frame.parent; parent && parent !== guest.mainFrame; parent = parent.parent) {
+    assert.ok(await evalBool(parent, `document.elementFromPoint(${coords})?.matches('iframe')`));
+    targets.push({ url: parent.url, point, source: parent });
+    outer = parent;
+  }
+  const index = guest.mainFrame.frames.indexOf(outer);
+  const guestPoint = await evalSchema(
+    guest,
+    `(() => {
+      const target = Array.from(document.querySelectorAll('iframe[data-jc-live-frame]:popover-open'))
+        .find(node => node.contentWindow === window.frames[${String(index)}]);
+      if (!target) return null;
+      const box = target.getBoundingClientRect();
+      const x = box.x + ${String(point.x)}, y = box.y + ${String(point.y)};
+      return document.elementFromPoint(x,y) === target ? { x, y } : null;
+    })()`,
+    pointSchema,
+  );
+  assert.ok(
+    await evalBool(
+      shell,
+      `(async () => {
+    const view = document.querySelector('.provider-surface[data-live-frame] webview[data-mounted=inline]');
+    if (!view || view.inert) return false;
+    const scroller = view.closest('.chat-scroll'), clip = scroller.getBoundingClientRect();
+    const {x,y} = ${JSON.stringify(guestPoint)};
+    scroller.scrollTop += view.getBoundingClientRect().top + y - clip.top - clip.height / 2;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const rect = view.getBoundingClientRect();
+    return document.elementFromPoint(rect.x + x, rect.y + y) === view;
+  })()`,
+    ),
+    'The live control is in the visible chat and receives input.',
+  );
+  await clickAt(guest, guestPoint, targets);
 }
 
 const claudeViewSchema = z.object({
@@ -220,10 +321,9 @@ export async function verifyClaudeSailfish(
     360000,
     'Claude did not finish one reply in Unified Chat.',
   );
-  assert.ok(seen.size >= 2, 'This live reply did not exercise two distinct provider tasks.');
   assert.ok(clockValues.size >= 2, 'The shared timer did not advance during the live reply.');
   console.log(
-    'Claude activity passed with',
+    'Claude activity recorded',
     seen.size,
     'distinct tasks and the shared logo and timer above the composer.',
   );
@@ -239,8 +339,13 @@ export async function verifyClaudeSailfish(
     !('checked' in button && Boolean(button.checked)) &&
     new RegExp(${JSON.stringify(gesture)}, 'i').test(button.innerText.trim()))`;
   const inline = `(${findControls})(${projected})[0]`;
+  const nativeControl = `(${findControls})(document)[0]`;
   await waitFor(
-    () => evalBool(shell, `Boolean(${file} || ${inline})`),
+    async () => {
+      if (await evalBool(shell, `Boolean(${file} || ${inline})`)) return true;
+      const frame = await liveWidgetFrame(source, shell);
+      return Boolean(frame && (await evalBool(frame, `Boolean(${nativeControl})`)));
+    },
     20000,
     'No actionable file or gesture control appeared.',
   );
@@ -404,6 +509,8 @@ export async function verifyClaudeSailfish(
     );
     console.log('Claude live HTML file opened, responded to input, and returned to chat.');
   } else {
+    const frame = await liveWidgetFrame(source, shell);
+    const root = frame ? 'document' : projected;
     const controlSnapshotSchema = z.object({
       controlId: z.string().nullable(),
       label: z.string(),
@@ -425,9 +532,9 @@ export async function verifyClaudeSailfish(
       expectedLabel: string | null,
     ): Promise<z.infer<typeof widgetStateSchema> | null> =>
       evalSchemaOrNull(
-        shell,
+        frame ?? shell,
         `(() => {
-          const root = ${projected};
+          const root = ${root};
           if (!root) return null;
           const allButtons = [...root.querySelectorAll('button,[role=tab],[role=button]')];
           const textOf = n => (n.innerText || n.textContent || n.getAttribute('aria-label') || '').trim();
@@ -435,7 +542,7 @@ export async function verifyClaudeSailfish(
           const wantedLabel = ${JSON.stringify(expectedLabel)};
           let target = wantedId
             ? allButtons.find(n => n.getAttribute('data-jc-control') === wantedId) || null
-            : (${inline} || null);
+            : wantedLabel ? null : ((${findControls})(root)[0] || null);
           if (!target && wantedLabel) {
             const labelMatches = allButtons.filter(n => textOf(n).toLowerCase() === wantedLabel);
             if (labelMatches.length === 1) target = labelMatches[0];
@@ -464,9 +571,8 @@ export async function verifyClaudeSailfish(
         widgetStateSchema,
       );
     const before = await readWidgetState(null, null, null);
-    assert.ok(before?.target, 'Projected inline widget gesture control disappeared before click.');
+    assert.ok(before?.target, 'Inline widget gesture control disappeared before click.');
     const targetId = before.target.controlId;
-    assert.ok(targetId, 'Projected inline widget control is missing its data-jc-control handle.');
     const targetLabel = before.target.label;
     const clickedLabel = targetLabel.toLowerCase();
     const controlsId = before.target.controlsId;
@@ -478,8 +584,13 @@ export async function verifyClaudeSailfish(
       c.active;
     const wasAlreadyActive = isActiveControl(before.target);
     const beforePanelLower = (before.controlledPanelText ?? '').toLowerCase();
-    const targetSelector = `${projected}?.querySelector(${JSON.stringify(`[data-jc-control="${targetId}"]`)})`;
-    await clickElement(shell, targetSelector);
+    if (frame) {
+      await clickLiveWidget(source, shell, frame, nativeControl);
+    } else {
+      assert.ok(targetId, 'Projected inline widget control is missing its data-jc-control handle.');
+      const targetSelector = `${projected}?.querySelector(${JSON.stringify(`[data-jc-control="${targetId}"]`)})`;
+      await clickElement(shell, targetSelector);
+    }
     await waitFor(
       async () => {
         const after = await readWidgetState(targetId, controlsId, clickedLabel || null);
@@ -503,4 +614,6 @@ export async function verifyClaudeSailfish(
     );
     console.log('Claude live inline widget responded inside Unified Chat.');
   }
+  // Still exercise the result when the provider showed a single task.
+  assert.ok(seen.size >= 2, 'This live reply did not exercise two distinct provider tasks.');
 }

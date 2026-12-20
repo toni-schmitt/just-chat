@@ -5,6 +5,7 @@
     "src/preload/preload.ts",
     "src/preload/provider-preload.ts",
     "src/preload/widget-frame-runtime.ts",
+    "src/preload/widget-size-runtime.ts",
     "src/preload/widget-relay-runtime.ts",
     "src/preload/account-control-check.ts",
     "src/renderer/app.ts",

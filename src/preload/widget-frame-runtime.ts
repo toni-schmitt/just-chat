@@ -1,4 +1,4 @@
-import { themeAnswer } from './provider-theme.ts';
+import { themeWidgetDocument } from './provider-theme.ts';
 import {
   activateWidgetControl,
   collectWidget,
@@ -9,16 +9,12 @@ import {
   watchWidgetLayout,
   type WidgetControlHandle,
 } from './widget-layout.ts';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
+import { listenForWidget } from './widget-messages.ts';
 
 // Runs without Electron APIs inside the generated preview. The only
 // messages accepted are from its parent and refer to this one rendering.
 export function installFrameLayout(token: string): boolean {
-  const sheetText = __JC_FRAME_STYLES__;
-  const scope = window;
+  if (!document.body.isConnected) return false;
   const ids = createWidgetIdRegistry();
   let controls: Map<number, WidgetControlHandle> | null = null;
   let last = '';
@@ -62,57 +58,42 @@ export function installFrameLayout(token: string): boolean {
   }
 
   ids.watchImage = watchWidgetImages(schedule);
-  const sheet = new CSSStyleSheet();
-  sheet.replaceSync(sheetText);
   const scheme = window.matchMedia('(prefers-color-scheme: dark)');
   const onScheme = (): void => {
     last = '';
     schedule();
   };
-  scheme.addEventListener('change', onScheme);
-
-  function receive(event: MessageEvent): void {
-    const data: unknown = event.data;
-    if (event.source !== parent || !isRecord(data) || data['jcWidget'] !== token) return;
-    if (data['refresh']) {
-      last = '';
+  listenForWidget(token, {
+    start() {
+      untheme = themeWidgetDocument(false);
+      scheme.addEventListener('change', onScheme);
+      ids.watchShadow = observer.observe;
+      observer.observe(document.body);
+      size = new ResizeObserver(schedule);
+      size.observe(document.body);
       report();
-      return;
-    }
-    if (data['stop']) {
+    },
+    stop() {
       stopped = true;
       scheme.removeEventListener('change', onScheme);
-      scope.removeEventListener('message', receive);
       if (timer) clearTimeout(timer);
       observer.disconnect();
       size?.disconnect();
       untheme?.();
-      document.documentElement.removeAttribute('data-jc-frame');
-      document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== sheet);
-      return;
-    }
-    const controlId = data['control'];
-    const handle = typeof controlId === 'number' ? controls?.get(controlId) : undefined;
-    if (
-      handle &&
-      'nodeType' in handle &&
-      containsWidgetControl(document.body, handle) &&
-      !handle.matches(':disabled,[aria-disabled=true]')
-    ) {
-      activateWidgetControl(handle, data['value']);
-      schedule();
-    }
-  }
-
-  if (!document.body.isConnected) return false;
-  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-  document.documentElement.dataset['jcFrame'] = '';
-  untheme = themeAnswer(document.body, sheetText, new WeakMap());
-  scope.addEventListener('message', receive);
-  ids.watchShadow = observer.observe;
-  observer.observe(document.body);
-  size = new ResizeObserver(schedule);
-  size.observe(document.body);
-  report();
+    },
+    control(id, value) {
+      const handle = controls?.get(id);
+      if (
+        handle &&
+        'nodeType' in handle &&
+        containsWidgetControl(document.body, handle) &&
+        !handle.matches(':disabled,[aria-disabled=true]')
+      ) {
+        activateWidgetControl(handle, value);
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(report, 0);
+      }
+    },
+  });
   return true;
 }

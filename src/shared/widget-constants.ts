@@ -124,6 +124,10 @@ export const MAX_WIDGET_NODES = 2500;
 export const MAX_WIDGET_STYLES = 2500;
 const MAX_FRAME_STYLES = 2000;
 
+// Bound an untrusted document's request for space in the transcript.
+export const MAX_LIVE_FRAME_HEIGHT = 32_768;
+export const liveFrameHeightSchema = z.number().int().positive().max(MAX_LIVE_FRAME_HEIGHT);
+
 const MAX_WIDGET_ATTRS = widgetAttributes.length + 16;
 
 function withinWidgetTreeBudget(
@@ -182,6 +186,7 @@ const widgetLayoutSchema = z.object({
   styles: z.array(z.array(z.string()).length(widgetStyles.length)).max(MAX_WIDGET_STYLES),
   partial: z.boolean(),
   width: z.number(),
+  liveFrameHeight: liveFrameHeightSchema.optional(),
 });
 
 export type WidgetLayout = z.infer<typeof widgetLayoutSchema>;
@@ -191,6 +196,9 @@ export type WidgetPayload = { originalOnly: true } | WidgetLayout;
 
 export function parseFrameLayout(value: unknown): WidgetLayout | null {
   if (!hasBoundedStyleArray(value, MAX_FRAME_STYLES)) return null;
+  // Only the verified top preload can reserve a live surface. A child can
+  // supply a passive tree, never a request to reveal the provider webview.
+  if ('liveFrameHeight' in value) return null;
   if (typeof value.tree !== 'object' || value.tree === null || Array.isArray(value.tree)) {
     return null;
   }

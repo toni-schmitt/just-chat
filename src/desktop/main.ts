@@ -47,12 +47,15 @@ import {
   providerFileOpeningPayloadSchema,
   providerFileReadyArgsSchema,
   providerFlushedPayloadSchema,
+  providerFocusWidgetSchema,
   providerReplyArgsSchema,
   providerResultClosedPayloadSchema,
   providerResultHeightArgsSchema,
   providerSnapshotPayloadSchema,
   providerStatePayloadSchema,
   providerWidgetLayoutArgsSchema,
+  widgetFocusArgsSchema,
+  widgetOffsetsArgsSchema,
   type ActionMap,
   type ActionName,
   type JustChatInvoke,
@@ -132,7 +135,13 @@ import {
   type StaleRouteEntry,
   type UnsavedCloseGuard,
 } from './test-hooks.ts';
-import { registerWidgetFrames } from './widget-frames.ts';
+import {
+  allowsWidgetNavigation,
+  clearWidgetFrames,
+  registerWidgetFrames,
+  releaseWidgetFrame,
+  widgetFrameBinding,
+} from './widget-frames.ts';
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -156,8 +165,11 @@ const sourceRoot = path.resolve(distRoot, '..');
 const appIcon = path.join(sourceRoot, 'assets', 'icon.png');
 const preloadPath = path.join(distRoot, 'preload', 'preload.cjs');
 const providerPreloadPath = path.join(distRoot, 'preload', 'provider-preload.cjs');
-const widgetFrameScript = readFileSync(path.join(distRoot, 'preload', 'widget-frame.js'), 'utf8');
-const widgetRelayScript = readFileSync(path.join(distRoot, 'preload', 'widget-relay.js'), 'utf8');
+const widgetScripts = {
+  layout: readFileSync(path.join(distRoot, 'preload', 'widget-frame.js'), 'utf8'),
+  size: readFileSync(path.join(distRoot, 'preload', 'widget-size.js'), 'utf8'),
+  relay: readFileSync(path.join(distRoot, 'preload', 'widget-relay.js'), 'utf8'),
+};
 const accountControlScript = readFileSync(
   path.join(distRoot, 'preload', 'account-control.js'),
   'utf8',
@@ -188,6 +200,7 @@ const hiddenCheck =
   !reviewCheck &&
   (smoke || privateCheck || liveCheck || process.argv.includes('--check-package')) &&
   !process.argv.includes('--show-window');
+const offscreenCheck = hiddenCheck && (smoke || privateCheck || liveCheck);
 const visualCheck =
   privateCheck && process.argv.includes('--sailfish') && process.argv.includes('--show-window');
 const manualCheck = visualCheck && process.argv.includes('--manual-scroll');
@@ -540,6 +553,49 @@ ipcMain.on(IPC_CHANNELS.appProviderBounds, (event, rawId: unknown, rawBounds: un
   setVisible();
 });
 
+// All live answers share the original provider guest. Scrolling moves the
+// guest and the transcript together. Only changes between answers need IPC.
+ipcMain.on(IPC_CHANNELS.appWidgetOffsets, (event, ...args: unknown[]) => {
+  if (!isLocalSender(event) || !current?.verified || current.panel !== 'inline') return;
+  const parsed = widgetOffsetsArgsSchema.safeParse(args);
+  if (!parsed.success) return;
+  const [sessionId, version, offsets] = parsed.data;
+  if (current.sessionId !== sessionId || current.panelVersion !== version) return;
+  const keys = new Set(Object.values(current.liveKeys));
+  if (offsets.some(frame => !keys.has(frame.key))) return;
+  current.contents.send(IPC_CHANNELS.providerWidgetOffsets, offsets);
+});
+
+function widgetFocusRequest(event: IpcMainInvokeEvent, args: unknown[]) {
+  if (
+    !isLocalSender(event) ||
+    screen !== 'provider' ||
+    !current?.verified ||
+    current.panel !== 'inline'
+  )
+    return;
+  const parsed = widgetFocusArgsSchema.safeParse(args);
+  if (!parsed.success) return;
+  const [sessionId, version, key] = parsed.data;
+  // An earlier guide keeps its own binding when a later reply is selected.
+  const frame = widgetFrameBinding(current, key);
+  if (
+    current.sessionId !== sessionId ||
+    !Object.values(current.liveKeys).includes(key) ||
+    frame?.version !== version
+  )
+    return;
+  return { target: current, key, slot: frame.slot };
+}
+
+ipcMain.handle(IPC_CHANNELS.appFocusWidget, async (event, ...args: unknown[]) => {
+  const request = widgetFocusRequest(event, args);
+  if (!request) return false;
+  const { target, key, slot } = request;
+  const reply = await providerCommand(target, 'prepare-widget-focus', { key, slot });
+  return reply?.canFocusWidget === true && widgetFocusRequest(event, args)?.slot === slot;
+});
+
 ipcMain.on(IPC_CHANNELS.appFocusProvider, event => {
   const target = auth ?? current?.filePreview ?? null;
   if (!isLocalSender(event)) return;
@@ -677,6 +733,7 @@ function previewDownload(event: ElectronEvent, item: DownloadItem, contents: Web
         const preview = createDownloadedPreview(
           requireWindow(),
           kind === 'csv' ? csvPreview(body) : body,
+          offscreenCheck,
         );
         target.filePreview = preview;
         preview.view.webContents.on('before-input-event', (event, input) => {
@@ -2775,6 +2832,23 @@ async function providerSession(provider: ProviderConfig): Promise<Session> {
             headers: { 'content-type': 'image/png' },
           });
         }
+        if (provider.id === CHATGPT_ID && url.pathname === '/fixture-gesture-preview') {
+          if (url.searchParams.has('pending')) {
+            return new Response('<!doctype html><body>Preparing guide</body>', {
+              headers: { 'content-type': 'text/html' },
+            });
+          }
+          // A hosted sandbox writes its guide into an initially blank child.
+          const guide =
+            '<style>body{margin:0;height:720px}</style><button id="context" onclick="if(event.isTrusted)this.textContent=&quot;Home&quot;">App</button>';
+          return new Response(
+            `<iframe sandbox="allow-scripts allow-same-origin"></iframe><script>
+              const doc = document.querySelector('iframe').contentDocument;
+              doc.open(); doc.write(${JSON.stringify(guide)}); doc.close();
+            </script>`,
+            { headers: { 'content-type': 'text/html' } },
+          );
+        }
         if (provider.id === CLAUDE_ID && url.pathname === '/fixture-claude-visualization') {
           const guide =
             '<svg id="phone" viewBox="0 0 120 190" width="120"><rect width="120" height="190" rx="18" fill="teal"/></svg><button id="claude-context" onclick="this.textContent=&quot;Lock screen&quot;">In app</button>';
@@ -2790,6 +2864,18 @@ async function providerSession(provider: ProviderConfig): Promise<Session> {
         ) {
           return new Response(
             '<button onclick="if(event.isTrusted)this.textContent=456">Try Gemini canvas</button>',
+            { headers: { 'content-type': 'text/html' } },
+          );
+        }
+        if (
+          provider.id === GEMINI_ID &&
+          url.origin === 'https://fixture.scf.usercontent.goog' &&
+          url.pathname === '/fixture-gemini-mini-app'
+        ) {
+          const guide =
+            '<!doctype html><style>body{margin:0;height:907px}</style><button id="edge" onclick="if(event.isTrusted)this.textContent=&quot;Right edge selected&quot;">Right edge</button>';
+          return new Response(
+            `<script>location.replace(URL.createObjectURL(new Blob([${JSON.stringify(guide)}], {type:'text/html'})))</script>`,
             { headers: { 'content-type': 'text/html' } },
           );
         }
@@ -3086,7 +3172,7 @@ async function openProvider(
       target.usageLimit = '';
       target.controls = [];
     }
-    if (target.resultKey) closePanel(target);
+    if (target.resultKey || target.panel === 'inline') closePanel(target);
     target.liveKeys = {};
     target.generating = false;
     target.verified = false;
@@ -3123,7 +3209,16 @@ async function openProvider(
     }
     publish();
   });
+  contents.on('will-redirect', details => {
+    if (!details.isMainFrame && !allowsWidgetNavigation(target, details.frame, details.url)) {
+      details.preventDefault();
+    }
+  });
   contents.on('will-frame-navigate', details => {
+    if (!details.isMainFrame && !allowsWidgetNavigation(target, details.frame, details.url)) {
+      details.preventDefault();
+      return;
+    }
     if (
       current !== target ||
       details.isMainFrame ||
@@ -3145,16 +3240,21 @@ async function openProvider(
   contents.on(
     'did-frame-navigate',
     (_event, url, _code, _status, isMainFrame, frameProcessId, frameRoutingId) => {
+      if (current !== target || isMainFrame) return;
+      const navFrame = webFrameMain.fromId(frameProcessId, frameRoutingId);
+      // Navigation can start before a preview is bound. Recheck the
+      // committed document immediately, before its resources finish loading.
       if (
-        current !== target ||
-        isMainFrame ||
-        target.panel !== 'file' ||
-        target.filePreview ||
-        target.fileFrameTreeNodeId === null
+        navFrame &&
+        !navFrame.detached &&
+        !allowsWidgetNavigation(target, navFrame, navFrame.url || url)
       ) {
+        closePanel(target);
+        publish();
         return;
       }
-      const navFrame = webFrameMain.fromId(frameProcessId, frameRoutingId);
+      if (target.panel !== 'file' || target.filePreview || target.fileFrameTreeNodeId === null)
+        return;
       if (navFrame && navFrame.frameTreeNodeId !== target.fileFrameTreeNodeId) return;
       const frame =
         navFrame ??
@@ -3243,9 +3343,13 @@ async function openProvider(
 
 // Chromium's user stylesheet also works on providers with a strict style CSP.
 // Moving the original response to the top layer preserves iframe browsing contexts.
+const resultBackdrop =
+  'html:not(:has([data-just-chat-result]:popover-open,[data-just-chat-file]:is(:popover-open,:modal)))::after';
+const liveFrame = 'iframe[data-jc-frame-slot][data-jc-live-frame]:popover-open';
+const inlineTargets = `[data-just-chat-result=inline]:popover-open, ${liveFrame}`;
 const inlineTheme = readFileSync(path.join(distRoot, 'renderer', 'theme.css'), 'utf8').replace(
   ':root',
-  '[data-just-chat-result=inline]:popover-open',
+  `${inlineTargets}, ${resultBackdrop}`,
 );
 const resultCSS = `
   ${inlineTheme}
@@ -3262,28 +3366,49 @@ const resultCSS = `
     inset: 0 0 auto 0 !important;
     height: auto !important; max-height: none !important; min-height:0 !important;
     overflow:clip !important; padding:3px !important; color-scheme:light dark !important;
-    background:var(--still-surface) !important; color:var(--text) !important;
-    font-family:system-ui,sans-serif !important; font-size:15px !important; line-height:1.65 !important;
-    --color-background-primary:var(--still-surface); --color-background-secondary:var(--subtle);
-    --color-text-primary:var(--text); --color-text-secondary:var(--muted);
-    --color-border-secondary:var(--border); --color-border-tertiary:var(--border);
+    background:var(--jc-field) !important; color:var(--jc-ink) !important;
+    font-family:var(--jc-font) !important; font-size:15px !important; line-height:1.65 !important;
+    --color-background-primary:var(--jc-field); --color-background-secondary:var(--jc-control-fill);
+    --color-text-primary:var(--jc-ink); --color-text-secondary:var(--jc-quiet);
+    --color-border-secondary:var(--jc-line); --color-border-tertiary:var(--jc-line);
   }
+  /* Cover the provider page behind the promoted preview documents. */
+  [data-just-chat-result=inline][data-jc-has-live-frame]:popover-open::after {
+    content:'' !important; position:fixed !important; inset:0 !important;
+    background:var(--jc-field) !important; z-index:2147483647 !important;
+    pointer-events:auto !important;
+  }
+  /* The browser drops :focus from the outer iframe when Tab passes from
+     one preview to the next. Keep covered controls out of the tab order. */
+  html[data-jc-widget-focus]:has(${liveFrame}) body :not(${liveFrame}, :has(${liveFrame})) {
+    interactivity: inert !important;
+  }
+  ${liveFrame} {
+    display:block !important; position:fixed !important; inset:attr(data-jc-frame-top px, 0px) 0 auto !important;
+    width:100% !important; height:attr(data-jc-live-frame px) !important; box-sizing:border-box !important;
+    min-width:0 !important; min-height:0 !important; max-width:none !important; max-height:none !important;
+    padding:0 !important; margin:0 !important; border:0 !important; transform:none !important;
+    visibility:visible !important; pointer-events:auto !important;
+    color-scheme:light dark !important; background:var(--jc-field) !important;
+  }
+  iframe[data-jc-live-frame]::backdrop { background:transparent !important; pointer-events:none !important; }
   [data-just-chat-file]:is(:popover-open,:modal) { overflow:hidden !important; padding:0 !important; }
   [data-just-chat-file] * { visibility:hidden !important; }
   [data-just-chat-file] [data-just-chat-file-frame] {
     position:fixed !important; inset:0 !important; width:100% !important; height:100% !important;
     margin:0 !important; border:0 !important; visibility:visible !important; pointer-events:auto !important;
   }
-  html:has([data-just-chat-result=inline]:popover-open),
-  html:has([data-just-chat-result=inline]:popover-open) body { overflow:clip !important; }
+  html:has(${inlineTargets}), html:has(${inlineTargets}) body { overflow:clip !important; }
   [data-just-chat-result]::backdrop { background: Canvas !important; }
-  [data-just-chat-result=inline]::backdrop { background:var(--still-surface) !important; }
-  html:not(:has([data-just-chat-result]:popover-open,[data-just-chat-file]:is(:popover-open,:modal)))::after {
-    content: ''; position: fixed; inset: 0; z-index: 2147483647; background: Canvas;
+  [data-just-chat-result=inline]::backdrop { background:var(--jc-field) !important; }
+  ${resultBackdrop} {
+    content: ''; position: fixed; inset: 0; z-index: 2147483647;
+    color-scheme:light dark !important; background:var(--jc-field) !important;
   }`;
 
 function closePanel(target: LiveSession): void {
-  const result = Boolean(target.resultKey);
+  const result = Boolean(target.resultKey) || target.panel === 'inline';
+  clearWidgetFrames(target);
   target.panelVersion++;
   target.resultKey = '';
   target.resultHeight = 0;
@@ -3385,6 +3510,9 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
   const expiresAt = Date.now() + commandWindow;
   let request: ProviderCommandRequest;
   switch (action) {
+    case 'prepare-widget-focus':
+      request = { id, action, value: providerFocusWidgetSchema.parse(rest[0]), expiresAt };
+      break;
     case 'stop': {
       const value = rest[0];
       if (
@@ -3503,13 +3631,21 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
     function finish(error?: string, data?: ProviderReplyData): void {
       if (delivery) delete delivery.onEcho;
       clearTimeout(timer);
-      target.contents.removeListener('render-process-gone', onGone);
+      if (!target.contents.isDestroyed()) {
+        target.contents.removeListener('render-process-gone', onGone);
+        target.contents.removeListener('destroyed', onPreviewClosed);
+      }
       ipcMain.removeListener(IPC_CHANNELS.providerReply, onReply);
       if (error) reject(new Error(error.slice(0, 300)));
       else resolve(data);
     }
     function onGone(): void {
       finish('The website stopped responding.');
+    }
+    // A normal chat switch destroys the guest without a renderer crash.
+    // The old preview cannot reply, and the next chat needs to bind its own.
+    function onPreviewClosed(): void {
+      finish();
     }
     function onReply(
       event: IpcMainEvent,
@@ -3545,21 +3681,59 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
       };
     ipcMain.on(IPC_CHANNELS.providerReply, onReply);
     target.contents.once('render-process-gone', onGone);
+    if (action === 'result' || action === 'prepare-widget-focus')
+      target.contents.once('destroyed', onPreviewClosed);
     target.contents.send(IPC_CHANNELS.providerCommand, request);
   });
 }
 
-ipcMain.on(IPC_CHANNELS.providerResultClosed, (event, rawKey: unknown) => {
-  const parsed = providerResultClosedPayloadSchema.safeParse(rawKey);
-  if (
-    parsed.success &&
-    parsed.data.length > 0 &&
-    isCurrentSender(event) &&
-    current?.resultKey === parsed.data
-  ) {
-    closePanel(current);
+function forgetLiveKey(target: LiveSession, key: string): void {
+  target.liveKeys = Object.fromEntries(
+    Object.entries(target.liveKeys).filter(([, liveKey]) => liveKey !== key),
+  );
+}
+
+ipcMain.on(IPC_CHANNELS.providerResultClosed, (event, raw: unknown) => {
+  const parsed = providerResultClosedPayloadSchema.safeParse(raw);
+  if (!parsed.success || !isCurrentSender(event) || !current) return;
+  const { key, retained, detached } = parsed.data;
+  if (current.resultKey === key) {
+    if (
+      retained &&
+      retained !== key &&
+      current.verified &&
+      current.panel === 'inline' &&
+      Object.values(current.liveKeys).includes(retained) &&
+      widgetFrameBinding(current, retained)?.version !== undefined
+    ) {
+      // The selected answer is gone, but a verified sandbox from another
+      // answer is still in use. Invalidate only the outgoing selection.
+      current.panelVersion++;
+      current.resultKey = '';
+      current.resultHeight = 0;
+      forgetLiveKey(current, key);
+    } else {
+      closePanel(current);
+      publish();
+      return;
+    }
+    publish();
+  } else if (detached && widgetFrameBinding(current, key)?.version !== undefined) {
+    // Drop the detached turn before the renderer tries to restore its
+    // frame. The incoming snapshot may use a different key for this row.
+    forgetLiveKey(current, key);
     publish();
   }
+  // Retire only this binding. A replacement must pass the same checks
+  // as a newly opened result, even if its old key reappears.
+  const version = releaseWidgetFrame(current, key);
+  if (version === undefined) return;
+  shellContents?.send(IPC_CHANNELS.appWidgetLayout, {
+    sessionId: current.sessionId,
+    version,
+    key,
+    layout: { released: true },
+  });
 });
 
 ipcMain.on(IPC_CHANNELS.providerFileOpening, (event, rawValue: unknown) => {
@@ -3688,17 +3862,27 @@ ipcMain.on(IPC_CHANNELS.providerFileEnded, (event, rawKey: unknown) => {
 // Embedded documents and media keep their native event handlers. Reveal the
 // guest once its final response has painted. Chromium can acknowledge a new
 // viewport several frames before it supplies that viewport's first pixels.
-registerWidgetFrames(ipcMain, isCurrentSender, () => current, widgetFrameScript, widgetRelayScript);
+registerWidgetFrames(ipcMain, isCurrentSender, () => current, widgetScripts);
 
 ipcMain.on(IPC_CHANNELS.providerWidgetLayout, (event, rawKey: unknown, rawLayout: unknown) => {
   if (!isCurrentSender(event) || !current?.verified) return;
   const parsed = providerWidgetLayoutArgsSchema.safeParse([rawKey, rawLayout]);
   if (!parsed.success) return;
   const [key, layout] = parsed.data;
-  if (key !== current.resultKey) return;
+  // An earlier running document can still resize. It cannot replace a
+  // reply's contents or publish measurements for a new binding.
+  const version =
+    key === current.resultKey
+      ? current.panelVersion
+      : typeof layout !== 'string' &&
+          current.panel === 'inline' &&
+          Object.values(current.liveKeys).includes(key)
+        ? widgetFrameBinding(current, key)?.version
+        : undefined;
+  if (version === undefined) return;
   shellContents?.send(IPC_CHANNELS.appWidgetLayout, {
     sessionId: current.sessionId,
-    version: current.panelVersion,
+    version,
     key,
     layout,
   });
@@ -3832,7 +4016,10 @@ ipcMain.on(IPC_CHANNELS.providerState, (event, rawValue: unknown) => {
     current.deliveryIssue ||= current.usageLimit;
   }
   if (
-    (!current.verified && current.resultKey && !current.fileOpening && current.panel !== 'file') ||
+    (!current.verified &&
+      (current.resultKey || current.panel === 'inline') &&
+      !current.fileOpening &&
+      current.panel !== 'file') ||
     (current.verified &&
       current.composerReady &&
       !current.pageIssue &&
@@ -4883,7 +5070,14 @@ const actionHandlers: ActionHandlers = {
     }
     if (showResult && target.panel === mode && target.resultKey === key) return shellState();
     if (mode === 'original' && target.panel === 'original') return shellState();
-    closePanel(target);
+    if (mode === 'inline' && target.panel === 'inline' && !target.fileOpening) {
+      // Switch bindings in one provider command. Parking the guest here
+      // blanks every earlier preview until the provider answers.
+      target.panelVersion++;
+      target.resultHeight = 0;
+    } else {
+      closePanel(target);
+    }
     const expectedPanelVersion = target.panelVersion;
     const expectedSessionId = target.sessionId;
     const expectedDocumentVersion = target.documentVersion;
@@ -4934,11 +5128,7 @@ const actionHandlers: ActionHandlers = {
           errorMessage(error) === 'This live answer is no longer available.' &&
           current === target
         ) {
-          const nextLiveKeys: Record<number, string> = {};
-          for (const [idxStr, liveKey] of Object.entries(target.liveKeys)) {
-            if (liveKey !== key) nextLiveKeys[Number(idxStr)] = liveKey;
-          }
-          target.liveKeys = nextLiveKeys;
+          forgetLiveKey(target, key);
           target.contents.send(IPC_CHANNELS.providerCheck);
         } else {
           throw error;
@@ -5301,7 +5491,7 @@ async function createWindow(): Promise<void> {
     webPreferences: {
       backgroundThrottling: !(hiddenCheck || reviewCheck),
       webviewTag: true,
-      offscreen: hiddenCheck && (smoke || privateCheck || liveCheck),
+      offscreen: offscreenCheck,
       preload: preloadPath,
       nodeIntegration: false,
       contextIsolation: true,

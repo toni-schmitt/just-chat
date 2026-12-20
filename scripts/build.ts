@@ -44,8 +44,11 @@ async function buildIIFE(
   return output.text;
 }
 
-const [widgetFrameCode, widgetRelayCode, accountControlCode] = await Promise.all([
+const [widgetFrameCode, widgetSizeCode, widgetRelayCode, accountControlCode] = await Promise.all([
   buildIIFE(path.join(root, 'src', 'preload', 'widget-frame-runtime.ts'), '__jcFrameRuntime', {
+    __JC_FRAME_STYLES__: JSON.stringify(frameStyles),
+  }),
+  buildIIFE(path.join(root, 'src', 'preload', 'widget-size-runtime.ts'), '__jcSizeRuntime', {
     __JC_FRAME_STYLES__: JSON.stringify(frameStyles),
   }),
   buildIIFE(path.join(root, 'src', 'preload', 'widget-relay-runtime.ts'), '__jcRelayRuntime'),
@@ -118,8 +121,12 @@ await Promise.all([
     `(token => {\n${widgetFrameCode}\nreturn __jcFrameRuntime.installFrameLayout(token);\n})`,
   ),
   writeFile(
+    path.join(distPreload, 'widget-size.js'),
+    `((token, maximum, canRelay) => {\n${widgetSizeCode}\nreturn __jcSizeRuntime.observeWidgetSize(token, maximum, canRelay);\n})`,
+  ),
+  writeFile(
     path.join(distPreload, 'widget-relay.js'),
-    `(token => {\n${widgetRelayCode}\nreturn __jcRelayRuntime.installRelay(token);\n})`,
+    `((token, live) => {\n${widgetRelayCode}\nreturn __jcRelayRuntime.installRelay(token, live);\n})`,
   ),
   writeFile(
     path.join(distPreload, 'account-control.js'),

@@ -1,38 +1,38 @@
 :where([data-just-chat-result='inline'], html[data-jc-frame]) [data-jc-paper='page'] {
-  background-color: var(--still-surface) !important;
+  background-color: var(--jc-field) !important;
 }
 :where([data-just-chat-result='inline'], html[data-jc-frame]) [data-jc-paper='card'] {
-  background-color: var(--subtle) !important;
+  background-color: var(--jc-control-fill) !important;
 }
 :where([data-just-chat-result='inline'], html[data-jc-frame]) [data-jc-text='ink'] {
-  color: var(--text) !important;
+  color: var(--jc-ink) !important;
 }
 :where([data-just-chat-result='inline'], html[data-jc-frame]) [data-jc-text='muted'] {
-  color: var(--muted) !important;
+  color: var(--jc-quiet) !important;
 }
 :where([data-just-chat-result='inline'], html[data-jc-frame]) [data-jc-border] {
-  border-color: var(--border) !important;
+  border-color: var(--jc-line) !important;
 }
 :where([data-just-chat-result='inline'], html[data-jc-frame]) :is(button, input, select) {
-  accent-color: var(--accent);
+  accent-color: var(--jc-water);
 }
 :where([data-just-chat-result='inline'], html[data-jc-frame]) [data-jc-eager] {
   content-visibility: visible !important;
 }
 :where([data-just-chat-result='inline'], html[data-jc-frame]) [data-jc-paper='control'] {
-  --jc-fill: var(--surface);
-  --jc-label: var(--text);
-  --jc-outline: var(--field-border);
+  --jc-fill: var(--jc-field);
+  --jc-label: var(--jc-ink);
+  --jc-outline: var(--jc-line);
 }
 :where([data-just-chat-result='inline'], html[data-jc-frame]) [data-jc-paper='selected'] {
-  --jc-fill: var(--accent);
-  --jc-label: var(--accent-text);
-  --jc-outline: var(--accent);
+  --jc-fill: var(--jc-water);
+  --jc-label: var(--jc-on-water);
+  --jc-outline: transparent;
 }
 :where([data-just-chat-result='inline'], html[data-jc-frame]) [data-jc-paper='disabled'] {
-  --jc-fill: var(--subtle);
-  --jc-label: var(--muted);
-  --jc-outline: var(--border);
+  --jc-fill: var(--jc-control-fill);
+  --jc-label: var(--jc-quiet);
+  --jc-outline: var(--jc-line);
 }
 :where([data-just-chat-result='inline'], html[data-jc-frame])
   :is([data-jc-paper='control'], [data-jc-paper='selected'], [data-jc-paper='disabled']) {
@@ -42,30 +42,14 @@
   box-shadow: inset 0 0 0 1px var(--jc-outline) !important;
   transition-property: transform !important;
 }
-:where([data-just-chat-result='inline'], html[data-jc-frame])
-  [data-jc-control-default][data-jc-paper='control'] {
-  --jc-fill: var(--jc-field);
-  --jc-label: var(--jc-ink);
-  --jc-outline: var(--jc-line);
-}
-:where([data-just-chat-result='inline'], html[data-jc-frame])
-  [data-jc-control-default][data-jc-paper='selected'] {
-  --jc-fill: var(--jc-water);
-  --jc-label: var(--jc-on-water);
-  --jc-outline: transparent;
-}
-:where([data-just-chat-result='inline'], html[data-jc-frame]) [data-jc-control-default] {
+:where([data-just-chat-result='inline'], html[data-jc-frame]) [data-jc-control-default],
+html[data-jc-frame] :is(button, [role='button'], [role='tab'])[data-jc-paper],
+[data-just-chat-result='inline'] button[data-d-component][data-variant][data-jc-paper] {
   border-radius: 999px !important;
-  border: 1px solid var(--jc-outline, var(--border)) !important;
+  border: 1px solid var(--jc-outline, var(--jc-line)) !important;
   box-shadow: var(--jc-button-shadow) !important;
   padding: 6px 12px !important;
-  font-family:
-    system-ui,
-    -apple-system,
-    sans-serif !important;
-  font-size: 13px !important;
-  font-weight: 500 !important;
-  line-height: 1.35 !important;
+  font: 500 13px/1.35 var(--jc-font) !important;
 }
 :where([data-just-chat-result='inline'], html[data-jc-frame])
   :is([data-jc-paper='control'], [data-jc-paper='selected'], [data-jc-paper='disabled'])
@@ -86,27 +70,104 @@
 }
 :where([data-just-chat-result='inline'], html[data-jc-frame])
   :is([data-jc-paper='control'], [data-jc-paper='selected']):focus-visible {
-  outline: 2px solid var(--focus) !important;
+  outline: 2px solid var(--jc-water) !important;
   outline-offset: 2px !important;
 }
 :where([data-just-chat-result='inline'], html[data-jc-frame]) :is(.markdown, .prose) {
-  font-family: system-ui, sans-serif !important;
+  font-family: var(--jc-font) !important;
   font-size: 15px !important;
   line-height: 1.65 !important;
 }
 :where([data-just-chat-result='inline'], html[data-jc-frame]) :is(a, summary):focus-visible {
-  outline: 2px solid var(--focus) !important;
+  outline: 2px solid var(--jc-water) !important;
 }
 html[data-jc-frame],
 html[data-jc-frame] body {
   color-scheme: light dark !important;
-  background-color: var(--still-surface) !important;
-  color: var(--text) !important;
-  font-family: system-ui, sans-serif;
+  background-color: var(--jc-field) !important;
+  color: var(--jc-ink) !important;
+  font-family: var(--jc-font);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Style the source document before measuring it. That keeps the typography
+   and controls consistent when multiple guides need the filtered layout. */
+:where(html[data-jc-frame] body) {
+  margin: 0;
+  box-sizing: border-box;
+  padding-inline: 14px;
+}
+html[data-jc-frame] body {
+  font: 15px/1.65 var(--jc-font) !important;
+  background-image: none !important;
+}
+html[data-jc-frame]
+  :is(p, li, summary, label, output, [role='status'], [data-jc-paper]):not(pre, code, kbd, samp) {
+  font-family: var(--jc-font) !important;
+}
+html[data-jc-frame] :is(h1, h2, h3, h4, h5, h6) {
+  font: 600 1em/1.28 var(--jc-font) !important;
+  letter-spacing: -0.025em !important;
+  margin: 1.05em 0 0.42em;
+}
+html[data-jc-frame] h1 {
+  font-size: 1.45em !important;
+}
+html[data-jc-frame] h2 {
+  font-size: 1.24em !important;
+}
+html[data-jc-frame] h3 {
+  font-size: 1.08em !important;
+}
+html[data-jc-frame] :is(body, main, header) > :is(h1, h2, h3):first-child {
+  margin-top: 0;
+}
+html[data-jc-frame] :is(button, [role='button'], [role='tab'], select, summary) {
+  cursor: pointer;
+}
+html[data-jc-frame] :is(button, [role='button'])[data-jc-paper='disabled'] {
+  cursor: not-allowed;
+}
+/* Filtered controls get this feedback in the chat's shadow root. */
+html[data-jc-frame='live']
+  :is(button, [role='button'], [role='tab']):is(
+    [data-jc-paper='control'],
+    [data-jc-paper='selected']
+  ):hover {
+  filter: brightness(0.94);
+}
+html[data-jc-frame='live']
+  :is(button, [role='button'], [role='tab']):is(
+    [data-jc-paper='control'],
+    [data-jc-paper='selected']
+  ):active {
+  filter: brightness(0.8);
+}
+html[data-jc-frame]
+  :is(
+    input:not([type]),
+    input:is([type='text'], [type='number'], [type='search']),
+    select,
+    textarea
+  ) {
+  background: var(--jc-field) !important;
+  color: var(--jc-ink) !important;
+  border: 1px solid var(--jc-line) !important;
+  border-radius: 12px !important;
+  padding: 6px 10px;
+  font: 14px/1.4 var(--jc-font) !important;
+}
+html[data-jc-frame] :is(input, select, textarea, button, summary):focus-visible {
+  outline: 2px solid var(--jc-water) !important;
+  outline-offset: 2px;
 }
 
 [data-just-chat-result='inline'] iframe {
   border: 0 !important;
+}
+/* Measure an unsized preview at the same width as its copy in the chat. */
+[data-just-chat-result='inline'] iframe:not([width]) {
+  width: 100%;
 }
 
 :where([data-just-chat-result='inline'], html[data-jc-frame]) [data-jc-layers~='before']::before,

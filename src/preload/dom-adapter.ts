@@ -1803,8 +1803,26 @@ export function createAdapter(
     return prefix ? prefix + value.replaceAll('\n', '\n' + prefix) : value;
   }
 
+  function promptText(node: Element): string {
+    const rendered = text(node);
+    // A provider can display a multiline code prompt as one line while
+    // the literal text is still intact. Losing those newlines prevents
+    // delivery confirmation even when the interactive reply is visible.
+    const leaf = node.firstChild;
+    if (
+      rendered.includes('`') &&
+      isTextNode(leaf) &&
+      !leaf.nextSibling &&
+      leaf.data.includes('\n') &&
+      leaf.data.trim().replace(/[ \t\r\n\f]+/g, ' ') === rendered &&
+      visible(node)
+    )
+      return leaf.data.trim();
+    return rendered;
+  }
+
   function geminiQueryLine(line: Element): string {
-    const rendered = text(line);
+    const rendered = promptText(line);
     // A plain query span keeps the submitted indentation even when Chromium
     // displays just one space. Never substitute hidden text or other markup.
     const span = line.firstChild;
@@ -1908,7 +1926,7 @@ export function createAdapter(
             node.querySelector(
               '[data-testid="message-content"], .whitespace-pre-wrap, .rich-text-editor[contenteditable="false"], .query-text, [data-test-id="user-query-content"]',
             ) ?? node;
-          content = text(contentNode);
+          content = promptText(contentNode);
           if (
             provider === CLAUDE_ID &&
             contentNode !== node &&
@@ -3326,9 +3344,14 @@ export function createAdapter(
         Boolean(node.closest(messageSelector) ?? node.querySelector(messageSelector)),
       ) ||
       (provider === GEMINI_ID &&
-        all(
+        (all(
           'pending-response, thinking-dots-animation, model-response[aria-busy="true"], model-response .response-container[aria-busy="true"], model-response [data-test-id="loading-spinner"], model-response .avatar_spinner_animation, model-response mat-spinner, model-response mat-progress-spinner, pending-response mat-progress-spinner',
-        ).length > 0) ||
+        ).length > 0 ||
+          // A visual can continue generating after the answer text and
+          // Stop button have finished. Ignore placeholders in older turns.
+          all('model-response mini-app .opt-in-luminous-spinner').some(spinner =>
+            messageNodes().at(-1)?.contains(spinner),
+          ))) ||
       buttons.length > 0;
     return { generating: busy, stopKey: button ? nodeKey(button) : '' };
   }

@@ -339,22 +339,37 @@ chatScroll.append(guestHost);
 
 let guest: WebviewElement | null = null;
 let lastBounds = '';
+let placement: { signature: string; frames: { key: string; version: number }[] } | null = null;
 let authRegion: HTMLElement | null = null;
 let measuredSession = '';
 let switching = false;
 let switchingPanel = false;
 let preferredKey = '';
-let focusKey = '';
+let widgetFocus: { key: string; owner: Element; waitingForLayout: boolean } | null = null;
 let newestKey = '';
 let parkedVersion = -1;
 let preferredAt = 0;
 const unavailable = new Set<string>();
+const restorePreviews = new Set<string>();
 const observed = new Set<Element>();
 
 const widgetLayouts = new Map<string, WidgetPacket>();
 
 window.justChat.onWidgetLayout(packet => {
   if (packet.sessionId !== state?.current?.sessionId) return;
+  if (typeof packet.layout !== 'string') {
+    const saved = widgetLayouts.get(packet.key);
+    if (saved?.version !== packet.version || !saved.layout?.liveFrameHeight) return;
+    if ('released' in packet.layout) {
+      widgetLayouts.delete(packet.key);
+      restorePreviews.add(packet.key);
+    } else {
+      // Keep the packet identity so a resize skips reconciling the reply.
+      saved.layout.liveFrameHeight = packet.layout.liveFrameHeight;
+    }
+    measureProvider();
+    return;
+  }
   let raw: unknown;
   try {
     raw = JSON.parse(packet.layout);
@@ -386,18 +401,25 @@ function updateWidget(slot: HTMLElement, view: CurrentSessionState): boolean {
   if (!key) return false;
   const packet = widgetLayouts.get(key);
   let host = findWidgetHost(slot);
+  // The provider may replace an older reply with a new turn ID. Its
+  // reserved space survives, but the new document still needs verification.
+  if (!packet && host?.layoutPacket?.layout?.liveFrameHeight && view.verified) {
+    restorePreviews.add(key);
+  }
   // Keep the last rendered result in place while the provider waits for a decision.
   if (host) {
     host.inert = Boolean(view.overlay);
     if (view.overlay) return true;
   }
-  // A provider rebind can report its parked viewport before the chat column
-  // has a size. Never replace a correctly wrapped card with that first layout.
+  // Reject a new layout from the provider's parked viewport. An already
+  // mounted preview still gets height updates as it reflows at a new width.
   if (
     view.verified &&
     (!packet ||
       (!packet.layout && !packet.originalOnly && host) ||
-      (packet.layout && Math.abs(packet.layout.width - slot.clientWidth) > 2))
+      (packet.layout &&
+        host?.layoutPacket !== packet &&
+        Math.abs(packet.layout.width - slot.clientWidth) > 2))
   ) {
     return Boolean(host);
   }
@@ -410,6 +432,11 @@ function updateWidget(slot: HTMLElement, view: CurrentSessionState): boolean {
     }
     const activeHost = host;
     activeHost.toggleAttribute('data-opening-file', view.openingFile === key);
+    if (packet.layout.liveFrameHeight) {
+      const height = `${String(packet.layout.liveFrameHeight)}px`;
+      if (activeHost.style.getPropertyValue('--live-frame-height') !== height)
+        activeHost.style.setProperty('--live-frame-height', height);
+    }
     if (activeHost.layoutPacket !== packet) {
       try {
         paintWidget(activeHost, packet.layout, async (control, value, element) => {
@@ -501,8 +528,10 @@ const visibility = new IntersectionObserver(measureProvider, {
 });
 
 function parkGuest(): void {
+  placement = null;
   guestHost.removeAttribute('data-mounted');
   guestHost.removeAttribute('data-layout-source');
+  guestHost.removeAttribute('data-live-frame');
   guest?.removeAttribute('data-mounted');
   if (guest) guest.inert = true;
 }
@@ -532,9 +561,108 @@ window.justChat.onUnmountProvider(() => {
 });
 
 window.justChat.onParkProvider(({ sessionId, version }) => {
-  if (sessionId === measuredSession) parkedVersion = version;
+  if (sessionId !== measuredSession) return;
+  parkedVersion = version;
+  for (const [key, packet] of widgetLayouts) {
+    if (packet.layout?.liveFrameHeight) {
+      restorePreviews.add(key);
+      widgetLayouts.delete(key);
+    }
+  }
   parkGuest();
 });
+
+function placeLivePreviews(
+  slots: readonly HTMLElement[],
+  target: HTMLElement,
+  view: CurrentSessionState,
+): boolean {
+  const liveFrames = slots.flatMap(slot => {
+    const key = slot.dataset['key'];
+    const packet = key && widgetLayouts.get(key);
+    if (
+      !key ||
+      !packet ||
+      !packet.layout?.liveFrameHeight ||
+      (key === view.resultKey && packet.version !== view.panelVersion)
+    )
+      return [];
+    const host = findWidgetHost(slot);
+    if (host?.layoutPacket !== packet) return [];
+    const marker = host.shadowRoot?.querySelector('[data-live-frame]');
+    if (!marker) return [];
+    const box = marker.getBoundingClientRect(),
+      bounds = slot.getBoundingClientRect();
+    if (!box.height || !box.width || box.top < bounds.top - 1 || box.bottom > bounds.bottom + 1)
+      return [];
+    return [{ key, box, version: packet.version }];
+  });
+  const firstFrame = liveFrames[0];
+  guestHost.toggleAttribute('data-live-frame', Boolean(firstFrame));
+  if (!firstFrame) {
+    guestHost.style.removeProperty('clip-path');
+    placement = null;
+    return false;
+  }
+  // Clip the provider guest to the exact strips occupied by its previews.
+  // Gaps remain part of the chat, including links, text and the composer.
+  // All coordinates are relative to the first preview, so scrolling never
+  // requires moving the documents or sending new offsets.
+  const origin = firstFrame.box.top;
+  const offsets = liveFrames.map(({ key, box }) => ({ key, top: Math.round(box.top - origin) }));
+  const height = Math.round((liveFrames.at(-1)?.box.bottom ?? firstFrame.box.bottom) - origin);
+  guestHost.style.setProperty(
+    '--frame-offset',
+    `${String(origin - target.getBoundingClientRect().top)}px`,
+  );
+  guestHost.style.setProperty('--frame-height', `${String(height)}px`);
+  if (liveFrames.length > 1) {
+    const strips = liveFrames.map(({ box }) => {
+      const top = Math.round(box.top - origin);
+      return `M0 ${String(top)}h${String(target.clientWidth)}v${String(Math.round(box.height))}H0Z`;
+    });
+    guestHost.style.clipPath = `path("${strips.join(' ')}")`;
+  } else guestHost.style.removeProperty('clip-path');
+  const signature = JSON.stringify([view.panelVersion, offsets]);
+  if (signature !== placement?.signature) {
+    window.justChat.setWidgetOffsets(view.sessionId, view.panelVersion, offsets);
+  }
+  placement = { signature, frames: liveFrames };
+  return true;
+}
+
+// Keyboard focus belongs to the running frame. Selecting its reply again
+// would close the current answer before the provider can move focus.
+async function focusRunningWidget(): Promise<void> {
+  const request = widgetFocus;
+  if (!request) return;
+  const { key, owner } = request;
+  const view = state?.screen === 'provider' ? state.current : null;
+  const frame = placement?.frames.find(item => item.key === key);
+  if (!view?.verified || view.sessionId !== measuredSession || view.panel !== 'inline' || !frame) {
+    widgetFocus = null;
+    return;
+  }
+  request.waitingForLayout = false;
+  const { sessionId } = view;
+  const { version } = frame;
+  // The slot can outlive a provider update. Leave focus on the reply until
+  // the provider confirms the same guide is still available.
+  const ready = await window.justChat.focusWidget(sessionId, version, key).catch(() => false);
+  if (widgetFocus !== request) return;
+  widgetFocus = null;
+  if (
+    !ready ||
+    sessionId !== measuredSession ||
+    document.activeElement !== owner ||
+    owner.closest('.inline-result')?.getAttribute('data-key') !== key ||
+    !placement?.frames.some(item => item.key === key && item.version === version) ||
+    !guest ||
+    guest.inert
+  )
+    return;
+  guest.focus({ preventScroll: true });
+}
 
 function measureProvider(): void {
   const currentAuth = state?.auth ?? null;
@@ -563,11 +691,13 @@ function measureProvider(): void {
   }
   if (measuredSession !== view.sessionId) {
     measuredSession = view.sessionId;
+    placement = null;
     preferredKey = '';
-    focusKey = '';
+    widgetFocus = null;
     newestKey = '';
     parkedVersion = -1;
     widgetLayouts.clear();
+    restorePreviews.clear();
     unavailable.clear();
     guestHost.style.removeProperty('--inline-width');
   }
@@ -584,17 +714,42 @@ function measureProvider(): void {
   for (const slot of observed) {
     if (!slot.isConnected) {
       visibility.unobserve(slot);
+      boundsObserver.unobserve(slot);
       observed.delete(slot);
     }
   }
   const separate = isSeparatePanel(view.panel);
-  let target: HTMLElement | null = separate ? liveRegion : null;
+  const liveKeys = new Set(Object.values(view.liveKeys));
+  if (
+    widgetFocus &&
+    (separate ||
+      covered ||
+      !liveKeys.has(widgetFocus.key) ||
+      unavailable.has(widgetFocus.key) ||
+      document.activeElement !== widgetFocus.owner)
+  )
+    widgetFocus = null;
+  const focusKey = widgetFocus?.waitingForLayout ? widgetFocus.key : '';
+  // An old card can reserve its height while the provider finishes a turn.
+  // It must not expose a strip of the guest or shift the surviving frames.
+  const liveSlots = slots.filter(slot => liveKeys.has(slot.dataset['key'] ?? ''));
+  // When the provider removes a loading turn, the next verified snapshot
+  // can give its replacement a new key. Keep the guest anchored to a
+  // surviving preview in the meantime, without rebinding that preview.
+  const retained =
+    view.panel === 'inline' && !view.resultKey
+      ? liveSlots.find(
+          slot => widgetLayouts.get(slot.dataset['key'] ?? '')?.layout?.liveFrameHeight,
+        )
+      : undefined;
+  let target: HTMLElement | null = separate ? liveRegion : (retained ?? null);
+  let activeReady = false;
   const clip = chatScroll.getBoundingClientRect();
   let best = '';
   let score = 0;
   let resizedEarlierTurn = false;
   let grewLatest = false;
-  const latest = slots.at(-1)?.dataset['key'] ?? '';
+  const latest = liveSlots.at(-1)?.dataset['key'] ?? '';
   const atEnd =
     chatScroll.scrollHeight > chatScroll.clientHeight &&
     chatScroll.scrollHeight - chatScroll.clientHeight - chatScroll.scrollTop < 3;
@@ -609,6 +764,7 @@ function measureProvider(): void {
     if (!observed.has(slot)) {
       observed.add(slot);
       visibility.observe(slot);
+      boundsObserver.observe(slot);
     }
     const oldHeight = followGrowth ? slot.offsetHeight : 0;
     const projected = updateWidget(slot, view);
@@ -624,15 +780,28 @@ function measureProvider(): void {
       grewLatest = true;
     }
     const active = view.panel === 'inline' && view.resultKey === key && view.verified;
-    if (active) target = slot;
-    slot.toggleAttribute('data-live', active && !covered && view.panelVersion >= parkedVersion);
+    if (active) {
+      target = slot;
+      // The first layout can still use Original's width. Keep this guide
+      // selected until the chat has applied its layout at the new width.
+      const packet = widgetLayouts.get(key);
+      activeReady =
+        packet?.version === view.panelVersion &&
+        (packet.originalOnly || widgetHost?.layoutPacket === packet);
+      if (activeReady) restorePreviews.delete(key);
+    }
+    slot.toggleAttribute(
+      'data-live',
+      (active || slot === retained) && !covered && view.panelVersion >= parkedVersion,
+    );
     // A projected turn can scroll and paint independently. Only rebind its
     // source for interaction, or when there is no active result after a remount.
     if (
       separate ||
       covered ||
+      !liveKeys.has(key) ||
       unavailable.has(key) ||
-      (projected && view.resultKey && key !== view.resultKey && key !== focusKey)
+      (projected && (view.resultKey || retained) && key !== view.resultKey && key !== focusKey)
     ) {
       continue;
     }
@@ -669,22 +838,84 @@ function measureProvider(): void {
     !covered &&
     latest &&
     !unavailable.has(latest) &&
-    !widgetLayouts.has(latest)
+    // A provider can replace the loading frame while the reader is still
+    // looking at the preceding reply. Restore the selected source even
+    // when the placeholder already sent a layout and is below the fold.
+    (!widgetLayouts.has(latest) || (!view.resultKey && !retained && preferredKey === latest))
   ) {
     best = latest;
   }
   if (readingEarlier && !separate && !covered) best = preferredKey;
   if ((resizedEarlierTurn || grewLatest) && !readingEarlier) {
     chatScroll.scrollTop = chatScroll.scrollHeight - chatScroll.clientHeight;
-    if (latest && !focusKey && !separate && !covered) best = latest;
+    // A later running preview already follows its slot. Rebinding it here
+    // would hide it while the earlier replacement settles at its new size.
+    if (
+      latest &&
+      !focusKey &&
+      !separate &&
+      !covered &&
+      !widgetLayouts.get(latest)?.layout?.liveFrameHeight
+    )
+      best = latest;
+  }
+  liveRegion.toggleAttribute('data-guest-target', separate);
+  if (
+    !target ||
+    previewId ||
+    covered ||
+    view.panelVersion < parkedVersion ||
+    (!view.verified && !['recovery', 'file', 'original'].includes(view.panel))
+  ) {
+    parkGuest();
+  } else {
+    const live = placeLivePreviews(separate ? [] : liveSlots, target, view);
+    const localLayout = !separate && !live;
+    const sourceMinimum = localLayout && view.provider === CLAUDE_ID ? chatScroll.clientHeight : 40;
+    guestHost.style.setProperty(
+      '--source-height',
+      `${String(Math.max(sourceMinimum, view.resultHeight || target.clientHeight))}px`,
+    );
+    guestHost.toggleAttribute('data-layout-source', localLayout);
+    guest.inert = localLayout;
+    setAttribute(guest, 'data-mounted', view.panel);
+    setAttribute(guestHost, 'data-mounted', view.panel);
+    if (focusKey && view.resultKey === focusKey && activeReady) {
+      // Deliver Enter to the newly placed frame before binding another reply.
+      // A cached layout can still reserve space while its replacement loads.
+      preferredAt = chatScroll.scrollTop;
+      void focusRunningWidget();
+    }
+  }
+
+  // Restoration advances on each confirmed layout, even if focusing that
+  // guide did not change its size. Only one binding can load at a time.
+  if (restorePreviews.has(view.resultKey)) {
+    best = view.resultKey;
+  } else if (
+    restorePreviews.size &&
+    !separate &&
+    !covered &&
+    !view.generating &&
+    (!view.resultKey || activeReady)
+  ) {
+    for (const slot of liveSlots) {
+      const key = slot.dataset['key'];
+      if (key && restorePreviews.has(key) && !unavailable.has(key)) {
+        best = key;
+        break;
+      }
+    }
   }
   if (
     best &&
     view.verified &&
+    view.panelVersion >= parkedVersion &&
     !switching &&
     !switchingPanel &&
     best !== view.resultKey &&
-    Object.values(view.liveKeys).includes(best)
+    !unavailable.has(best) &&
+    liveKeys.has(best)
   ) {
     switching = true;
     const requestedKey = best;
@@ -699,48 +930,48 @@ function measureProvider(): void {
         setTimeout(measureProvider, 0);
       });
   }
-  liveRegion.toggleAttribute('data-guest-target', separate);
-  if (
-    !target ||
-    previewId ||
-    covered ||
-    view.panelVersion < parkedVersion ||
-    (!view.verified && !['recovery', 'file', 'original'].includes(view.panel))
-  ) {
-    parkGuest();
-    return;
-  }
-  const localLayout = !separate;
-  const sourceMinimum = localLayout && view.provider === CLAUDE_ID ? chatScroll.clientHeight : 40;
-  guestHost.style.setProperty(
-    '--source-height',
-    `${String(Math.max(sourceMinimum, view.resultHeight || target.clientHeight))}px`,
-  );
-  guestHost.toggleAttribute('data-layout-source', localLayout);
-  guest.inert = localLayout;
-  setAttribute(guest, 'data-mounted', view.panel);
-  setAttribute(guestHost, 'data-mounted', view.panel);
-  if (focusKey && view.resultKey === focusKey && target.hasAttribute('data-projected')) {
-    preferredAt = chatScroll.scrollTop;
-    focusKey = '';
-    if (!localLayout) guest.focus({ preventScroll: true });
-  }
 }
 
-const boundsObserver = new ResizeObserver(measureProvider);
+// A column can resize to match a waiting layout. Applying it changes the
+// observed slot's height, so do that outside the observer's delivery cycle.
+let boundsQueued = false;
+const boundsObserver = new ResizeObserver(() => {
+  if (boundsQueued) return;
+  boundsQueued = true;
+  requestAnimationFrame(() => {
+    boundsQueued = false;
+    measureProvider();
+  });
+});
 boundsObserver.observe(workspace);
 boundsObserver.observe(chatScroll);
+// Expanding a prompt or its sources moves later previews without resizing them.
+boundsObserver.observe(requireHTMLElement('.chat-thread', chatWorkspace));
 chatScroll.addEventListener('scrollend', measureProvider);
+// Leaving the activating control cancels Enter, even if Shift+Tab returns
+// to it before the layout or the provider's confirmation arrives.
+chatScroll.addEventListener('focusout', event => {
+  if (event.target === widgetFocus?.owner) widgetFocus = null;
+});
 chatScroll.addEventListener('activate-result', event => {
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
   const key = target.dataset['key'];
   if (!key) return;
+  widgetFocus = null;
   if (widgetLayouts.get(key)?.originalOnly && state?.current?.verified) {
     void invoke('panel', { id: state.current.id, mode: 'result', key }).catch(() => undefined);
     return;
   }
-  focusKey = key;
+  // A reserved space can outlive its frame during a provider update.
+  // Leave focus on that slot until there is a visible guide to enter.
+  const owner = document.activeElement;
+  if (owner && target.contains(owner)) widgetFocus = { key, owner, waitingForLayout: true };
+  const packet = widgetLayouts.get(key);
+  if (packet?.layout?.liveFrameHeight && findWidgetHost(target)?.layoutPacket === packet) {
+    void focusRunningWidget();
+    return;
+  }
   preferredKey = key;
   preferredAt = chatScroll.scrollTop;
   unavailable.delete(preferredKey);

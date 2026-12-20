@@ -13,12 +13,17 @@ import {
   providerBoundsArgsSchema,
   providerCommandRequestSchema,
   providerFlushedPayloadSchema,
+  providerFocusWidgetSchema,
   providerFrameConfirmArgsSchema,
   providerFrameRequestArgsSchema,
+  providerReplyArgsSchema,
+  providerResultClosedPayloadSchema,
   providerResultHeightArgsSchema,
   providerSnapshotPayloadSchema,
   providerStatePayloadSchema,
   providerWidgetLayoutArgsSchema,
+  widgetFocusArgsSchema,
+  widgetOffsetsArgsSchema,
 } from '../src/shared/ipc.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -226,9 +231,104 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
     providerWidgetLayoutArgsSchema.safeParse(['key', 'x'.repeat(1_600_001)]).success,
     false,
   );
+  assert.ok(providerWidgetLayoutArgsSchema.safeParse(['key', { liveFrameHeight: 640 }]).success);
+  for (const update of [
+    { liveFrameHeight: 0 },
+    { liveFrameHeight: 32769 },
+    { liveFrameHeight: '640px' },
+    { liveFrameHeight: 640, tree: {} },
+  ]) {
+    assert.equal(providerWidgetLayoutArgsSchema.safeParse(['key', update]).success, false);
+  }
   assert.equal(providerResultHeightArgsSchema.safeParse(['key', Number.NaN]).success, false);
+  assert.ok(providerResultClosedPayloadSchema.safeParse({ key: 'finished' }).success);
+  assert.ok(
+    providerResultClosedPayloadSchema.safeParse({ key: 'previous', detached: true }).success,
+  );
+  assert.ok(
+    providerResultClosedPayloadSchema.safeParse({ key: 'loading', retained: 'earlier' }).success,
+  );
+  for (const invalid of [
+    { key: '' },
+    { key: 'loading', retained: '' },
+    { key: 'loading', retained: 'x'.repeat(257) },
+    { key: 'loading', retained: true },
+    { key: 'loading', detached: 'true' },
+    { key: 'loading', retained: 'earlier', layout: {} },
+  ]) {
+    assert.equal(providerResultClosedPayloadSchema.safeParse(invalid).success, false);
+  }
+  assert.ok(widgetFocusArgsSchema.safeParse(['chat', 2, 'first']).success);
+  assert.ok(providerFocusWidgetSchema.safeParse({ key: 'first', slot: 'binding' }).success);
+  const checkFocus = {
+    id: 'check',
+    action: 'prepare-widget-focus',
+    value: { key: 'first', slot: 'binding' },
+    expiresAt: 123,
+  };
+  assert.ok(providerCommandRequestSchema.safeParse(checkFocus).success);
+  assert.ok(providerReplyArgsSchema.safeParse(['check', '', { canFocusWidget: false }]).success);
   assert.equal(
-    providerFrameRequestArgsSchema.safeParse(['key', 's'.repeat(61), 'about:srcdoc', null]).success,
+    providerReplyArgsSchema.safeParse(['check', '', { canFocusWidget: 'true' }]).success,
+    false,
+  );
+  for (const slot of [undefined, '', 'x'.repeat(61), 42]) {
+    assert.equal(providerFocusWidgetSchema.safeParse({ key: 'first', slot }).success, false);
+    assert.equal(
+      providerCommandRequestSchema.safeParse({ ...checkFocus, value: { key: 'first', slot } })
+        .success,
+      false,
+    );
+  }
+  for (const invalid of [
+    ['', 2, 'first'],
+    ['chat', -1, 'first'],
+    ['chat', 1.5, 'first'],
+    ['chat', 2, ''],
+    ['chat', 2, 'x'.repeat(257)],
+    ['chat', 2, { key: 'first' }],
+  ]) {
+    assert.equal(widgetFocusArgsSchema.safeParse(invalid).success, false);
+  }
+  const positions = [
+    { key: 'first', top: 0 },
+    { key: 'second', top: 341 },
+  ];
+  assert.ok(widgetOffsetsArgsSchema.safeParse(['chat', 2, positions]).success);
+  for (const invalid of [
+    ['', 2, positions],
+    ['chat', -1, positions],
+    ['chat', 2, [...positions, { key: 'first', top: 500 }]],
+    ['chat', 2, [{ key: 'one', top: 2_000_001 }]],
+    ['chat', 2, [{ key: 'one', top: -5 }]],
+    ['chat', 2, [{ key: 'one', top: 1.5 }]],
+    ['chat', 2, [{ key: 'one', top: Number.NaN }]],
+    ['chat', 2, [{ key: 'one', top: '1px' }]],
+    ['chat', 2, [{ key: 'one', top: 3, html: '<div/>' }]],
+  ]) {
+    assert.equal(widgetOffsetsArgsSchema.safeParse(invalid).success, false);
+  }
+  const binding = { live: true, wrapped: false, index: 0 };
+  const frame = ['key', 'slot', 'about:srcdoc', null, 'Gesture guide'];
+  assert.ok(providerFrameRequestArgsSchema.safeParse([...frame, binding]).success);
+  for (const invalid of [
+    true,
+    { ...binding, live: 1 },
+    { ...binding, wrapped: 'true' },
+    { ...binding, index: -1 },
+    { ...binding, index: 0.5 },
+  ]) {
+    assert.equal(providerFrameRequestArgsSchema.safeParse([...frame, invalid]).success, false);
+  }
+  assert.equal(
+    providerFrameRequestArgsSchema.safeParse([
+      'key',
+      's'.repeat(61),
+      'about:srcdoc',
+      null,
+      '',
+      binding,
+    ]).success,
     false,
   );
   assert.equal(providerFrameConfirmArgsSchema.safeParse(['key', 'slot', 42]).success, false);

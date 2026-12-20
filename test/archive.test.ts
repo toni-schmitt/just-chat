@@ -865,6 +865,10 @@ void test('rendered prompts keep their submitted text through a reply and a redr
     ['Read ***this* word** now.', 'Read **this word** now.'],
     ['Read ***this* word** now.', 'Read *this* word now.'],
     ['Print this.\n```js\nlet code = `x`\n```', 'Print this.\nlet code = `x`'],
+    [
+      '```text\nLeft edge\nRight edge\n```\n\nShow a live guide',
+      'Left edge\nRight edge\n\n\nShow a live guide',
+    ],
     ['Keep ***`my_var_name`***.', 'Keep my_var_name.'],
     ['**bold**text and in*line*word', 'boldtext and inlineword'],
     ['**`my_var_name`**next to `__name__`', 'my_var_namenext to __name__'],
@@ -900,6 +904,24 @@ void test('rendered prompts keep their submitted text through a reply and a redr
     ];
     restoreSubmittedText(redraw, saved, null, ['prompt', 'answer'], pair);
     assert.equal(redraw[0]?.content, draft);
+  }
+});
+
+void test('ChatGPT can leave a line break in place of the closing fence on the gesture guide', async () => {
+  const prompt = (
+    await readFile(new URL('./sailfish-gesture-guide.md', import.meta.url), 'utf8')
+  ).trimEnd();
+  const echo = prompt.replace(/^```vbnet\n/, '').replace('\n```\n', '\n\n');
+  assert.notEqual(echo, prompt);
+  assert.ok(matchesRenderedPrompt(echo, prompt));
+  for (const edited of [
+    echo.replace('30 mm', '31 mm'),
+    echo.replace('`compositor.qml`', 'compositor.qml'),
+    echo.replace('\n\n\nMake this', '\n\n\n\nMake this'),
+    echo.slice(0, -1),
+    prompt.replace('\n```\n', '\n```\n\n'),
+  ]) {
+    assert.equal(matchesRenderedPrompt(edited, prompt), false);
   }
 });
 

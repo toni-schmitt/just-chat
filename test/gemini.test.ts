@@ -11,7 +11,7 @@ import {
 } from '../src/preload/dom-adapter.ts';
 import { CHATGPT_ID, CLAUDE_ID, GEMINI_ID } from '../src/shared/ids.ts';
 import { isAuthURL, isProviderURL, providerFor, PROVIDERS } from '../src/shared/providers.ts';
-import { isWidgetDocument } from '../src/shared/widget-frames.ts';
+import { isWidgetDocument, matchesWidgetSource } from '../src/shared/widget-frames.ts';
 
 function mustSelect(scope: ParentNode, selector: string): Element {
   const el = scope.querySelector(selector);
@@ -45,6 +45,33 @@ function geminiPage(
 function formBody(fReq: unknown, extra = '&at=fixture-xsrf-token'): readonly { bytes: Buffer }[] {
   return [{ bytes: Buffer.from(`f.req=${encodeURIComponent(JSON.stringify(fReq))}${extra}`) }];
 }
+
+void test('Gemini can replace a verified mini-app loader with its own blob', () => {
+  const source = 'https://one.scf.usercontent.goog/preview';
+  const result = 'blob:https://one.scf.usercontent.goog/guide';
+  assert.ok(matchesWidgetSource(source, result, GEMINI_ID));
+  assert.ok(matchesWidgetSource(source, 'https://one.scf.usercontent.goog/guide', GEMINI_ID));
+  assert.equal(isWidgetDocument(result, GEMINI_ID), false);
+  assert.equal(matchesWidgetSource(source, result, CHATGPT_ID), false);
+  for (const other of [
+    'blob:https://two.scf.usercontent.goog/guide',
+    'blob:https://one.scf.usercontent.goog.attacker.test/guide',
+    'blob:https://one.scf.usercontent.goog:8080/guide',
+    'blob:http://one.scf.usercontent.goog/guide',
+    'blob:null/guide',
+    'blob:invalid',
+    'https://two.scf.usercontent.goog/guide',
+    'blob:https://gemini.google.com/guide',
+    'about:srcdoc',
+    'data:text/html,test',
+  ]) {
+    assert.equal(matchesWidgetSource(source, other, GEMINI_ID), false);
+  }
+  assert.equal(
+    matchesWidgetSource('https://other.test', 'blob:https://other.test/x', GEMINI_ID),
+    false,
+  );
+});
 
 void test('Gemini provider registration, hosts, and Google auth/consent URLs are strict', () => {
   const gemini = providerFor(GEMINI_ID);
@@ -662,6 +689,23 @@ void test('Gemini adapter extracts clean messages, composer, send/save events, g
   assert.equal(adapter.generating(), true);
   pendingResp.remove();
   assert.equal(adapter.generating(), false);
+
+  const visual = document.createElement('mini-app');
+  visual.innerHTML =
+    '<div><span>Generating interactive visual</span><div class="opt-in-luminous-spinner"></div></div>';
+  modelResp.append(visual);
+  assert.equal(adapter.generating(), true);
+  visual.setAttribute('hidden', '');
+  assert.equal(adapter.generating(), false);
+  visual.removeAttribute('hidden');
+  const next = document.createElement('user-query');
+  modelResp.after(next);
+  assert.equal(adapter.generating(), false);
+  next.remove();
+  visual.innerHTML =
+    '<div class="mini-app-container"><web-preview><iframe title="Preview"></iframe></web-preview></div>';
+  assert.equal(adapter.generating(), false);
+  visual.remove();
 
   // Widget document allowlist for Gemini
   assert.equal(isWidgetDocument('about:srcdoc', GEMINI_ID), true);

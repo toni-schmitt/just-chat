@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import type { WebContents } from 'electron';
 import { z } from 'zod';
+import { clickLiveWidget } from './claude-sailfish.ts';
 import { evalBool, evalSchema, evalString, evalVoid } from './eval-helpers.ts';
 import { captureGuideImages } from './guide-images.ts';
-import { editInlineResult, readInlineResult, type UntilFn } from './inline-result.ts';
+import {
+  editInlineResult,
+  liveWidgetFrame,
+  readInlineResult,
+  type UntilFn,
+} from './inline-result.ts';
 
 const diagramRenderSchema = z.object({ width: z.number(), png: z.string() });
 
@@ -151,9 +157,25 @@ export async function checkWidgetHandoff(
       );
       assert.equal(original.width, width * density);
       if (density === 2) {
+        // The rendered pixels can arrive before the source webview has
+        // resized to fit them. Capture only once the full diagram fits.
+        await until(
+          () =>
+            evalBool(
+              guest,
+              `(() => {
+                const image = document.querySelector('[data-just-chat-result=inline] #phone-resolution');
+                const box = image?.getBoundingClientRect();
+                return Boolean(box && box.width === ${String(width)} && box.height === ${String(width * 1.25)} &&
+                  box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight && box.right <= innerWidth);
+              })()`,
+            ),
+          'the source viewport fits the full display-resolution diagram',
+        );
         const imageCheck = await captureGuideImages(guest, shell, imageOutput, until);
         assert.ok(
           imageCheck.source.rect &&
+            imageCheck.local.rect &&
             imageCheck.source.images?.length &&
             imageCheck.local.images?.length,
           `both image samples saved: ${JSON.stringify(imageCheck)}`,
@@ -277,42 +299,65 @@ export async function checkWidgetHandoff(
         root.replaceChildren(f);
       })()`,
     );
-    await until(
-      () =>
-        evalBool(
-          shell,
-          "testCard.shadowRoot.querySelector('button')?.textContent === 'Switch gesture'",
-        ),
-      `embedded gesture renders inside the unified card (sandbox=${String(sandboxed)})`,
-    );
-    assert.ok(
-      await evalBool(
-        shell,
-        "Boolean(document.querySelector('.provider-surface[data-layout-source]'))",
-      ),
-    );
-    await evalVoid(shell, "testCard.shadowRoot.querySelector('button').click()");
-    await until(
-      () => evalBool(shell, "testCard.shadowRoot.querySelector('button')?.textContent === '123'"),
-      'embedded gesture responds',
-    );
-    if (sandboxed === 'nested') {
-      await evalVoid(shell, "testCard.shadowRoot.querySelector('#finish').click()");
+    if (!sandboxed) {
       await until(
         () =>
           evalBool(
             shell,
-            `testCard.parentElement.hasAttribute('data-partial') &&
-            testCard.shadowRoot.textContent.includes('Final gesture table') && testCard.shadowRoot.textContent.includes('Phone reference') &&
-            testCard.shadowRoot.querySelector('img[alt="Final phone"]')?.naturalWidth >= 240`,
+            "testCard.shadowRoot.querySelector('button')?.textContent === 'Switch gesture'",
           ),
-        'remounted nested guide with final text, sharp diagram and protected photo',
+        'the same-origin guide renders inside the unified card',
+      );
+      assert.ok(
+        await evalBool(
+          shell,
+          "Boolean(document.querySelector('.provider-surface[data-layout-source]'))",
+        ),
       );
       await evalVoid(shell, "testCard.shadowRoot.querySelector('button').click()");
       await until(
+        () => evalBool(shell, "testCard.shadowRoot.querySelector('button')?.textContent === '123'"),
+        'the filtered same-origin guide responds',
+      );
+      continue;
+    }
+    await until(
+      async () => {
+        const frame = await liveWidgetFrame(guest, shell);
+        return Boolean(
+          frame &&
+          (await evalBool(
+            frame,
+            "document.querySelector('button')?.textContent === 'Switch gesture'",
+          )),
+        );
+      },
+      `the sandboxed guide renders in place (${String(sandboxed)})`,
+    );
+    const frame = await liveWidgetFrame(guest, shell);
+    assert.ok(frame);
+    await clickLiveWidget(guest, shell, frame, "document.querySelector('button')");
+    await until(
+      () => evalBool(frame, "document.querySelector('button')?.textContent === '123'"),
+      'embedded gesture responds to trusted input',
+    );
+    if (sandboxed === 'nested') {
+      await clickLiveWidget(guest, shell, frame, "document.querySelector('#finish')");
+      await until(
         () =>
-          evalBool(shell, "testCard.shadowRoot.querySelector('button').textContent === 'Locked'"),
-        'new final control reaches the replacement document',
+          evalBool(
+            frame,
+            `document.body.innerText.includes('Final gesture table') &&
+          document.querySelector('img[alt="Phone reference"]')?.naturalWidth > 0 &&
+          document.querySelector('img[alt="Final phone"]')?.src.startsWith('data:image/svg+xml,') &&
+          document.querySelector('img[alt="Final phone"]').getBoundingClientRect().width === 240`,
+          ),
+        'the same live document shows the new table, sharp diagram and original protected photo',
+      );
+      await clickLiveWidget(guest, shell, frame, "document.querySelector('button')");
+      await until(
+        () => evalBool(frame, "document.querySelector('button').textContent === 'Locked'"),
+        'the new final control responds after the document was briefly empty',
       );
     }
   }

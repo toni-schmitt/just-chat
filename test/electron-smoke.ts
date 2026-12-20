@@ -42,7 +42,11 @@ import {
 import { checkAccountControls } from './account-controls.ts';
 import { formattedReply, poem, program } from './answer-fixture.ts';
 import { checkAttachments, checkBlockedDownload } from './attachment-check.ts';
-import { COMPOSER_PROGRESS_SCRIPT, composerProgressSchema } from './claude-sailfish.ts';
+import {
+  clickElement,
+  COMPOSER_PROGRESS_SCRIPT,
+  composerProgressSchema,
+} from './claude-sailfish.ts';
 import {
   errorMessage,
   evalBool,
@@ -59,8 +63,10 @@ import {
   checkComposerCycle,
   checkHomeHistoryKeyboard,
   checkOptionsKeyboard,
+  checkPreviewKeyboard,
 } from './keyboard-check.ts';
 import { checkLandscapes, checkWelcomeWhileDecoding } from './landscape-check.ts';
+import { checkLiveWidget } from './live-widget.ts';
 import { checkListContinuation } from './list-continuation.ts';
 import { linkedURLPrompt, linkPrompt, mixedEcho, mixedPrompt } from './prompt-fixture.ts';
 import { checkChatLayout, checkContinuedChat, checkReadingPosition } from './chat-layout.ts';
@@ -249,7 +255,7 @@ export function fixture(provider: ProviderId, signingIn = false): string {
           const content = document.createElement('div');
           content.className = 'whitespace-pre-wrap';
           content.style.cssText = 'max-height: 48px; overflow: hidden; white-space: pre-wrap';
-          content.textContent = userText;
+          content.textContent = window.fixtureUserText ?? userText;
           const expand = document.createElement('button');
           expand.textContent = 'Show more';
           expand.onclick = () => { content.style.maxHeight = ''; };
@@ -291,6 +297,7 @@ export function fixture(provider: ProviderId, signingIn = false): string {
         if ('value' in box) box.value = ''; else box.textContent = '';
         if (window.fixtureEchoOnly) return;
         const answer = document.createElement(isGemini ? 'model-response' : 'div');
+        if (window.fixtureMessageId) answer.dataset.messageId = window.fixtureMessageId;
         if (window.fixtureStream) { window.fixtureStream(answer); return; }
         if (sharedTurn) {
           const turn = document.createElement('div');
@@ -4794,7 +4801,17 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   await checkSavedRepeat({ dispatch, current });
   results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');
   await checkChatGPTProgress(context);
-  for (const provider of PROVIDER_IDS) await checkWidgetSelection(provider, context, until);
+  for (const provider of PROVIDER_IDS) {
+    await checkWidgetSelection(provider, context, until);
+    await checkLiveWidget(provider, context, until);
+    await checkPreviewKeyboard(provider, context, until);
+  }
+  results.push(
+    'All four providers kept widgets interactive during drawing, scrolling and theme changes. Both selections survived switching views. Replacing either reply kept the other preview running. Losing private mode closed the remaining preview.',
+  );
+  results.push(
+    'All four providers ignored stale focus requests. Enter and Space entered running guides without reopening them. Tab moved through both guides to the composer. Removing a reply during activation or restoration left the other guide interactive.',
+  );
   await checkGestureFixture(context, until);
   await checkReplySources(context, until);
   for (const provider of PROVIDER_IDS) await checkAnswerFormat(provider, context);
@@ -8736,14 +8753,22 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       `${errorMessage(error)} ${JSON.stringify({ slots, keys: state().current?.liveKeys, active: current()?.resultKey })}`,
     );
   });
-  await evalVoid(
-    shellContents,
-    "document.querySelector('.inline-result').scrollIntoView({ block: 'start' })",
-  );
-  await evalVoid(shellContents, "document.querySelector('.inline-result > button').click()");
+  // Both replies have rendered their own controls. The fallback button is hidden.
+  const gesture = (index: number) =>
+    `document.querySelectorAll('.inline-result')[${String(index)}]?.querySelector('.widget-content')?.shadowRoot?.querySelector('#gesture')`;
+  const selections = (first: string, second: string) =>
+    evalBool(
+      shellContents,
+      `${gesture(0)}?.textContent === ${JSON.stringify(first)} && ${gesture(1)}?.textContent === ${JSON.stringify(second)}`,
+    );
+  await until(() => selections('Left edge', 'Left edge'), 'both inline guides have controls');
+  await clickElement(shellContents, gesture(0));
   await until(
-    () => current()?.panel === 'inline' && current()?.resultKey === state().current?.liveKeys[1],
-    'first result becomes interactive again',
+    () =>
+      current()?.panel === 'inline' &&
+      current()?.resultKey === state().current?.liveKeys[1] &&
+      selections('Right edge', 'Left edge'),
+    'clicking the first guide changes only its selection',
   ).catch(async (error: unknown) => {
     const slots = await evalUnknown(
       shellContents,
@@ -8896,14 +8921,13 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     shellContents,
     "document.querySelector('.chat-scroll').scrollTop = document.querySelector('.chat-scroll').scrollHeight",
   );
-  await evalVoid(
-    shellContents,
-    "document.querySelectorAll('.inline-result')[1].querySelector('.widget-content')?.shadowRoot?.querySelector('#gesture')?.click()",
-  );
+  await clickElement(shellContents, gesture(1));
   await until(
     () =>
-      current()?.resultKey === state().current?.liveKeys[3] && (current()?.resultHeight ?? 0) > 0,
-    'latest result ready',
+      current()?.resultKey === state().current?.liveKeys[3] &&
+      (current()?.resultHeight ?? 0) > 0 &&
+      selections('Right edge', 'Right edge'),
+    'clicking the second guide preserves the first selection',
   ).catch(async (error: unknown) => {
     const geometry = await evalUnknown(
       shellContents,

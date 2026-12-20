@@ -802,7 +802,7 @@ button.chat-link {
   opacity: 0;
   pointer-events: none;
   z-index: -1;
-  background: var(--still-surface);
+  background: var(--field);
 }
 .provider-surface[data-mounted] {
   position-anchor: --live-answer;
@@ -815,6 +815,10 @@ button.chat-link {
   z-index: 1;
   contain: layout paint;
   transform: translateZ(0);
+}
+.provider-surface[data-mounted='inline'][data-live-frame] {
+  top: calc(anchor(top) + var(--frame-offset));
+  height: var(--frame-height);
 }
 .provider-guest {
   display: flex;

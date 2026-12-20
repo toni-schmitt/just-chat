@@ -46,6 +46,19 @@ interface CachedRaster {
 
 type GlyphPart = 'before' | 'after' | 'text';
 
+// Gemini's mini-apps use ligatures from a font loaded only in the preview.
+// Keep a readable direction while the font loads or if it is unavailable.
+const iconDirections = new Map([
+  ['west', '←'],
+  ['east', '→'],
+  ['north', '↑'],
+  ['south', '↓'],
+  ['arrow_back', '←'],
+  ['arrow_forward', '→'],
+  ['arrow_upward', '↑'],
+  ['arrow_downward', '↓'],
+]);
+
 interface CachedGlyph {
   readonly key: string;
   readonly data: string;
@@ -64,6 +77,11 @@ export interface EmbeddedFrameState {
   readonly slot: string;
   readonly handles: Map<number, number>;
   attempts: number;
+  readonly live: boolean;
+  readonly wrapper?: Document;
+  readonly nested?: HTMLIFrameElement;
+  liveHeight?: number;
+  awaitingControl?: boolean;
   token?: string;
   unavailable?: boolean;
   layout?: WidgetLayout | null;
@@ -104,6 +122,15 @@ export type CollectWidgetResult =
       readonly controls: Map<number, WidgetControlHandle>;
     };
 
+const heightIndex = widgetStyles.indexOf('height');
+const rowsIndex = widgetStyles.indexOf('grid-template-rows');
+const leftIndex = widgetStyles.indexOf('left');
+const translateIndex = widgetStyles.indexOf('translate');
+const transformIndex = widgetStyles.indexOf('transform');
+const horizontalSizes = ['width', 'margin-left', 'margin-right'].map(
+  name => [name, widgetStyles.indexOf(name)] as const,
+);
+
 export function collectWidget(
   root: Element,
   ids: WidgetIdRegistry,
@@ -128,6 +155,7 @@ export function collectWidget(
   let partial = false;
   let missingFrames = 0;
   let paintedFrames = 0;
+  let liveFrameHeight: number | undefined;
   const drawableCount = [...root.querySelectorAll('img,canvas')].filter(el => {
     if (ids.omit?.has(el)) return false;
     for (let p = el.parentElement; p && p !== root; p = p.parentElement) {
@@ -138,10 +166,6 @@ export function collectWidget(
     return !w || !h || Math.max(w, h) > 64;
   }).length;
   const imageBudget = Math.min(1100000, Math.floor(1200000 / Math.max(1, drawableCount)));
-  const heightIndex = widgetStyles.indexOf('height');
-  const leftIndex = widgetStyles.indexOf('left');
-  const translateIndex = widgetStyles.indexOf('translate');
-  const transformIndex = widgetStyles.indexOf('transform');
   const diagramControls = new WeakMap<Element, DiagramActionKind>();
   const diagramBars = new WeakMap<Element, string>();
   const diagramCards = new WeakSet<Element>();
@@ -411,8 +435,9 @@ export function collectWidget(
     css: CSSStyleDeclaration,
     glyphText: string,
     part: GlyphPart,
+    named = false,
   ): string | undefined {
-    if (!/^[\uE000-\uF8FF\u{F0000}-\u{FFFFD}]$/u.test(glyphText)) return undefined;
+    if (!named && !/^[\uE000-\uF8FF\u{F0000}-\u{FFFFD}]$/u.test(glyphText)) return undefined;
     // Paint private icon fonts in the document that owns them.
     const font = [css.fontStyle, css.fontWeight, css.fontSize, css.fontFamily].join(' ');
     const key = [glyphText, font, css.color].join('|');
@@ -431,6 +456,9 @@ export function collectWidget(
     ctx.fillStyle = css.color;
     ctx.textAlign = 'center';
     const metrics = ctx.measureText(glyphText);
+    // FontFaceSet.check can succeed with a fallback font. Don't crop a
+    // string of letters into the space meant for one icon.
+    if (named && metrics.width > size / 2 + 1) return undefined;
     ctx.fillText(
       glyphText,
       size / 4,
@@ -463,6 +491,11 @@ export function collectWidget(
     const text = /^"([^"\\]{0,8})"$/u.exec(css.content)?.[1];
     if (
       text === undefined ||
+      // The chat paints the control's fill. A second copy of the
+      // provider's animated background can cover the new selection.
+      (!text &&
+        (node.matches('button[data-d-component][data-jc-paper]') ||
+          node.matches(`[data-jc-layers~="${side}"]`))) ||
       css.display === 'none' ||
       css.visibility === 'hidden' ||
       css.maskImage !== 'none'
@@ -482,10 +515,32 @@ export function collectWidget(
     };
   }
 
-  function readAutoHeight(node: Element): boolean {
-    if (!('computedStyleMap' in node) || typeof node.computedStyleMap !== 'function') return false;
-    const entry = node.computedStyleMap().get('height');
-    return entry !== undefined && 'value' in entry && entry.value === 'auto';
+  function preserveFlowSizes(node: Element, css: CSSStyleDeclaration, values: string[]): void {
+    if (!('computedStyleMap' in node) || typeof node.computedStyleMap !== 'function') return;
+    const styles = node.computedStyleMap();
+    // A cached preview can outlive its original viewport. Keep responsive
+    // rows and auto margins flexible without resizing fixed artwork.
+    if (root.localName === 'body') {
+      for (const [name, index] of horizontalSizes) {
+        const size = styles.get(name);
+        if (!size) continue;
+        if ('value' in size && size.value === 'auto') values[index] = 'auto';
+        else if ('unit' in size && size.unit === 'percent') values[index] = String(size);
+      }
+    }
+    const height = styles.get('height');
+    if (!height || !('value' in height) || height.value !== 'auto') return;
+    values[heightIndex] = 'auto';
+    // getComputedStyle resolves even implicit grid rows to pixel heights.
+    // The original track definition lets captions grow with the chat font.
+    if (
+      (css.display === 'grid' || css.display === 'inline-grid') &&
+      css.gridAutoRows === 'auto' &&
+      values[rowsIndex]
+    ) {
+      const rows = styles.get('grid-template-rows');
+      if (rows) values[rowsIndex] = String(rows);
+    }
   }
 
   function visit(node: Node, depth: number): WidgetTreeNode | null {
@@ -523,6 +578,22 @@ export function collectWidget(
       if (!frame) {
         missingFrames++;
         return originalPart(node.title);
+      }
+      if (frame.liveHeight) {
+        liveFrameHeight = frame.liveHeight;
+        paintedFrames++;
+        hasVisual = true;
+        // Keep the frame's place among the surrounding prose and controls.
+        // The shell never receives its document, scripts or event handlers.
+        return {
+          tag: 'div',
+          attrs: { title: node.title },
+          style: storeStyle(widgetStyles.map(() => '')),
+          control: 0,
+          input: null,
+          embedded: true,
+          children: [],
+        };
       }
       if (!frame.layout) {
         pending = true;
@@ -577,7 +648,9 @@ export function collectWidget(
       }
       const adopted = adopt(fl.tree);
       if (typeof adopted === 'string') return adopted;
-      return { ...adopted, embedded: true };
+      // The document body uses the chat palette. Preserve that relationship
+      // when a cached reply stops receiving layouts after the next turn.
+      return { ...adopted, embedded: true, jcPaper: 'page', jcText: 'ink' };
     }
     if (
       node.matches(unsupported) ||
@@ -670,6 +743,7 @@ export function collectWidget(
     const values = widgetStyles.map(k => css.getPropertyValue(k));
     const missingBefore = missingFrames;
     const paintedBefore = paintedFrames;
+    const containedLiveFrame = Boolean(liveFrameHeight);
     const children: WidgetTreeNode[] = editor ? [editor.text] : [];
     for (const childNode of editor ? [] : contentNodes) {
       const visited = visit(childNode, depth + 1);
@@ -687,11 +761,35 @@ export function collectWidget(
       if (before) children.unshift(before);
       if (after) children.push(after);
     }
-    if (missingFrames > missingBefore && paintedFrames === paintedBefore) {
-      // A preview wrapper can have an explicit height even after its frame is omitted.
-      for (const key of ['height', 'min-height', 'grid-template-rows', 'flex-basis']) {
+    const wrapsLiveFrame = !containedLiveFrame && liveFrameHeight;
+    if (wrapsLiveFrame || (missingFrames > missingBefore && paintedFrames === paintedBefore)) {
+      // Providers often put the iframe inside a fixed-height placeholder.
+      // Let the reserved space (or the remaining prose) determine its size.
+      for (const key of [
+        'height',
+        'min-height',
+        'max-height',
+        'grid-template-rows',
+        'flex-basis',
+      ]) {
         const idx = widgetStyles.indexOf(key);
         if (idx >= 0) values[idx] = '';
+      }
+    }
+    if (wrapsLiveFrame) {
+      // The one live surface spans the chat column. Keep siblings above
+      // and below it even if the original preview used a narrow side panel.
+      values[widgetStyles.indexOf('display')] = 'block';
+      for (const key of [
+        'width',
+        'min-width',
+        'max-width',
+        'position',
+        'transform',
+        'translate',
+        'scale',
+      ]) {
+        values[widgetStyles.indexOf(key)] = '';
       }
     }
     // Keep wide scrollable table wrappers flush with the chat text margin.
@@ -711,10 +809,9 @@ export function collectWidget(
     if (
       node.namespaceURI === 'http://www.w3.org/1999/xhtml' &&
       !['img', 'canvas', 'input', 'textarea', 'select'].includes(name) &&
-      readAutoHeight(node) &&
       heightIndex >= 0
     ) {
-      values[heightIndex] = 'auto';
+      preserveFlowSizes(node, css, values);
     }
     if (node === root) {
       for (const key of ['position', 'top', 'right', 'bottom', 'left', 'height', 'width']) {
@@ -819,8 +916,21 @@ export function collectWidget(
     if (ids.standardProse?.(node)) item.standardProse = true;
     if (tag === 'button' && ids.sourceChip?.(node)) item.sourceChip = true;
     if (node.childNodes.length === 1 && isTextNode(node.firstChild)) {
-      const glyph = glyphImage(node, css, node.firstChild.data.trim(), 'text');
+      const text = node.firstChild.data.trim();
+      const named =
+        /^["']?(?:Material (?:Icons|Symbols)|Google Symbols)\b/i.test(css.fontFamily) &&
+        /^[a-z0-9_]{2,64}$/.test(text);
+      const glyph = glyphImage(node, css, text, 'text', named);
       if (glyph) item.glyph = glyph;
+      if (named) {
+        // An em space reserves the source glyph's cell without laying out
+        // its name over the neighboring label in the shell's font.
+        const replacement = glyph ? '\u2003' : iconDirections.get(text);
+        if (replacement) item.children = [replacement];
+        if (glyph && !attrs['aria-label'] && attrs['aria-hidden'] !== 'true') {
+          attrs['aria-label'] = text.replaceAll('_', ' ');
+        }
+      }
     }
     if (isHTMLOptionElement(node)) item.selected = node.selected;
     if (rasterData) item.raster = rasterData;
@@ -836,7 +946,13 @@ export function collectWidget(
     if (isPending()) return { pending: true };
     return tree && (controls.size || hasAnyVisual() || (!isPartial() && root.localName === 'body'))
       ? {
-          layout: { tree, styles, partial: isPartial(), width: root.getBoundingClientRect().width },
+          layout: {
+            tree,
+            styles,
+            partial: isPartial(),
+            width: root.getBoundingClientRect().width,
+            ...(liveFrameHeight ? { liveFrameHeight } : {}),
+          },
           controls,
         }
       : null;

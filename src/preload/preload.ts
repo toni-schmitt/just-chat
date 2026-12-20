@@ -3,6 +3,7 @@ import {
   IPC_CHANNELS,
   historyRecordsSchema,
   parseActionResult,
+  canFocusWidgetSchema,
   type JustChatBridge,
   type JustChatInvoke,
   type RendererEventPayloads,
@@ -63,6 +64,11 @@ const bridge: JustChatBridge = {
   setProviderBounds: (id: string, bounds: Bounds) => {
     ipcRenderer.send(IPC_CHANNELS.appProviderBounds, id, bounds);
   },
+  setWidgetOffsets: (...args) => {
+    ipcRenderer.send(IPC_CHANNELS.appWidgetOffsets, ...args);
+  },
+  focusWidget: async (...args) =>
+    canFocusWidgetSchema.parse(await ipcRenderer.invoke(IPC_CHANNELS.appFocusWidget, ...args)),
   focusProvider: () => {
     ipcRenderer.send(IPC_CHANNELS.appFocusProvider);
   },

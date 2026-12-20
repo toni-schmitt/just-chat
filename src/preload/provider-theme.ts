@@ -8,7 +8,9 @@ import {
 } from './dom-guards.ts';
 
 interface SampledColor {
+  readonly opaque: boolean;
   readonly neutral: boolean;
+  readonly neutralFill: boolean;
   readonly plainLabel: boolean;
   readonly light: number;
 }
@@ -38,8 +40,12 @@ export function isWidgetArtwork(root: Element, el: Element): boolean {
   return root.localName === 'body' || Boolean(el.closest('button[data-d-component][data-variant]'));
 }
 
-const widgetButton =
-  ':is(button,[role=button]):not([aria-pressed],[aria-selected],[aria-checked],[role=switch])';
+const buttonSelector = 'button,[role=button]';
+const widgetButton = `:is(${buttonSelector}):not([role=switch],[data-state],[aria-current],${stateAttrs.map(name => `[${name}]`).join(',')})`;
+
+function isButtonFill(style: CSSStyleDeclaration): boolean {
+  return style.content === '""' && style.position === 'absolute' && style.inset === '0px';
+}
 
 function createColorSampler(root: Element): (value: string) => SampledColor | null {
   const colors = new Map<string, SampledColor | null>();
@@ -71,12 +77,17 @@ function createColorSampler(root: Element): (value: string) => SampledColor | nu
     const g = channels[1] ?? 0;
     const b = channels[2] ?? 0;
     const alpha = channels[3];
-    const spread = Math.max(r, g, b) - Math.min(r, g, b);
+    const peak = Math.max(r, g, b);
+    const spread = peak - Math.min(r, g, b);
     const result: SampledColor | null =
       alpha === 0
         ? null
         : {
+            opaque: alpha === undefined || alpha === (match ? 1 : 255),
             neutral: spread < 24,
+            // Dark chart colors can have a small channel spread while
+            // still being saturated. Keep their labels and fill together.
+            neutralFill: spread < 24 && (spread < 12 || spread <= peak / 4),
             // Transparent controls often use slate grays such as #334155.
             plainLabel: spread < 48,
             light: r * 0.213 + g * 0.715 + b * 0.072,
@@ -96,21 +107,28 @@ export function createWidgetLabelReader(
 ): (el: Element, style: CSSStyleDeclaration) => boolean {
   const color = createColorSampler(root);
   const painted = new WeakSet<Element>();
+  const ink = root.ownerDocument.defaultView?.getComputedStyle(root).color;
   return (el, style) => {
+    // The preview surface itself is themed, even when its background is blue.
+    if (el === root) return false;
     if (el.parentElement && painted.has(el.parentElement)) {
       painted.add(el);
       return false;
     }
     const button = isWidgetArtwork(root, el) && el.closest(widgetButton);
     const bg = color(style.backgroundColor);
+    // The dark theme gives neutral panels a blue tint before we read the layout.
+    const paper = el.getAttribute('data-jc-paper');
     if (
       (style.backgroundImage && style.backgroundImage !== 'none') ||
-      (bg && (button || !bg.neutral))
+      (bg && (button || (!bg.neutral && paper !== 'page' && paper !== 'card')))
     ) {
       painted.add(el);
       return false;
     }
-    if (!button) return false;
+    // A cached reply must follow theme changes after the provider moves on.
+    // Its inherited text can be the chat's green ink rather than a neutral gray.
+    if (!button) return style.color === ink;
     for (const side of ['::before', '::after']) {
       const layer = el.ownerDocument.defaultView?.getComputedStyle(el, side);
       if (
@@ -127,13 +145,39 @@ export function createWidgetLabelReader(
   };
 }
 
+// Both a running preview and a projected one use the chat's own palette.
+// Undo only our changes when the user returns to the provider's page.
+export function themeWidgetDocument(
+  live: boolean,
+  doc = document,
+  choiceStyles = new WeakMap<Element, string>(),
+): () => void {
+  const view = doc.defaultView;
+  if (!view) return () => undefined;
+  const sheet = new view.CSSStyleSheet();
+  sheet.replaceSync(__JC_FRAME_STYLES__);
+  sheet.disabled = true;
+  doc.adoptedStyleSheets = [...doc.adoptedStyleSheets, sheet];
+  const root = doc.documentElement;
+  root.dataset['jcFrame'] = live ? 'live' : '';
+  // Diagram labels can inherit their ink from a transparent container.
+  // Keep the entire illustration together when changing the page palette.
+  const artwork = live ? '[aria-hidden=true],[role=img]' : undefined;
+  const restore = themeAnswer(doc.body, choiceStyles, artwork, sheet);
+  return () => {
+    restore();
+    root.removeAttribute('data-jc-frame');
+    doc.adoptedStyleSheets = doc.adoptedStyleSheets.filter(item => item !== sheet);
+  };
+}
+
 // Tag neutral UI surfaces in the live answer. Never recolor artwork or the
 // foreground of a colored surface. The user stylesheet supplies the shell palette.
 export function themeAnswer(
   root: Element,
-  frameStyles: string,
   choiceStyles: WeakMap<Element, string>,
   omitSelector?: string,
+  frameSheet?: CSSStyleSheet,
 ): () => void {
   const marked = new Set<HTMLElement>();
   const pending = new Set<Element>();
@@ -141,6 +185,7 @@ export function themeAnswer(
   const colored = new WeakSet<Element>();
   const frameWindow = root.ownerDocument.defaultView;
   if (!frameWindow) return () => undefined;
+  const live = root.ownerDocument.documentElement.dataset['jcFrame'] === 'live';
 
   function watchFrame(frame: HTMLIFrameElement): void {
     if (frames.has(frame)) return;
@@ -150,12 +195,10 @@ export function themeAnswer(
       restore = null;
       const doc = frame.contentDocument;
       const view = doc?.defaultView;
-      if (!doc?.body || !view) return;
-      const sheet = new view.CSSStyleSheet();
-      sheet.replaceSync(frameStyles);
-      doc.adoptedStyleSheets = [...doc.adoptedStyleSheets, sheet];
-      doc.documentElement.dataset['jcFrame'] = '';
-      const untheme = themeAnswer(doc.body, frameStyles, choiceStyles);
+      // An about:blank container may only be hosting the real sandbox.
+      // Leave its layout and frame marker to the verified preview.
+      if (!doc?.body || !view || doc.URL === 'about:blank') return;
+      const untheme = themeWidgetDocument(false, doc, choiceStyles);
       // Let a long embedded document use the transcript's scrollbar. A
       // viewport-dependent widget may still need its own internal controls.
       const originalHeight = frame.style.getPropertyValue('min-height');
@@ -187,8 +230,6 @@ export function themeAnswer(
         if (originalHeight) frame.style.setProperty('min-height', originalHeight, originalPriority);
         else frame.style.removeProperty('min-height');
         untheme();
-        doc.documentElement.removeAttribute('data-jc-frame');
-        doc.adoptedStyleSheets = doc.adoptedStyleSheets.filter(item => item !== sheet);
       };
     };
     frame.addEventListener('load', load);
@@ -200,6 +241,8 @@ export function themeAnswer(
   }
 
   const color = createColorSampler(root);
+  const scheme = frameSheet && frameWindow.matchMedia('(prefers-color-scheme: dark)');
+  let pageInk: SampledColor | null = null;
 
   function choiceTokens(el: Element): Set<string> {
     const tokens = new Set(el.classList);
@@ -322,6 +365,11 @@ export function themeAnswer(
     if (state) {
       return ['active', 'selected', 'on', 'checked'].includes(state) ? 'selected' : 'control';
     }
+    // ChatGPT's in-answer choices may expose the selection on the
+    // component itself, with the entire fill drawn by a pseudo-element.
+    if (field.matches('button[data-d-component][data-variant]')) {
+      return field.matches('[data-color=selected],[data-variant=solid]') ? 'selected' : 'control';
+    }
     if (
       field.matches('[aria-current]:not([aria-current=false])') ||
       [...field.classList].some(name =>
@@ -332,6 +380,49 @@ export function themeAnswer(
     }
     const token = el.parentElement ? choiceStyles.get(el.parentElement) : undefined;
     return token && choiceTokens(el).has(token) ? 'selected' : 'control';
+  }
+
+  // Some guides move a single contrasting fill by changing the class of
+  // the whole group. Read it before applying our button colors, including
+  // a fill drawn behind the label by a full-size pseudo-element.
+  function paintedChoice(peers: Element[], view: Window): Element | undefined {
+    if (!pageInk || peers.length < 2) return;
+    const filled: Element[] = [];
+    const inverted: Element[] = [];
+    for (const button of peers) {
+      if (
+        !button.matches(widgetButton) ||
+        !button.textContent.trim() ||
+        controlState(button) !== 'control'
+      )
+        return;
+      const style = view.getComputedStyle(button);
+      const ink = color(style.color);
+      if (!ink?.plainLabel || style.backgroundImage !== 'none') return;
+      let fill = color(style.backgroundColor);
+      // A selected pill may cover an opaque base shared by every button.
+      for (const side of ['::after', '::before']) {
+        const layer = view.getComputedStyle(button, side);
+        if (
+          !isButtonFill(layer) ||
+          layer.display === 'none' ||
+          layer.visibility !== 'visible' ||
+          layer.opacity !== '1'
+        )
+          continue;
+        const overlay = color(layer.backgroundColor);
+        if (!overlay?.opaque) continue;
+        fill = overlay;
+        break;
+      }
+      if (!fill) continue;
+      if (!fill.neutralFill || Math.abs(fill.light - ink.light) < 110) return;
+      filled.push(button);
+      if (Math.abs(ink.light - pageInk.light) > 110) inverted.push(button);
+    }
+    if (filled.length === 1) return filled[0];
+    if (filled.length === peers.length && inverted.length === 1) return inverted[0];
+    return;
   }
 
   function updateFields(event: Event): void {
@@ -374,12 +465,25 @@ export function themeAnswer(
   }
 
   function paint(nodes: Iterable<Element>): void {
+    const groups = new Map<Element, Element[]>();
     for (const el of nodes) {
       if (isHTMLElement(el) && marked.has(el)) clean(el);
+      if (pageInk && el.parentElement && el.matches(buttonSelector)) {
+        const peers = groups.get(el.parentElement) ?? [];
+        peers.push(el);
+        groups.set(el.parentElement, peers);
+      }
     }
     const tokens: PaintToken[] = [];
     const view = frameWindow;
     if (!view) return;
+    const choices = new Map<Element, 'selected' | 'control'>();
+    for (const peers of groups.values()) {
+      const selected = paintedChoice(peers, view);
+      if (selected) {
+        for (const peer of peers) choices.set(peer, peer === selected ? 'selected' : 'control');
+      }
+    }
     for (const el of nodes) {
       if (
         el.namespaceURI !== 'http://www.w3.org/1999/xhtml' ||
@@ -390,25 +494,30 @@ export function themeAnswer(
         continue;
       }
       if (isHTMLIFrameElement(el)) {
-        watchFrame(el);
+        // The size observer hands late children back to the verified relay.
+        if (!live) watchFrame(el);
         continue;
       }
       if (!isHTMLElement(el)) continue;
       colored.delete(el);
       const style = view.getComputedStyle(el);
+      const button = el.closest(widgetButton);
       if (
         isWidgetArtwork(root, el) &&
-        (el.closest(widgetButton) || (!el.textContent.trim() && !el.matches(buttonsSelector)))
+        ((button &&
+          ((!live && root.localName === 'body' && !choices.has(button)) ||
+            (!button.textContent.trim() && button.querySelector('img,canvas,svg')))) ||
+          (!el.textContent.trim() && !el.matches(buttonsSelector)))
       ) {
         continue;
       }
       const bg = color(style.backgroundColor);
       const fg = color(style.color);
-      const control = controlState(el);
+      const control = choices.get(el) ?? controlState(el);
       if (
         !control &&
         ((el.parentElement !== null && colored.has(el.parentElement)) ||
-          (bg !== null && !bg.neutral) ||
+          (bg !== null && !bg.neutralFill) ||
           style.backgroundImage !== 'none')
       ) {
         colored.add(el);
@@ -423,7 +532,7 @@ export function themeAnswer(
       if (control) {
         for (const side of ['before', 'after']) {
           const pseudo = view.getComputedStyle(el, `::${side}`);
-          if (pseudo.content !== 'none' && color(pseudo.backgroundColor)?.neutral) {
+          if (isButtonFill(pseudo) && color(pseudo.backgroundColor)?.neutral) {
             layers.push(side);
           }
         }
@@ -435,7 +544,8 @@ export function themeAnswer(
         !el.closest('th,td,table') &&
         style.position !== 'absolute',
       );
-      const paper: string | false = control ?? (bg?.neutral ? (panel ? 'card' : 'page') : false);
+      const paper: string | false =
+        control ?? (bg?.neutralFill ? (panel ? 'card' : 'page') : false);
       const ink: string | false = fg?.neutral
         ? fg.light > 80 && fg.light < 190
           ? 'muted'
@@ -459,17 +569,35 @@ export function themeAnswer(
     }
   }
 
-  paint(root.querySelectorAll('*'));
+  function refreshTheme(): void {
+    if (frameSheet && frameWindow) {
+      // The provider may invert both the page and the chosen button in
+      // dark mode. Sample its own ink before our palette overrides it.
+      frameSheet.disabled = true;
+      pageInk = color(frameWindow.getComputedStyle(root).color);
+      frameSheet.disabled = false;
+    }
+    paint(root.querySelectorAll('*'));
+  }
+  refreshTheme();
+  scheme?.addEventListener('change', refreshTheme);
   const changes = new MutationObserver(records => {
+    const groups = new Set<Element>();
     for (const record of records) {
       if (!isElement(record.target)) continue;
       if (omitSelector && record.target.closest(omitSelector)) continue;
       if (record.type === 'attributes') pending.add(record.target);
+      if (pageInk && record.target.matches(buttonSelector) && record.target.parentElement) {
+        groups.add(record.target.parentElement);
+      }
       for (const node of record.addedNodes) {
-        if (isElement(node)) pending.add(node);
+        if (!isElement(node)) continue;
+        pending.add(node);
+        if (pageInk && node.matches(buttonSelector)) groups.add(record.target);
       }
       for (const node of record.removedNodes) {
         if (isElement(node)) {
+          if (pageInk && node.matches(buttonSelector)) groups.add(record.target);
           for (const [frame, restore] of frames) {
             if (!root.contains(frame)) {
               restore();
@@ -486,6 +614,13 @@ export function themeAnswer(
       }
     }
     observeChoice();
+    // A provider can add or restyle one choice in a later task. Compare
+    // the whole group with our coloring removed from every peer.
+    for (const group of groups) {
+      for (const child of group.children) {
+        if (child.matches(buttonSelector)) pending.add(child);
+      }
+    }
     if (!pending.size) return;
     const nodes = new Set<Element>();
     for (const el of pending) {
@@ -521,6 +656,7 @@ export function themeAnswer(
   });
   return () => {
     changes.disconnect();
+    scheme?.removeEventListener('change', refreshTheme);
     root.removeEventListener('click', captureChoice, true);
     root.removeEventListener('keydown', captureChoice, true);
     root.removeEventListener('change', updateFields, true);
