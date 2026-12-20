@@ -22,6 +22,7 @@ import {
   blockedSendNotice,
   downloadNotice,
   firstNonEmpty,
+  pageRefusal,
 } from '../shared/strings.ts';
 import {
   MAX_LIVE_FRAME_HEIGHT,
@@ -1391,11 +1392,11 @@ if (
             for (let attempt = 0; attempt < 8 && !adapter.privateState().verified; attempt++) {
               await new Promise(resolve => setTimeout(resolve, 100));
             }
-            if (!adapter.privateState().verified) throw new Error('Private mode is not verified.');
+            if (!adapter.privateState().verified) throw new Error(pageRefusal.unverified);
             lastState = '';
             break;
           case 'verify-now':
-            if (!adapter.privateState().verified) throw new Error('Private mode is not verified.');
+            if (!adapter.privateState().verified) throw new Error(pageRefusal.unverified);
             lastState = '';
             break;
           case 'widget-control': {

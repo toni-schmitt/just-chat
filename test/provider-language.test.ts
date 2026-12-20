@@ -5,6 +5,8 @@ import { createAdapter } from '../src/preload/dom-adapter.ts';
 import { CHATGPT_ID, PROVIDER_IDS, type ProviderId } from '../src/shared/ids.ts';
 import { providerStatePayloadSchema } from '../src/shared/ipc.ts';
 import { providerFor } from '../src/shared/providers.ts';
+import { languageNotice, pageRefusal } from '../src/shared/strings.ts';
+import { virtualTime } from './virtual-time.ts';
 
 function page(provider: ProviderId, body: string) {
   const { document, window } = parseHTML(`<html><body>${body}</body></html>`);
@@ -26,7 +28,9 @@ for (const provider of PROVIDER_IDS) {
     for (const language of ['de', 'fr-CA', 'zh-Hant-TW']) {
       root.setAttribute('lang', language);
       assert.equal(adapter.privateState().verified, false);
-      await assert.rejects(adapter.send('Draft', Date.now() + 1000), /Private mode/);
+      await assert.rejects(adapter.send('Draft', Date.now() + 1000), {
+        message: pageRefusal.unverified,
+      });
       assert.equal(adapter.pageIssue(), 'language');
       providerStatePayloadSchema.parse({
         ...adapter.privateState(),
@@ -57,7 +61,8 @@ for (const provider of PROVIDER_IDS) {
   });
 }
 
-void test('a language change while filling the editor cancels the send and restores the draft', async () => {
+void test('a language change while filling the editor cancels the send and restores the draft', async t => {
+  virtualTime(t);
   const { root, adapter } = page(
     CHATGPT_ID,
     `<header><span>Temporary chat</span></header>
@@ -73,11 +78,13 @@ void test('a language change while filling the editor cancels the send and resto
   box.addEventListener('input', () => {
     root.setAttribute('lang', 'de');
   });
-  await assert.rejects(adapter.send('Draft', Date.now() + 3000), /English/);
+  await assert.rejects(adapter.send('Draft', Date.now() + 3000), { message: languageNotice });
   assert.equal(adapter.privateState().verified, true);
   assert.equal(adapter.pageIssue(), 'language');
   assert.equal(box.value, 'Original');
-  await assert.rejects(adapter.send('Another draft', Date.now() + 3000), /English/);
+  await assert.rejects(adapter.send('Another draft', Date.now() + 3000), {
+    message: languageNotice,
+  });
   assert.equal(box.value, 'Original');
   assert.equal(clicked, false);
 });

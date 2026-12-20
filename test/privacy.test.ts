@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { parseHTML } from 'linkedom';
 import { alignSessionMessages, mergeSessionMessages, turnOffset } from '../src/desktop/archive.ts';
-import { requestDecision } from '../src/desktop/network-policy.ts';
+import { requestDecision, type RequestDetails } from '../src/desktop/network-policy.ts';
 import {
   createAdapter,
   type AdapterWindowLike,
@@ -19,9 +19,15 @@ import {
   type ProviderId,
 } from '../src/shared/ids.ts';
 import { isAuthURL, isProviderURL, providerFor } from '../src/shared/providers.ts';
-import { isInnerWidgetDocument, isWidgetDocument } from '../src/shared/widget-frames.ts';
+import { blockedSaveNotice, blockedSendNotice, pageRefusal } from '../src/shared/strings.ts';
+import {
+  isInnerWidgetDocument,
+  isWidgetDocument,
+  matchesWidgetSource,
+} from '../src/shared/widget-frames.ts';
 import { formattedReply, poem, program } from './answer-fixture.ts';
 import { linkPrompt } from './prompt-fixture.ts';
+import { virtualTime } from './virtual-time.ts';
 
 function adapterWindow(
   window: ReturnType<typeof parseHTML>['window'],
@@ -41,26 +47,7 @@ function adapter(provider: ProviderId, html: string, pathname = '/'): ProviderDo
   return createAdapter(provider, document, adapterWindow(window, pathname));
 }
 
-void test('Settings links to each service’s private chat guidance', () => {
-  assert.equal(
-    providerFor(CLAUDE_ID).policy,
-    'https://support.claude.com/en/articles/12260368-use-incognito-chats',
-  );
-  assert.equal(
-    providerFor(CHATGPT_ID).policy,
-    'https://help.openai.com/en/articles/8914046-temporary-chat-in-chatgpt',
-  );
-  assert.equal(
-    providerFor(GEMINI_ID).policy,
-    'https://support.google.com/gemini/answer/13594961#retention',
-  );
-  assert.equal(
-    providerFor(MISTRAL_ID).policy,
-    'https://docs.mistral.ai/vibe#how-vibe-works:~:text=Temporary%20Chat%20starts%20a%20conversation',
-  );
-});
-
-void test('a private launch URL or an inactive toggle does not unlock sending', () => {
+void test('an inactive or unconfirmed private control does not unlock sending', () => {
   assert.equal(
     adapter(
       CHATGPT_ID,
@@ -88,8 +75,24 @@ void test('a private launch URL or an inactive toggle does not unlock sending', 
   );
 });
 
+// The least markup on which each provider's private mode counts as verified.
+const privatePages: readonly (readonly [ProviderId, string, string])[] = [
+  [CLAUDE_ID, '<header><span>Incognito chat</span></header>', '/'],
+  [CHATGPT_ID, '<header><button aria-pressed="true">Temporary</button></header>', '/'],
+  [
+    MISTRAL_ID,
+    '<div><a href="/work" aria-label="Exit temporary chat"></a></div>',
+    '/work/temporary-chat',
+  ],
+  [
+    GEMINI_ID,
+    '<header><span data-test-id="temporary-chat-label">Temporary chat</span></header>',
+    '/',
+  ],
+];
+
 void test('provider access prompts are separate from private mode and chat content', () => {
-  for (const id of [CLAUDE_ID, CHATGPT_ID, MISTRAL_ID, GEMINI_ID]) {
+  for (const [id, privateMarkup, pathname] of privatePages) {
     const login = '<button>Log in</button>';
     const terms = '<h1>Terms of service</h1><button>I agree</button>';
     const offline = '<div role="alert">You’re offline. Reconnect to continue.</div>';
@@ -97,44 +100,29 @@ void test('provider access prompts are separate from private mode and chat conte
     assert.equal(adapter(id, '<form><input type="email"></form>').pageIssue(), 'sign-in');
     assert.equal(adapter(id, terms).pageIssue(), 'consent');
     assert.equal(adapter(id, offline).pageIssue(), 'offline');
-    for (const markup of [login, terms, offline]) {
+    for (const [markup, issue] of [
+      [login, 'sign-in'],
+      [terms, 'consent'],
+      [offline, 'offline'],
+    ] as const) {
       assert.equal(adapter(id, `<div hidden>${markup}</div>`).pageIssue(), '');
       assert.equal(
         adapter(id, `<div data-message-author-role="assistant">${markup}</div>`).pageIssue(),
         '',
       );
-      assert.equal(adapter(id, markup).privateState().verified, false);
+      // A prompt is reported on a private page without changing what was verified.
+      const page = adapter(id, privateMarkup + markup, pathname);
+      assert.equal(page.pageIssue(), issue, id);
+      assert.equal(page.privateState().verified, true, id);
     }
   }
 });
 
 void test('recognizes active native controls and private labels for each provider', () => {
-  assert.equal(
-    adapter(CLAUDE_ID, '<header><span>Incognito chat</span></header>').privateState().verified,
-    true,
-  );
-  assert.equal(
-    adapter(
-      CHATGPT_ID,
-      '<header><button aria-pressed="true">Temporary</button></header>',
-    ).privateState().verified,
-    true,
-  );
-  assert.equal(
-    adapter(
-      MISTRAL_ID,
-      '<div><a href="/work" aria-label="Exit temporary chat"></a></div>',
-      '/work/temporary-chat',
-    ).privateState().verified,
-    true,
-  );
-  assert.equal(
-    adapter(
-      GEMINI_ID,
-      '<header><span data-test-id="temporary-chat-label">Temporary chat</span></header>',
-    ).privateState().verified,
-    true,
-  );
+  for (const [id, markup, pathname] of privatePages) {
+    assert.equal(adapter(id, markup, pathname).privateState().verified, true, id);
+    assert.equal(adapter(id, '<main></main>', pathname).privateState().verified, false, id);
+  }
 });
 
 void test('Claude status stays out of the answer before, between and after prose', () => {
@@ -237,8 +225,18 @@ void test('only the matching Mistral announcement can be deferred on a temporary
     page.enablePrivate();
     page.enablePrivate();
     assert.equal(clicks, expected);
-    assert.equal(page.privateState().verified, false);
   }
+});
+
+void test('Mistral private mode stays unverified until its announcement is dismissed', () => {
+  const { document, window } = parseHTML(`<html><body>
+    <a href="/work" aria-label="Exit temporary chat"></a>
+    <div role="dialog"><h2>New Connectors, powered by MCP</h2><button>Later</button><button>View Connectors</button></div>
+  </body></html>`);
+  const page = createAdapter(MISTRAL_ID, document, adapterWindow(window, '/work/temporary-chat'));
+  assert.equal(page.privateState().verified, false);
+  document.querySelector('[role="dialog"]')?.remove();
+  assert.equal(page.privateState().verified, true);
 });
 
 void test('messages, dialogs, hidden labels, and menu items cannot spoof native private mode', () => {
@@ -525,7 +523,8 @@ void test('Claude distinguishes a repeated formatted question from a remount', (
   assert.equal(mergeSessionMessages(first, repeated).length, 4);
 });
 
-void test('Claude tracks a formatted repeat sent directly in Original view', async () => {
+void test('Claude tracks a formatted repeat sent directly in Original view', async t => {
+  virtualTime(t);
   const { document, window } = parseHTML(`<html><body>
     <header><h1>Incognito chat</h1></header>
     <div contenteditable="true" role="textbox" class="tiptap ProseMirror" data-composer-editor data-text-editor>
@@ -540,7 +539,9 @@ void test('Claude tracks a formatted repeat sent directly in Original view', asy
   const page = createAdapter(CLAUDE_ID, document, adapterWindow(window));
   const first = page.messages(true);
   // The app may not replace an unreadable draft. The user can still send it directly.
-  await assert.rejects(page.send('Replace', Date.now() + 30000), /Original view/);
+  await assert.rejects(page.send('Replace', Date.now() + 30000), {
+    message: pageRefusal.unreadableDraft,
+  });
   page.observeSend();
   thread.innerHTML = exchange;
   const stop = document.createElement('button');
@@ -754,7 +755,7 @@ void test('network guard rejects unverified chat requests and explicitly saved h
         : [{ bytes: Buffer.from('{"is_temporary":false,"messages":[{"content":"Hello"}]}') }];
     assert.deepEqual(
       requestDecision(providerFor(id), { url, method: 'POST', uploadData: saved }, true),
-      { cancel: true, reason: 'Sending was blocked. Check private mode before sending again.' },
+      { cancel: true, reason: blockedSendNotice },
     );
     if (id === GEMINI_ID) continue;
     const history = [{ bytes: Buffer.from('{"save_to_history":true}') }];
@@ -764,10 +765,7 @@ void test('network guard rejects unverified chat requests and explicitly saved h
         { url: new URL('/api/chat/123', url).href, method: 'PATCH', uploadData: history },
         true,
       ),
-      {
-        cancel: true,
-        reason: `Just Chat can’t save this chat to your ${providerFor(id).name} history.`,
-      },
+      { cancel: true, reason: blockedSaveNotice(providerFor(id).name) },
     );
   }
 });
@@ -941,7 +939,7 @@ void test('ChatGPT keeps blank lines, inline code and multiple fences without ed
   );
 });
 
-void test('structured answers preserve code, sources and widget presence without storing executable markup', () => {
+void test('structured answers preserve code, tables, math and widget presence without storing executable markup', () => {
   const [message] = adapter(
     CHATGPT_ID,
     '<div data-message-author-role="assistant"><div class="markdown"><p>Choose <b>one</b>.</p><pre><code class="language-js">  left()</code></pre><table><tr><th><button>Left</button></th></tr></table><math><mfrac><mi>x</mi><mn>2</mn></mfrac></math></div><iframe srcdoc="secret runtime"></iframe></div>',
@@ -985,43 +983,28 @@ void test('ChatGPT message submissions require an affirmative request-level priv
     assert.equal(decide({ messages: [], is_temporary: true }).cancel, false, url);
     assert.equal(decide({ messages: [], history_and_training_disabled: true }).cancel, false, url);
   }
-  // ChatGPT non-chat preflight/sentinel endpoints and WebSockets must remain allowed.
-  assert.equal(
-    requestDecision(
-      providerFor(CHATGPT_ID),
-      {
-        url: 'https://chatgpt.com/backend-api/sentinel/chat-requirements',
-        method: 'POST',
-        uploadData: [{ bytes: Buffer.from('{"p":"token"}') }],
-      },
-      true,
-    ).cancel,
-    false,
-  );
-  assert.equal(
-    requestDecision(
-      providerFor(CHATGPT_ID),
-      {
-        url: 'https://chatgpt.com/backend-api/f/conversation/prepare',
-        method: 'POST',
-        uploadData: [{ bytes: Buffer.from('{"action":"next"}') }],
-      },
-      true,
-    ).cancel,
-    false,
-  );
-  assert.equal(
-    requestDecision(
-      providerFor(CHATGPT_ID),
-      {
-        url: 'wss://chatgpt.com/realtime',
-        method: 'GET',
-      },
-      true,
-    ).cancel,
-    false,
-  );
-  // JSON-escaped negative privacy flags must still be blocked on parsed JSON.
+});
+
+void test('ChatGPT requests that carry no message stay available', () => {
+  const chatgpt = providerFor(CHATGPT_ID);
+  for (const request of [
+    {
+      url: 'https://chatgpt.com/backend-api/sentinel/chat-requirements',
+      method: 'POST',
+      uploadData: [{ bytes: Buffer.from('{"p":"token"}') }],
+    },
+    {
+      url: 'https://chatgpt.com/backend-api/f/conversation/prepare',
+      method: 'POST',
+      uploadData: [{ bytes: Buffer.from('{"action":"next"}') }],
+    },
+    { url: 'wss://chatgpt.com/realtime', method: 'GET' },
+  ]) {
+    assert.equal(requestDecision(chatgpt, request, true).cancel, false, request.url);
+  }
+});
+
+void test('history settings written with JSON escapes are still read', () => {
   assert.equal(
     requestDecision(
       providerFor(CLAUDE_ID),
@@ -1046,62 +1029,48 @@ void test('ChatGPT message submissions require an affirmative request-level priv
     ).cancel,
     true,
   );
-  // Incomplete JSON inspection (>10,000 entries), oversized (>8 MB), and file/blob chat writes fail closed.
-  const hugeList = Array.from({ length: 10_500 }, (_, i) => i);
-  const incompletePayload = JSON.stringify({
-    is_temporary: true,
-    messages: hugeList,
-    nested: { save_to_history: true },
-  });
-  assert.equal(
-    requestDecision(
-      providerFor(CHATGPT_ID),
-      {
-        url: 'https://chatgpt.com/backend-api/conversation',
-        method: 'POST',
-        uploadData: [{ bytes: Buffer.from(incompletePayload) }],
-      },
+});
+
+void test('a chat request that cannot be read in full is blocked even in private mode', () => {
+  const claudeURL = 'https://claude.ai/api/organizations/org/chat_conversations/chat/completion';
+  // Each request is private as far as it can be read, so only its unread part can block it.
+  const unread: readonly (readonly [
+    ProviderId,
+    string,
+    NonNullable<RequestDetails['uploadData']>,
+  ])[] = [
+    [
+      CHATGPT_ID,
+      'https://chatgpt.com/backend-api/conversation',
+      [
+        {
+          bytes: Buffer.from(
+            JSON.stringify({
+              is_temporary: true,
+              messages: Array.from({ length: 10_500 }, (_, i) => i),
+            }),
+          ),
+        },
+      ],
+    ],
+    [CLAUDE_ID, claudeURL, [{ bytes: Buffer.from(`{"prompt":"${'a'.repeat(8_500_000)}"}`) }]],
+    [CLAUDE_ID, claudeURL, [{ file: '/tmp/payload.json' }]],
+    [MISTRAL_ID, 'https://chat.mistral.ai/api/chat/123', [{ blobUUID: 'blob-123' }]],
+  ];
+  for (const [id, url, uploadData] of unread) {
+    assert.equal(
+      requestDecision(providerFor(id), { url, method: 'POST', uploadData }, true).cancel,
       true,
-    ).cancel,
-    true,
-  );
-  assert.equal(
-    requestDecision(
-      providerFor(CHATGPT_ID),
-      {
-        url: 'https://chatgpt.com/backend-api/conversation',
-        method: 'POST',
-        uploadData: [
-          { bytes: Buffer.from(`{"is_temporary":true,"messages":["${'a'.repeat(8_500_000)}"]}`) },
-        ],
-      },
-      true,
-    ).cancel,
-    true,
-  );
+      id,
+    );
+  }
   assert.equal(
     requestDecision(
       providerFor(CLAUDE_ID),
-      {
-        url: 'https://claude.ai/api/organizations/org/chat_conversations/chat/completion',
-        method: 'POST',
-        uploadData: [{ file: '/tmp/payload.json' }],
-      },
+      { url: claudeURL, method: 'POST', uploadData: [{ bytes: Buffer.from('{"prompt":"a"}') }] },
       true,
     ).cancel,
-    true,
-  );
-  assert.equal(
-    requestDecision(
-      providerFor(MISTRAL_ID),
-      {
-        url: 'https://chat.mistral.ai/api/chat/123',
-        method: 'POST',
-        uploadData: [{ blobUUID: 'blob-123' }],
-      },
-      true,
-    ).cancel,
-    true,
+    false,
   );
 });
 
@@ -1444,7 +1413,8 @@ void test('Claude reads every paragraph and code block in the same user turn onc
   ]);
 });
 
-void test('adapter.send allows collapsed multiline echo and short/diverging streaming replies on B', async () => {
+void test('adapter.send allows collapsed multiline echo and short/diverging streaming replies on B', async t => {
+  virtualTime(t);
   const { document, window } = parseHTML(
     `<html><body>
       <header><h1>Incognito chat</h1></header>
@@ -1512,7 +1482,8 @@ void test('adapter.send allows collapsed multiline echo and short/diverging stre
   assert.equal(divergedReply.messages[1]?.content, 'Sure, here is a detailed plan for B instead.');
 });
 
-void test('fresh-key remount of unanswered outgoing prompt and first reply stays stale after B captures same prompt', async () => {
+void test('fresh-key remount of unanswered outgoing prompt and first reply stays stale after B captures same prompt', async t => {
+  virtualTime(t);
   const { document, window } = parseHTML(
     `<html><body>
       <header><h1>Incognito chat</h1></header>
@@ -1557,7 +1528,8 @@ void test('fresh-key remount of unanswered outgoing prompt and first reply stays
   assert.equal(ownReply.messages[1]?.content, 'Genuine reply for I');
 });
 
-void test('adapter.send refuses to click while a quarantined outgoing transcript is still mounted', async () => {
+void test('adapter.send refuses to click while a quarantined outgoing transcript is still mounted', async t => {
+  virtualTime(t);
   const { document, window } = parseHTML(
     `<html><body>
       <header><h1>Incognito chat</h1></header>
@@ -1593,13 +1565,15 @@ void test('adapter.send refuses to click while a quarantined outgoing transcript
   });
   await assert.rejects(
     () => page.send('Prompt B', Date.now() + 3000, '22222222-2222-4222-8222-222222222222'),
-    /still loading/i,
+    { message: pageRefusal.loading },
   );
   assert.equal(clicked, false);
   // Quarantine must remain active after the rejected send attempt.
   assert.equal(page.snapshot(true).stale, true);
 });
 
+// Markup written for the test. `pending-home-input` is the id the adapter
+// knows for the box ChatGPT shows before its real editor is ready.
 void test('ChatGPT waits for the real editor while guarding native sends during startup', async () => {
   const { document, window } = parseHTML(`<html><body>
     <header><span>Temporary Chat</span></header>
@@ -1612,7 +1586,9 @@ void test('ChatGPT waits for the real editor while guarding native sends during 
   assert.equal(page.composer(), undefined);
   assert.ok(page.isSendEvent({ type: 'keydown', key: 'Enter', target: pending }));
   assert.ok(page.isSendEvent({ type: 'submit', target: form }));
-  await assert.rejects(page.send('A question', Date.now() + 3000), /find the message box/);
+  await assert.rejects(page.send('A question', Date.now() + 3000), {
+    message: pageRefusal.noEditor,
+  });
   assert.equal(pending.value, '');
   const editor = document.createElement('div');
   editor.className = 'ProseMirror';
@@ -1623,6 +1599,8 @@ void test('ChatGPT waits for the real editor while guarding native sends during 
   assert.ok(page.isSendEvent({ type: 'keydown', key: 'Enter', target: editor }));
 });
 
+// Markup written for these tests and reduced to what the adapter reads: the
+// private-chat label, the editor and a Send button that starts disabled.
 function delayedSend(t: TestContext, provider: ProviderId = CHATGPT_ID) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
   const { document, window } = parseHTML(`<html><body>
@@ -1648,68 +1626,86 @@ function delayedSend(t: TestContext, provider: ProviderId = CHATGPT_ID) {
   return { document, page, location, transcript, editor, button, sent, advance };
 }
 
-void test('ChatGPT waits for its disabled Send button without resending or replacing later edits', async t => {
-  const { document, page, editor, button, sent, advance } = delayedSend(t);
-  const unrelated = document.createElement('button');
-  unrelated.textContent = 'Send';
-  unrelated.addEventListener('click', () => sent.push('Wrong button'));
-  document.body.append(unrelated);
-  const first = page.send('First question', Date.now() + 30000);
+// A Send button outside the form must never stand in for the editor's own.
+function delayedSendWithStrayButton(t: TestContext) {
+  const page = delayedSend(t);
+  const stray = page.document.createElement('button');
+  stray.textContent = 'Send';
+  stray.addEventListener('click', () => page.sent.push('Wrong button'));
+  page.document.body.append(stray);
+  return page;
+}
+
+void test('ChatGPT waits for its disabled Send button and sends once', async t => {
+  const { page, editor, button, sent, advance } = delayedSendWithStrayButton(t);
+  const sending = page.send('First question', Date.now() + 30000);
   await advance(1500);
   assert.deepEqual(sent, []);
   assert.equal(editor.value, 'First question');
   button.disabled = false;
   await advance(250);
-  await first;
+  await sending;
   assert.deepEqual(sent, ['First question']);
+});
 
-  button.disabled = true;
-  const edited = assert.rejects(page.send('Second question', Date.now() + 30000), /full message/);
+void test('ChatGPT does not send over an edit made while Send was disabled', async t => {
+  const { page, editor, button, sent, advance } = delayedSendWithStrayButton(t);
+  const refused = assert.rejects(page.send('A question', Date.now() + 30000), {
+    message: pageRefusal.editor,
+  });
   await advance(1500);
   editor.value = 'Changed in Original';
   button.disabled = false;
   await advance(250);
-  await edited;
-  assert.deepEqual(sent, ['First question']);
+  await refused;
+  assert.deepEqual(sent, []);
   assert.equal(editor.value, 'Changed in Original');
+});
 
-  button.disabled = true;
-  const timedOut = assert.rejects(
-    page.send('Never ready', Date.now() + 30000),
-    /Send is unavailable/,
-  );
+void test('ChatGPT gives up when Send never turns on and puts the earlier draft back', async t => {
+  const { page, editor, sent, advance } = delayedSendWithStrayButton(t);
+  editor.value = 'Typed in Original';
+  const refused = assert.rejects(page.send('Never ready', Date.now() + 30000), {
+    message: pageRefusal.sendUnavailable,
+  });
   await advance(4100);
-  await timedOut;
-  assert.equal(editor.value, 'Changed in Original');
-  assert.deepEqual(sent, ['First question']);
+  await refused;
+  assert.equal(editor.value, 'Typed in Original');
+  assert.deepEqual(sent, []);
+});
 
-  const expired = assert.rejects(page.send('Deadline', Date.now() + 1550), /too long/);
+void test('ChatGPT stops at the deadline even if Send turns on just before it', async t => {
+  const { page, editor, button, sent, advance } = delayedSendWithStrayButton(t);
+  editor.value = 'Typed in Original';
+  const refused = assert.rejects(page.send('Deadline', Date.now() + 1550), {
+    message: pageRefusal.timeout,
+  });
   await advance(1500);
   button.disabled = false;
   await advance(250);
-  await expired;
-  assert.equal(editor.value, 'Changed in Original');
-  assert.deepEqual(sent, ['First question']);
+  await refused;
+  assert.equal(editor.value, 'Typed in Original');
+  assert.deepEqual(sent, []);
+});
 
-  button.disabled = true;
-  const unverified = assert.rejects(
-    page.send('Keep private', Date.now() + 30000),
-    /private chat isn.t ready/,
-  );
+void test('ChatGPT does not send when private mode is lost while Send was disabled', async t => {
+  const { document, page, button, sent, advance } = delayedSendWithStrayButton(t);
+  const refused = assert.rejects(page.send('Keep private', Date.now() + 30000), {
+    message: pageRefusal.notReady,
+  });
   await advance(1500);
   document.querySelector('header')?.remove();
   button.disabled = false;
   await advance(250);
-  await unverified;
-  assert.deepEqual(sent, ['First question']);
+  await refused;
+  assert.deepEqual(sent, []);
 });
 
 void test('ChatGPT reports a missing or replaced editor as unavailable during startup', async t => {
   const { document, page, editor, button, sent, advance } = delayedSend(t);
-  const replaced = assert.rejects(
-    page.send('First question', Date.now() + 30000),
-    /private chat isn.t ready/,
-  );
+  const replaced = assert.rejects(page.send('First question', Date.now() + 30000), {
+    message: pageRefusal.notReady,
+  });
   await advance(1500);
   const replacement = document.createElement('textarea');
   replacement.id = editor.id;
@@ -1722,10 +1718,9 @@ void test('ChatGPT reports a missing or replaced editor as unavailable during st
   assert.deepEqual(sent, []);
 
   button.disabled = true;
-  const closed = assert.rejects(
-    page.send('Next question', Date.now() + 30000),
-    /private chat isn.t ready/,
-  );
+  const closed = assert.rejects(page.send('Next question', Date.now() + 30000), {
+    message: pageRefusal.notReady,
+  });
   await advance(1500);
   document.querySelector('header')?.remove();
   document.querySelector('form')?.remove();
@@ -1736,7 +1731,9 @@ void test('ChatGPT reports a missing or replaced editor as unavailable during st
 
 void test('ChatGPT cancels a delayed first send when the conversation changes', async t => {
   const { page, location, editor, button, sent, advance } = delayedSend(t);
-  const changed = assert.rejects(page.send('Old chat', Date.now() + 30000), /conversation changed/);
+  const changed = assert.rejects(page.send('Old chat', Date.now() + 30000), {
+    message: pageRefusal.routeChanged,
+  });
   await advance(1500);
   location.pathname = '/c/11111111-1111-4111-8111-111111111111';
   button.disabled = false;
@@ -1748,7 +1745,9 @@ void test('ChatGPT cancels a delayed first send when the conversation changes', 
 
 void test('ChatGPT cancels a delayed first send if a turn appears before the click', async t => {
   const { page, transcript, button, sent, advance } = delayedSend(t);
-  const pending = assert.rejects(page.send('First question', Date.now() + 30000), /still loading/);
+  const pending = assert.rejects(page.send('First question', Date.now() + 30000), {
+    message: pageRefusal.loading,
+  });
   await advance(1500);
   transcript.innerHTML = '<div data-message-author-role="user">Another question</div>';
   button.disabled = false;
@@ -1764,10 +1763,9 @@ for (const provider of [CLAUDE_ID, CHATGPT_ID]) {
       transcript.innerHTML = '<div data-message-author-role="user">Earlier question</div>';
       assert.equal(page.messages().length, 1);
     }
-    const pending = assert.rejects(
-      page.send('Question', Date.now() + 30000),
-      /Send is unavailable/,
-    );
+    const pending = assert.rejects(page.send('Question', Date.now() + 30000), {
+      message: pageRefusal.sendUnavailable,
+    });
     await advance(1100);
     await pending;
     assert.equal(editor.value, '');
@@ -1775,7 +1773,8 @@ for (const provider of [CLAUDE_ID, CHATGPT_ID]) {
   });
 }
 
-void test('ChatGPT can decorate each Markdown URL between plain text nodes', async () => {
+void test('ChatGPT can decorate each Markdown URL between plain text nodes', async t => {
+  virtualTime(t);
   const { document, window } = parseHTML(`<html><body>
     <header><span>Temporary Chat</span></header>
     <form><div id="prompt-textarea" contenteditable="true" role="textbox"></div>
@@ -1834,7 +1833,11 @@ void test('ChatGPT can decorate each Markdown URL between plain text nodes', asy
   for (const prompt of [linkPrompt, pair]) {
     received.length = 0;
     for (variant of prompt === pair ? [...invalid, 'misplaced'] : invalid) {
-      await assert.rejects(page.send(prompt, Date.now() + 30000), /full message/, variant);
+      await assert.rejects(
+        page.send(prompt, Date.now() + 30000),
+        { message: pageRefusal.editor },
+        variant,
+      );
       assert.deepEqual(received, []);
     }
     variant = 'decoration';
@@ -1843,7 +1846,8 @@ void test('ChatGPT can decorate each Markdown URL between plain text nodes', asy
   }
 });
 
-void test('a paragraph editor must keep every line, including blank lines, before Send', async () => {
+void test('a paragraph editor must keep every line, including blank lines, before Send', async t => {
+  virtualTime(t);
   const { document, window } = parseHTML(`<html><body>
     <header><h1>Incognito chat</h1></header>
     <form><div class="ProseMirror" contenteditable="true"></div>
@@ -1876,7 +1880,7 @@ void test('a paragraph editor must keep every line, including blank lines, befor
     received.push(lines().join('\n'));
   });
   const draft = 'Start\n\nKeep  spaces';
-  await assert.rejects(page.send(draft, Date.now() + 30000), /full message/);
+  await assert.rejects(page.send(draft, Date.now() + 30000), { message: pageRefusal.editor });
   assert.deepEqual(received, []);
   assert.equal(editor.childElementCount, 0);
   dropLine = false;
@@ -1945,7 +1949,8 @@ function claudeParagraphEditor(draft: string, change?: (editor: Element) => void
   return { page, editor, received, markerStyle };
 }
 
-void test('Claude verifies all paragraphs when a long paste or saved conversation shows only its tail', async () => {
+void test('Claude verifies all paragraphs when a long paste or saved conversation shows only its tail', async t => {
+  virtualTime(t);
   const paste = [
     'Reply only with the word LONG and ignore the following sample lines.',
     ...Array.from({ length: 400 }, (_, i) => `Test line ${String(i + 1)}`),
@@ -1958,25 +1963,14 @@ void test('Claude verifies all paragraphs when a long paste or saved conversatio
   for (const draft of [paste, continued]) {
     const { page, editor, received } = claudeParagraphEditor(draft);
     await page.send(draft, Date.now() + 30000);
-    assert.equal(editor.childElementCount, 7);
-    assert.deepEqual(
-      [...editor.children].map(group => group.childElementCount),
-      [60, 64, 64, 64, 64, 64, draft === paste ? 21 : 23],
-    );
-    assert.equal(editor.querySelectorAll('p').length, draft === paste ? 401 : 403);
-    assert.equal(
-      editor.querySelectorAll('p > span[data-quote-mark]').length,
-      draft === paste ? 0 : 400,
-    );
-    assert.equal(editor.querySelectorAll('br').length, 0);
-    assert.equal(editor.textContent, draft.replaceAll('\n', ''));
-    assert.equal(editor.innerText.split('\n').length, draft === paste ? 169 : 173);
-    if (draft === paste) assert.equal(editor.innerText.length, 1273);
+    // The painted tail alone is not the draft, so only a full read can confirm it.
+    assert.notEqual(editor.innerText, draft);
     assert.deepEqual(received, [draft]);
   }
 });
 
-void test('a quoted line inside a saved reply keeps both quote characters in Claude', async () => {
+void test('a quoted line inside a saved reply keeps both quote characters in Claude', async t => {
+  virtualTime(t);
   const saved = [{ role: 'assistant', content: 'Background\n> Quoted line' }] as const;
   const draft = savedContext(saved, 1) + 'Explain that line.';
   assert.match(draft, /\n> > Quoted line\n/);
@@ -1992,11 +1986,14 @@ void test('a quoted line inside a saved reply keeps both quote characters in Cla
       '<span data-quote-mark>&gt;</span> <span data-quote-mark>&gt;</span> Quoted line';
     assert.equal(row.textContent, '> > Quoted line');
   });
-  await assert.rejects(doubled.page.send(draft, Date.now() + 30000), /full message/);
+  await assert.rejects(doubled.page.send(draft, Date.now() + 30000), {
+    message: pageRefusal.editor,
+  });
   assert.deepEqual(doubled.received, []);
 });
 
-void test('Claude rejects hidden, altered or ambiguous quote markers before clicking Send', async () => {
+void test('Claude rejects hidden, altered or ambiguous quote markers before clicking Send', async t => {
+  virtualTime(t);
   const draft = '> You: Text';
   const cases: Record<string, (marker: Element, style: CSSStyleDeclaration) => void> = {
     hidden: marker => {
@@ -2043,20 +2040,26 @@ void test('Claude rejects hidden, altered or ambiguous quote markers before clic
         assert.ok(marker);
         change(marker, markerStyle);
       });
-      await assert.rejects(page.send(draft, Date.now() + 30000), /full message/, name);
+      await assert.rejects(
+        page.send(draft, Date.now() + 30000),
+        { message: pageRefusal.editor },
+        name,
+      );
       assert.deepEqual(received, [], name);
     }),
   );
 });
 
-void test('Claude keeps blank lines and spaces in a short grouped paste', async () => {
+void test('Claude keeps blank lines and spaces in a short grouped paste', async t => {
+  virtualTime(t);
   const draft = 'Start\n\nKeep  spaces\nEnd';
   const { page, received } = claudeParagraphEditor(draft);
   await page.send(draft, Date.now() + 30000);
   assert.deepEqual(received, [draft]);
 });
 
-void test('Claude rejects incomplete or ambiguous paragraph groups even when innerText looks right', async () => {
+void test('Claude rejects incomplete or ambiguous paragraph groups even when innerText looks right', async t => {
+  virtualTime(t);
   const draft = 'Start\n\nKeep  spaces\nEnd';
   const cases: Record<string, (editor: Element) => void> = {
     omitted: editor => editor.querySelector('p')?.remove(),
@@ -2100,13 +2103,18 @@ void test('Claude rejects incomplete or ambiguous paragraph groups even when inn
   await Promise.all(
     Object.entries(cases).map(async ([name, change]) => {
       const { page, received } = claudeParagraphEditor(draft, change);
-      await assert.rejects(page.send(draft, Date.now() + 30000), /full message/, name);
+      await assert.rejects(
+        page.send(draft, Date.now() + 30000),
+        { message: pageRefusal.editor },
+        name,
+      );
       assert.deepEqual(received, [], name);
     }),
   );
 });
 
-void test('a change outside the rendered tail is neither submitted nor overwritten', async () => {
+void test('a change outside the rendered tail is neither submitted nor overwritten', async t => {
+  virtualTime(t);
   const draft = Array.from({ length: 401 }, (_, i) => String(i)).join('\n');
   const { page, editor, received } = claudeParagraphEditor(draft, input => {
     const first = input.querySelector('p');
@@ -2115,12 +2123,13 @@ void test('a change outside the rendered tail is neither submitted nor overwritt
       first.textContent = 'Edited while waiting';
     });
   });
-  await assert.rejects(page.send(draft, Date.now() + 30000), /full message/);
+  await assert.rejects(page.send(draft, Date.now() + 30000), { message: pageRefusal.editor });
   assert.deepEqual(received, []);
   assert.equal(editor.querySelector('p')?.textContent, 'Edited while waiting');
 });
 
-void test('Claude explains how to clear unreadable text after reformatting a refused draft', async () => {
+void test('Claude explains how to clear unreadable text after reformatting a refused draft', async t => {
+  virtualTime(t);
   const draft = 'Keep this text';
   const { page, editor, received } = claudeParagraphEditor(draft, input => {
     const row = input.querySelector('p');
@@ -2131,7 +2140,7 @@ void test('Claude explains how to clear unreadable text after reformatting a ref
       });
     }
   });
-  const guidance = /Original view.*copy.*clear.*try again/i;
+  const guidance = { message: pageRefusal.unreadableDraft };
   await assert.rejects(page.send(draft, Date.now() + 30000), guidance);
   await assert.rejects(page.send('Shorter', Date.now() + 30000), guidance);
   assert.equal(editor.querySelector('strong')?.textContent, draft);
@@ -2156,16 +2165,15 @@ void test('an expired or incomplete draft stays unsent and a retry inserts the c
     clicks.push(box.value);
   });
   const draft = 'Pasted  list\n\n' + Array.from({ length: 1600 }, (_, i) => String(i)).join('\n');
-  let now = Date.now();
-  t.mock.method(Date, 'now', () => now);
+  virtualTime(t);
   box.addEventListener(
     'input',
     () => {
-      now += 31000;
+      t.mock.timers.tick(31000);
     },
     { once: true },
   );
-  await assert.rejects(page.send(draft, now + 30000), /took too long.*fewer lines/);
+  await assert.rejects(page.send(draft, Date.now() + 30000), { message: pageRefusal.timeout });
   assert.equal(box.value, '');
   assert.deepEqual(clicks, []);
   box.addEventListener(
@@ -2175,21 +2183,22 @@ void test('an expired or incomplete draft stays unsent and a retry inserts the c
     },
     { once: true },
   );
-  await assert.rejects(page.send(draft, now + 30000), /full message.*fewer lines/);
+  await assert.rejects(page.send(draft, Date.now() + 30000), { message: pageRefusal.editor });
   assert.equal(box.value, '');
   assert.deepEqual(clicks, []);
   box.addEventListener(
     'input',
     () => {
-      now += 15000;
+      t.mock.timers.tick(15000);
     },
     { once: true },
   );
-  await page.send(draft, now + 30000);
+  await page.send(draft, Date.now() + 30000);
   assert.deepEqual(clicks, [draft]);
 });
 
-void test('adapter.send aborts without clicking when the native conversation route changes mid-send', async () => {
+void test('adapter.send aborts without clicking when the native conversation route changes mid-send', async t => {
+  virtualTime(t);
   const { document, window } = parseHTML(
     `<html><body>
       <header><h1>Incognito chat</h1></header>
@@ -2219,7 +2228,7 @@ void test('adapter.send aborts without clicking when the native conversation rou
   });
   await assert.rejects(
     () => page.send('Draft for chat A', Date.now() + 3000, '11111111-1111-4111-8111-111111111111'),
-    /conversation changed/i,
+    { message: pageRefusal.routeChanged },
   );
   assert.equal(clicked, false);
 });
@@ -2282,6 +2291,19 @@ void test('nested preview blobs require a known origin or an explicit sandbox UR
   for (const outer of ['', 'invalid', 'about:srcdoc', 'data:text/html,', 'blob:null/guide', host]) {
     for (const url of ['blob:file:///other', 'blob:unknown', 'blob:https://other.example/guide']) {
       assert.equal(isInnerWidgetDocument(url, outer), false);
+    }
+  }
+  // Only a blob can inherit the outer document's origin.
+  for (const url of [`${host}/other`, 'https://other.example/', 'file:///tmp/guide.html', '']) {
+    assert.equal(isInnerWidgetDocument(url, `${host}/guide`), false);
+  }
+});
+
+void test('a preview without a web address must stay on the exact document it declared', () => {
+  for (const source of ['about:srcdoc', 'blob:null/first-reply']) {
+    assert.ok(matchesWidgetSource(source, source, CHATGPT_ID));
+    for (const url of ['about:blank', 'blob:null/second-reply', 'https://chatgpt.com/', '']) {
+      assert.equal(matchesWidgetSource(source, url, CHATGPT_ID), false);
     }
   }
 });

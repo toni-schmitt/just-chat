@@ -9,6 +9,9 @@ import {
   languageNotice,
   matchesRenderedPrompt,
   matchesSubmittedText,
+  pageRefusal,
+  refusedChoice,
+  unavailableChoice,
 } from '../shared/strings.ts';
 import {
   DELIVERY_TIMEOUT_MS,
@@ -3053,7 +3056,7 @@ export function createAdapter(
 
   async function readControlOptions(kind: ComposerControlKind): Promise<ComposerControlOption[]> {
     if (provider === MISTRAL_ID) await waitForMenuDismissal();
-    if (!privateState().verified) throw new Error('Private mode is not verified.');
+    if (!privateState().verified) throw new Error(pageRefusal.unverified);
     if (generating()) throw new Error('Wait for the current reply to finish.');
     const direct = findControlTrigger(kind);
     const trigger = direct ?? findControlTrigger('model');
@@ -3097,17 +3100,13 @@ export function createAdapter(
 
   async function selectControl(kind: ComposerControlKind, targetLabel: string): Promise<boolean> {
     if (provider === MISTRAL_ID) await waitForMenuDismissal();
-    if (!privateState().verified) throw new Error('Private mode is not verified.');
+    if (!privateState().verified) throw new Error(pageRefusal.unverified);
     if (generating()) throw new Error('Wait for the current reply to finish.');
     const direct = findControlTrigger(kind);
     const trigger = direct ?? findControlTrigger('model');
     const wanted = cleanUI(targetLabel).toLowerCase();
-    const unavailable = new Error(
-      `“${targetLabel}” isn’t available. Try again or choose it in Original view.`,
-    );
-    const unchanged = new Error(
-      `Couldn’t switch to “${targetLabel}”. Try again or check Original view.`,
-    );
+    const unavailable = new Error(unavailableChoice(targetLabel));
+    const unchanged = new Error(refusedChoice(targetLabel));
     if (!trigger || controlDisabled(trigger) || !wanted || unsafeMenuAction.test(wanted))
       throw unavailable;
     if (isToggleControl(trigger)) {
@@ -3550,11 +3549,6 @@ export function createAdapter(
     return rendered === value || rendered.replace(/\u00a0/g, ' ') === value.replace(/\u00a0/g, ' ');
   }
 
-  const editorRefusal =
-    'The editor couldn’t take the full message. Try fewer lines or send it in parts.';
-  const unreadableDraft =
-    'Just Chat can’t read Claude’s draft. Open Original view, copy what you need, then clear the message box and try again.';
-
   async function send(value: string, expiresAt: number, expectedRouteKey?: string): Promise<void> {
     const startRoute = firstNonEmpty(
       expectedRouteKey,
@@ -3563,20 +3557,20 @@ export function createAdapter(
     const routeStillMatches = (): boolean =>
       nativeConversationKey(win.location?.pathname ?? '', provider) === startRoute;
     if (!routeStillMatches()) {
-      throw new Error('The conversation changed before your message was sent.');
+      throw new Error(pageRefusal.routeChanged);
     }
     if (snapshot(false).stale) {
-      throw new Error('The new conversation is still loading. Try sending again.');
+      throw new Error(pageRefusal.loading);
     }
     if (generating()) throw new Error('Wait for the current reply to finish.');
-    if (!privateState().verified) throw new Error('Private mode is not verified.');
+    if (!privateState().verified) throw new Error(pageRefusal.unverified);
     if (unsupportedLanguage()) throw new Error(languageNotice);
     const initialLimit = usageLimit();
     if (initialLimit) throw new Error(initialLimit);
     const original = composer();
-    if (!original) throw new Error('Just Chat couldn’t find the message box.');
+    if (!original) throw new Error(pageRefusal.noEditor);
     const previous = readInputValue(original);
-    if (previous === null) throw new Error(unreadableDraft);
+    if (previous === null) throw new Error(pageRefusal.unreadableDraft);
     const editorState = (): string => {
       if (isHTMLTextAreaElement(original)) return original.value;
       // Claude can hide changes above the rendered tail. Compare the markup
@@ -3585,8 +3579,7 @@ export function createAdapter(
     };
     let inserted = '';
     const checkDeadline = (): void => {
-      if (Date.now() >= expiresAt)
-        throw new Error('The editor took too long. Try fewer lines or send your message in parts.');
+      if (Date.now() >= expiresAt) throw new Error(pageRefusal.timeout);
     };
     checkDeadline();
     let button: Element;
@@ -3607,7 +3600,7 @@ export function createAdapter(
         const current = editorState();
         if (current && current === inserted) fill(previous);
         else if (readInputValue(original) === null)
-          throw new Error(unreadableDraft, { cause: error });
+          throw new Error(pageRefusal.unreadableDraft, { cause: error });
       }
       throw error;
     }
@@ -3623,18 +3616,17 @@ export function createAdapter(
   ): Promise<Element> {
     checkDeadline();
     if (!routeStillMatches()) {
-      throw new Error('The conversation changed before your message was sent.');
+      throw new Error(pageRefusal.routeChanged);
     }
     const initial = snapshot(false);
     if (initial.stale) {
-      throw new Error('The new conversation is still loading. Try sending again.');
+      throw new Error(pageRefusal.loading);
     }
     // Allow controlled editors to commit the input and replace their voice/send controls.
     await new Promise(resolve => setTimeout(resolve, 50));
     const enabled = (control: Element) =>
       !isDisabledElement(control) && control.getAttribute('aria-disabled') !== 'true';
     const startingChatGPT = provider === CHATGPT_ID && initial.messages.length === 0;
-    const chatNotReady = 'The private chat isn’t ready. Try sending again.';
     const usualChecks = 20;
     const maxChecks = startingChatGPT ? 80 : usualChecks;
     let button: Element | undefined;
@@ -3643,16 +3635,16 @@ export function createAdapter(
     for (let attempt = 0; attempt < maxChecks; attempt++) {
       checkDeadline();
       if (!routeStillMatches()) {
-        throw new Error('The conversation changed before your message was sent.');
+        throw new Error(pageRefusal.routeChanged);
       }
       const current = snapshot(false);
       if (current.stale || (startupEditor && current.messages.length)) {
-        throw new Error('The new conversation is still loading. Try sending again.');
+        throw new Error(pageRefusal.loading);
       }
       const limit = usageLimit();
       if (limit) throw new Error(limit);
       input = composer();
-      if (startupEditor && input !== startupEditor) throw new Error(chatNotReady);
+      if (startupEditor && input !== startupEditor) throw new Error(pageRefusal.notReady);
       // Some rich editors interpret typed Markdown as formatting. Give the
       // editor one chance to accept plain text without using the clipboard.
       if (
@@ -3695,27 +3687,26 @@ export function createAdapter(
       if (attempt + 1 < maxChecks) await new Promise(resolve => setTimeout(resolve, 50));
     }
     if (!routeStillMatches()) {
-      throw new Error('The conversation changed before your message was sent.');
+      throw new Error(pageRefusal.routeChanged);
     }
     if (snapshot(false).stale) {
-      throw new Error('The new conversation is still loading. Try sending again.');
+      throw new Error(pageRefusal.loading);
     }
     const finalLimit = usageLimit();
     if (finalLimit) throw new Error(finalLimit);
     if (!privateState().verified || generating() || !input || input !== composer()) {
-      throw new Error(chatNotReady);
+      throw new Error(pageRefusal.notReady);
     }
-    if (!editorMatches(input, value)) throw new Error(editorRefusal);
-    if (!button)
-      throw new Error('Send is unavailable. Try a shorter message or check Original view.');
+    if (!editorMatches(input, value)) throw new Error(pageRefusal.editor);
+    if (!button) throw new Error(pageRefusal.sendUnavailable);
     checkDeadline();
     return button;
   }
 
   function fill(value: string, paste = false): boolean {
-    if (!privateState().verified) throw new Error('Private mode is not verified.');
+    if (!privateState().verified) throw new Error(pageRefusal.unverified);
     const input = composer();
-    if (!input) throw new Error('Just Chat couldn’t find the message box.');
+    if (!input) throw new Error(pageRefusal.noEditor);
     tryFocusElement(input, { preventScroll: true });
     if (isHTMLTextAreaElement(input)) {
       const proto = win.HTMLTextAreaElement?.prototype;
@@ -3744,7 +3735,7 @@ export function createAdapter(
         );
       }
       if (!tryInsertTextCommand(doc, value)) {
-        throw new Error(editorRefusal);
+        throw new Error(pageRefusal.editor);
       }
     }
     return true;

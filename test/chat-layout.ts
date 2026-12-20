@@ -8,7 +8,11 @@ import { type ChatMessage, type CurrentSessionState } from '../src/shared/models
 import { COMPOSER_PROGRESS_SCRIPT, composerProgressSchema } from './claude-sailfish.ts';
 import { evalBool, evalNumber, evalSchema, evalVoid } from './eval-helpers.ts';
 
-type Wait = (check: () => boolean | Promise<boolean>, label: string) => Promise<void>;
+type Wait = (
+  check: () => boolean | Promise<boolean>,
+  label: string,
+  timeout?: number,
+) => Promise<void>;
 
 export const selectFits = (id: 'history-filter' | 'context-count') => `(() => {
   const field = document.getElementById('${id}');
@@ -265,6 +269,8 @@ export async function checkChatLayout(
               "document.querySelector('[data-action=paste-link]').checkVisibility() && document.querySelector('#provider-instruction').checkVisibility()",
             ),
           'an unconfirmed reload eventually offers sign-in help',
+          // The app itself waits six seconds before it offers help.
+          20000,
         );
         show([], { controls });
         await until(

@@ -7,6 +7,7 @@ import { IPC_CHANNELS, type HistoryRecordsPayload } from '../src/shared/ipc.ts';
 import { selectFits } from './chat-layout.ts';
 import { evalBool, evalString, evalVoid } from './eval-helpers.ts';
 import { type UntilFn } from './inline-result.ts';
+import { checkForgedHistoryMessage } from './security-check.ts';
 
 async function checkHistoryUpdates(panel: WebContents, until: UntilFn): Promise<void> {
   const records = Array.from({ length: 240 }, (_, index) => ({
@@ -188,6 +189,7 @@ export async function checkSavedChats(
     () => evalBool(panel, `Boolean(document.querySelector('${row(oslo.id)}'))`),
     'back to the saved chats on disk',
   );
+  checkForgedHistoryMessage({ shellContents: shell, historyView });
   const text = (id: string) => evalString(panel, `document.querySelector('${row(id)}').innerText`);
   assert.match(await text(oslo.id), /Oslo/);
   assert.match(await text(paris.id), /Paris/);

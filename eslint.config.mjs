@@ -151,6 +151,19 @@ export default tseslint.config(
     },
   },
   {
+    files: ['scripts/build.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "CallExpression[callee.property.name='toString']",
+          message:
+            'Bundle injected scripts with esbuild instead of generating code with toString().',
+        },
+      ],
+    },
+  },
+  {
     files: ['eslint.config.mjs'],
     ...tseslint.configs.disableTypeChecked,
   },

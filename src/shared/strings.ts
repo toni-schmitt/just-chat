@@ -7,6 +7,28 @@ export const blockedSendNotice = 'Sending was blocked. Check private mode before
 export const languageNotice =
   'Unified view needs English controls. Open the website and choose English as the display language.';
 
+// Why a provider page declined a request from Just Chat.
+export const pageRefusal = {
+  editor: 'The editor couldn’t take the full message. Try fewer lines or send it in parts.',
+  unreadableDraft:
+    'Just Chat can’t read Claude’s draft. Open Original view, copy what you need, then clear the message box and try again.',
+  timeout: 'The editor took too long. Try fewer lines or send your message in parts.',
+  routeChanged: 'The conversation changed before your message was sent.',
+  loading: 'The new conversation is still loading. Try sending again.',
+  unverified: 'Private mode is not verified.',
+  noEditor: 'Just Chat couldn’t find the message box.',
+  sendUnavailable: 'Send is unavailable. Try a shorter message or check Original view.',
+  notReady: 'The private chat isn’t ready. Try sending again.',
+} as const;
+
+export function unavailableChoice(label: string): string {
+  return `“${label}” isn’t available. Try again or choose it in Original view.`;
+}
+
+export function refusedChoice(label: string): string {
+  return `Couldn’t switch to “${label}”. Try again or check Original view.`;
+}
+
 export const downloadNotice =
   'Just Chat can’t save downloads. Ask for the file contents in the chat to copy them.';
 export const previewError = 'Couldn’t open that file. Try again.';

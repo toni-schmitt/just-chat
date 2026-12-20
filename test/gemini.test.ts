@@ -12,6 +12,8 @@ import {
 import { CHATGPT_ID, CLAUDE_ID, GEMINI_ID } from '../src/shared/ids.ts';
 import { isAuthURL, isProviderURL, providerFor, PROVIDERS } from '../src/shared/providers.ts';
 import { isWidgetDocument, matchesWidgetSource } from '../src/shared/widget-frames.ts';
+import { virtualTime } from './virtual-time.ts';
+import { blockedSaveNotice, blockedSendNotice } from '../src/shared/strings.ts';
 
 function mustSelect(scope: ParentNode, selector: string): Element {
   const el = scope.querySelector(selector);
@@ -73,18 +75,12 @@ void test('Gemini can replace a verified mini-app loader with its own blob', () 
   );
 });
 
-void test('Gemini provider registration, hosts, and Google auth/consent URLs are strict', () => {
+void test('Gemini hosts and Google auth/consent URLs are strict', () => {
   const gemini = providerFor(GEMINI_ID);
-  assert.equal(gemini.name, 'Gemini');
-  assert.equal(gemini.privateName, 'Temporary');
   assert.equal(isProviderURL(gemini, 'https://gemini.google.com/app'), true);
   assert.equal(isProviderURL(gemini, 'https://gemini.google.com/u/0/app'), true);
   assert.equal(isProviderURL(gemini, 'http://gemini.google.com/app'), false);
   assert.equal(isProviderURL(gemini, 'https://gemini.google.com.attacker.test/app'), false);
-  assert.match(gemini.retention, /two months/i);
-  assert.match(gemini.retention, /personal Google Accounts only/i);
-  assert.match(gemini.instruction, /next to New chat/i);
-  assert.match(gemini.policy, /^https:\/\/support\.google\.com\/gemini\//);
 
   for (const url of [
     'https://accounts.google.com/v3/signin/identifier',
@@ -559,7 +555,7 @@ void test('Gemini RPC network guard blocks unverified sends and non-temporary pa
       true,
     );
     assert.equal(decision.cancel, true, JSON.stringify(savedPayload));
-    assert.equal(decision.reason, 'Sending was blocked. Check private mode before sending again.');
+    assert.equal(decision.reason, blockedSendNotice);
   }
 
   // batchexecute with explicit saved-history flag is also rejected even when verified
@@ -568,7 +564,7 @@ void test('Gemini RPC network guard blocks unverified sends and non-temporary pa
   ]);
   assert.deepEqual(
     requestDecision(gemini, { url: batchConfigURL, method: 'POST', uploadData: savedBatch }, true),
-    { cancel: true, reason: 'Just Chat can’t save this chat to your Gemini history.' },
+    { cancel: true, reason: blockedSaveNotice(gemini.name) },
   );
 });
 
@@ -777,7 +773,8 @@ void test('hasAccountControl detects signed-in Google accounts on Gemini and rej
   );
 });
 
-void test('Gemini composerControls reads and switches Angular Material mode picker and Deep Think toggle while filtering promos', async () => {
+void test('Gemini composerControls reads and switches Angular Material mode picker and Deep Think toggle while filtering promos', async t => {
+  virtualTime(t);
   const { document, adapter } = geminiPage(`
     <header><span data-test-id="temporary-chat-label">Temporary chat</span></header>
     <main>

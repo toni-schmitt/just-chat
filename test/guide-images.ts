@@ -55,6 +55,8 @@ const LOCATE_GRAPHIC_SCRIPT = `(async side => {
   const height = Math.min(850, Math.floor(Math.min(scroller?.bottom || innerHeight, rect.bottom)) - y);
   return {
     dpr: devicePixelRatio,
+    viewport: [innerWidth, innerHeight],
+    position: [rect.x, rect.y],
     rect: width > 0 && height > 0 ? { x, y, width, height } : null,
     graphics: graphics.map(el => {
       const box = el.getBoundingClientRect();
@@ -86,6 +88,8 @@ const sampleResultSchema = z.union([
 
 const graphicInfoSchema = z.object({
   dpr: z.number().optional(),
+  viewport: z.tuple([z.number(), z.number()]).optional(),
+  position: z.tuple([z.number(), z.number()]).optional(),
   rect: z
     .object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() })
     .nullable()
@@ -99,6 +103,8 @@ export interface SideGuideCapture {
   samplingError?: string;
   error?: string;
   dpr?: number | undefined;
+  viewport?: [number, number] | undefined;
+  position?: [number, number] | undefined;
   rect?: { x: number; y: number; width: number; height: number } | null | undefined;
   graphics?: unknown[];
 }
@@ -142,13 +148,22 @@ export async function captureGuideImages(
   for (const [wc, side] of sides) {
     let info: SideGuideCapture;
     try {
-      const parsed = await read(
-        wc,
-        side,
-        `${LOCATE_GRAPHIC_SCRIPT}(${JSON.stringify(side)})`,
-        graphicInfoSchema,
-        'guide graphic is located in the inline result',
-      );
+      const locate = (): Promise<z.infer<typeof graphicInfoSchema>> =>
+        read(
+          wc,
+          side,
+          `${LOCATE_GRAPHIC_SCRIPT}(${JSON.stringify(side)})`,
+          graphicInfoSchema,
+          'guide graphic is located in the inline result',
+        );
+      let parsed = await locate();
+      if (until && side === 'source' && !parsed.rect) {
+        // The provider page has no size for a moment while the app moves its result.
+        await until(async () => {
+          parsed = await locate();
+          return Boolean(parsed.rect);
+        }, 'guide graphic is inside the provider page');
+      }
       info = { ...parsed, captured: false };
     } catch (error: unknown) {
       info = { error: errorMessage(error), captured: false };

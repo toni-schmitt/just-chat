@@ -264,10 +264,17 @@ export async function checkLandscapes(shell: WebContents, until: UntilFn): Promi
       await painting(scene, 'sunrise');
     }
     await setStrength(0);
-    await new Promise(resolve => setTimeout(resolve, 150));
-    const hidden = await sample();
+    // A frame drawn just before the pause can still arrive. Wait for the
+    // picture to hold still, then confirm that it stays that way.
+    let hidden = '';
+    await until(async () => {
+      const earlier = await sample();
+      await new Promise(resolve => setTimeout(resolve, 240));
+      hidden = await sample();
+      return Boolean(hidden) && earlier === hidden;
+    }, 'the painting pauses behind a fully opaque chat');
     await new Promise(resolve => setTimeout(resolve, 240));
-    assert.ok(hidden && (await sample()) === hidden, 'no moving frames behind a fully opaque chat');
+    assert.equal(await sample(), hidden, 'no moving frames behind a fully opaque chat');
     await setStrength(65);
     await until(async () => (await sample()) !== hidden, 'visible painting resumes moving');
     await media('light', 'reduce');
@@ -297,11 +304,13 @@ export async function checkLandscapes(shell: WebContents, until: UntilFn): Promi
       ),
     );
     await click('input[name=landscape-style][value=normal]');
-    assert.ok(
-      await evalBool(
-        shell,
-        `document.body.dataset.scene==='meadow' && !document.querySelector('.painting')`,
-      ),
+    await until(
+      () =>
+        evalBool(
+          shell,
+          `document.body.matches('[data-scene=meadow][data-style=normal]') && !document.querySelector('.painting')`,
+        ),
+      'Normal replaces the painting with the photo',
     );
     await click('input[name=landscape-style][value=painting]');
     await click('button[data-scene=lake]');
