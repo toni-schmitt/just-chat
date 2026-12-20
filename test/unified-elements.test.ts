@@ -824,18 +824,24 @@ void test('a diagram card is searched for its diagram once, however many control
   assert.equal(questions(400), forOne);
 });
 
-void test('thousands of answer blocks, flat or deeply wrapped, are read as one reply', () => {
-  const flat = '<div class="markdown"><p>x</p></div>'.repeat(3000);
-  const wrapped =
-    '<div class="wrapper">'.repeat(200) +
-    '<div class="markdown"><p>y</p></div>'.repeat(1500) +
-    '</div>'.repeat(200);
-  for (const blocks of [flat, wrapped]) {
+void test('thousands of answer blocks, flat or deeply wrapped, are read in full as one reply', () => {
+  const lines = (count: number): string[] =>
+    Array.from({ length: count }, (_, i) => `Line ${String(i + 1)}`);
+  const blocks = (count: number): string =>
+    lines(count)
+      .map(line => `<div class="markdown"><p>${line}</p></div>`)
+      .join('');
+  for (const [html, count] of [
+    [blocks(3000), 3000],
+    ['<div class="wrapper">'.repeat(200) + blocks(1500) + '</div>'.repeat(200), 1500],
+  ] as const) {
     const { adapter } = create(
       CHATGPT_ID,
-      `<article data-turn-id="t"><div data-message-author-role="assistant">${blocks}</div></article>`,
+      `<article data-turn-id="t"><div data-message-author-role="assistant">${html}</div></article>`,
     );
-    assert.equal(adapter.messages(true).length, 1);
+    const messages = adapter.messages(true);
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0]?.content, lines(count).join('\n\n'));
   }
 });
 
