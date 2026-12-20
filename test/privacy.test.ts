@@ -110,6 +110,8 @@ void test('provider access prompts are separate from private mode and chat conte
         adapter(id, `<div data-message-author-role="assistant">${markup}</div>`).pageIssue(),
         '',
       );
+      // A prompt alone never counts as private mode.
+      assert.equal(adapter(id, markup).privateState().verified, false, id);
       // A prompt is reported on a private page without changing what was verified.
       const page = adapter(id, privateMarkup + markup, pathname);
       assert.equal(page.pageIssue(), issue, id);
