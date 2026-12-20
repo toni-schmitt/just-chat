@@ -186,20 +186,18 @@ export async function checkPreviewKeyboard(
   // The slot can keep its cached height after the live preview disappears.
   const marker =
     "document.querySelector('.widget-content').shadowRoot.querySelector('[data-live-frame]')";
+  const onReply = "document.activeElement === document.querySelector('.inline-result')";
+  const trackActivation = `window.activationSeen = false;
+    window.addEventListener('activate-result', () => { window.activationSeen = true }, { once: true })`;
   await evalVoid(
     shell,
-    `${marker}.style.display = 'none'; window.dispatchEvent(new Event('resize'));
-    window.activationSeen = false;
-    window.addEventListener('activate-result', () => { window.activationSeen = true }, { once: true })`,
+    `${marker}.style.display = 'none'; window.dispatchEvent(new Event('resize')); ${trackActivation}`,
   );
   await focusReply(0, 'Enter');
   await until(() => evalBool(shell, 'window.activationSeen'), 'Enter activates the hidden reply');
   await evalVoid(shell, "window.justChat.invoke('state')");
   assert.equal(session.panelVersion, version, 'a hidden guide does not reopen');
-  assert.ok(
-    await evalBool(shell, "document.activeElement === document.querySelector('.inline-result')"),
-    'activating a hidden guide leaves focus on its reply',
-  );
+  assert.ok(await evalBool(shell, onReply), 'activating a hidden guide leaves focus on its reply');
   await evalVoid(shell, `${marker}.style.display = ''; window.dispatchEvent(new Event('resize'))`);
 
   // The provider removes the first answer during activation. Reopening it
@@ -253,7 +251,6 @@ export async function checkPreviewKeyboard(
   // A slow guide can finish after the transcript settles without changing
   // the size of its wrapper. Enter must not strand the next guide.
   const third = await add('watch');
-  const onReply = "document.activeElement === document.querySelector('.inline-result')";
   const onControl =
     "document.querySelector('.widget-content').shadowRoot.activeElement?.textContent === 'Left edge'";
   for (const destination of ['guide', 'composer', 'control', 'back']) {
@@ -356,8 +353,8 @@ export async function checkPreviewKeyboard(
   await clickLiveWidget(guest, shell, last, button);
   assert.equal(await evalString(last, `${button}.textContent`), '1');
 
-  // A valid request can arrive after the provider changes the sandbox.
-  // Wait for that rejection, including the trip back to the shell.
+  // The provider can discover a changed sandbox either during Enter or
+  // during its regular check of the frames it kept from earlier replies.
   const peer = await add('desktop');
   const beforeRejection = session.panelVersion;
   await clickLiveWidget(guest, shell, peer, button);
@@ -366,18 +363,52 @@ export async function checkPreviewKeyboard(
     "window.reentered = false; addEventListener('focus', () => { window.reentered = true })",
   );
   const target = "document.querySelector('[data-message-id=laptop] iframe')";
-  await evalVoid(guest, `${target}.sandbox.remove('allow-scripts')`);
-  await expectRejection(
-    () => focusReply(0, 'Enter'),
-    'the provider rejects a guide with a changed sandbox',
-  );
-  // The sandbox change also retires the live frame independently of Enter.
-  // Check focus after the replacement has reached the chat.
-  await until(() => evalBool(shell, `!${marker}`), 'the changed sandbox leaves live mode');
+  // Pause the guest clock so Enter reaches the binding before the
+  // periodic check can retire it. The focus IPC still runs.
+  guest.debugger.attach('1.3');
+  try {
+    await guest.debugger.sendCommand('Emulation.setVirtualTimePolicy', { policy: 'pause' });
+    await evalVoid(guest, `${target}.sandbox.remove('allow-scripts')`);
+    await expectRejection(
+      () => focusReply(0, 'Enter'),
+      'the provider rejects a guide with a changed sandbox',
+    );
+    assert.equal(session.panelVersion, beforeRejection, 'a rejected Enter does not reopen a guide');
+    assert.ok(await evalBool(shell, onReply));
+    assert.ok(await evalBool(guest, `document.activeElement !== ${target}`));
+
+    // Press Enter again just after the shell has retired the binding.
+    // There is no longer a live frame to send a focus request to.
+    await evalVoid(
+      shell,
+      `(() => {
+        ${draft}.focus();
+        ${trackActivation};
+        const unsubscribe = window.justChat.onWidgetLayout(({ key, layout }) => {
+          const slot = document.querySelector('.inline-result');
+          if (key !== slot.dataset.key || !layout.released) return;
+          unsubscribe();
+          slot.focus();
+          slot.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        });
+      })()`,
+    );
+    // Let the guest check the sandbox and render the replacement as
+    // the shell processes each update on its own clock.
+    await until(async () => {
+      await guest.debugger.sendCommand('Emulation.setVirtualTimePolicy', {
+        policy: 'advance',
+        budget: 250,
+      });
+      return evalBool(shell, `!${marker}`);
+    }, 'the changed sandbox leaves live mode');
+  } finally {
+    guest.debugger.detach();
+  }
   assert.equal(session.panelVersion, beforeRejection + 1, 'only the changed guide rebinds');
   assert.ok(
-    await evalBool(shell, "document.activeElement === document.querySelector('.inline-result')"),
-    'a rejected guide leaves focus on the requested reply',
+    await evalBool(shell, `window.activationSeen && ${onReply}`),
+    'Enter after release activates the reply and leaves focus there',
   );
   assert.ok(await evalBool(guest, `document.activeElement !== ${target}`));
   assert.ok(await evalBool(peer, '!window.reentered && !document.hasFocus()'));
