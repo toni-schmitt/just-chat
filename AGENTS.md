@@ -65,7 +65,7 @@ Keep a test only if it fails for a real defect and for nothing else. Before addi
 - A stub may supply what a browser supplies, such as `innerText`, computed style or layout. Do not assert a value the stub produced.
 - Unit tests do not wait. Call `virtualTime(t)` from `test/virtual-time.ts` when the code under test sleeps or reads the clock.
 - Test one behavior in each test and name the test after it.
-- Test app code. Do not add tests for test helpers. The exception is a checker that judges a provider page: seed a fault in the smoke run to prove that it can fail.
+- Test app code. Do not add tests for test helpers. The exception is a checker that judges a provider page: prove that it can fail, with a seeded fault in the smoke run or a unit test of its verdict.
 - In the smoke run, wait for a state with `until`. Do not sleep for a fixed time, and do not assert that something finished within a time limit. A fixed pause is only for checking that something stays unchanged. Wait for the settled state before it. To keep a page loading while you check something, hold it with `holdNavigations()` from `test/navigation-gate.ts`. Do not give the fixture a delay to beat.
 
 # UI text
