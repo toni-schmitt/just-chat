@@ -253,7 +253,10 @@ export async function checkPreviewKeyboard(
   // A slow guide can finish after the transcript settles without changing
   // the size of its wrapper. Enter must not strand the next guide.
   const third = await add('watch');
-  for (const destination of ['guide', 'composer']) {
+  const onReply = "document.activeElement === document.querySelector('.inline-result')";
+  const onControl =
+    "document.querySelector('.widget-content').shadowRoot.activeElement?.textContent === 'Left edge'";
+  for (const destination of ['guide', 'composer', 'control', 'back']) {
     await evalVoid(shell, "document.querySelector('[data-mode=original]').click()");
     await until(() => session.panel === 'original', 'switch to Original before a delayed guide');
     await evalVoid(second, `window.savedButton = ${button}; document.body.replaceChildren()`);
@@ -275,6 +278,15 @@ export async function checkPreviewKeyboard(
       await evalVoid(shell, `${draft}.focus()`);
       press(shell, 'a');
       await until(() => evalBool(shell, `${draft}.value === 'a'`), 'type while the guide loads');
+    } else if (destination === 'control' || destination === 'back') {
+      press(shell, 'Tab');
+      await until(() => evalBool(shell, onControl), 'Tab reaches the button in the same reply');
+      if (destination === 'back') {
+        for (const type of ['keyDown', 'keyUp'] as const) {
+          shell.sendInputEvent({ type, keyCode: 'Tab', modifiers: ['shift'] });
+        }
+        await until(() => evalBool(shell, onReply), 'Shift+Tab returns to the reply without Enter');
+      }
     }
     await evalVoid(second, 'document.body.append(window.savedButton); delete window.savedButton');
     await until(
@@ -283,7 +295,7 @@ export async function checkPreviewKeyboard(
     );
     if (destination === 'guide') {
       assert.ok(guest.focusedFrame === second, 'the first guide keeps keyboard focus');
-    } else {
+    } else if (destination === 'composer') {
       press(shell, 'b');
       await until(
         () => evalBool(shell, `${focused} && ${draft}.value === 'ab'`),
@@ -291,6 +303,11 @@ export async function checkPreviewKeyboard(
       );
       press(shell, 'Backspace');
       press(shell, 'Backspace');
+    } else {
+      assert.ok(
+        await evalBool(shell, destination === 'control' ? onControl : onReply),
+        'leaving the activating control cancels Enter even within the same reply',
+      );
     }
   }
   assert.equal(await evalString(second, `${button}.textContent`), '2');

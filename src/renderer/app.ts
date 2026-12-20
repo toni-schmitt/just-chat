@@ -345,7 +345,7 @@ let measuredSession = '';
 let switching = false;
 let switchingPanel = false;
 let preferredKey = '';
-let focusKey = '';
+let widgetFocus: { key: string; owner: Element; waitingForLayout: boolean } | null = null;
 let newestKey = '';
 let parkedVersion = -1;
 let preferredAt = 0;
@@ -631,28 +631,31 @@ function placeLivePreviews(
   return true;
 }
 
-function focusedReplyKey(): string {
-  return document.activeElement?.closest('.inline-result')?.getAttribute('data-key') ?? '';
-}
-
 // Keyboard focus belongs to the running frame. Selecting its reply again
 // would close the current answer before the provider can move focus.
-async function focusRunningWidget(key: string): Promise<void> {
+async function focusRunningWidget(): Promise<void> {
+  const request = widgetFocus;
+  if (!request) return;
+  const { key, owner } = request;
   const view = state?.screen === 'provider' ? state.current : null;
   const frame = placement?.frames.find(item => item.key === key);
-  if (!view?.verified || view.sessionId !== measuredSession || view.panel !== 'inline' || !frame)
+  if (!view?.verified || view.sessionId !== measuredSession || view.panel !== 'inline' || !frame) {
+    widgetFocus = null;
     return;
+  }
+  request.waitingForLayout = false;
   const { sessionId } = view;
   const { version } = frame;
-  const requester = document.activeElement;
   // The slot can outlive a provider update. Leave focus on the reply until
   // the provider confirms the same guide is still available.
   const ready = await window.justChat.focusWidget(sessionId, version, key).catch(() => false);
+  if (widgetFocus !== request) return;
+  widgetFocus = null;
   if (
     !ready ||
     sessionId !== measuredSession ||
-    document.activeElement !== requester ||
-    focusedReplyKey() !== key ||
+    document.activeElement !== owner ||
+    owner.closest('.inline-result')?.getAttribute('data-key') !== key ||
     !placement?.frames.some(item => item.key === key && item.version === version) ||
     !guest ||
     guest.inert
@@ -690,7 +693,7 @@ function measureProvider(): void {
     measuredSession = view.sessionId;
     placement = null;
     preferredKey = '';
-    focusKey = '';
+    widgetFocus = null;
     newestKey = '';
     parkedVersion = -1;
     widgetLayouts.clear();
@@ -717,16 +720,16 @@ function measureProvider(): void {
   }
   const separate = isSeparatePanel(view.panel);
   const liveKeys = new Set(Object.values(view.liveKeys));
-  // A slow preview must not take focus back after the user moves on.
   if (
-    focusKey &&
+    widgetFocus &&
     (separate ||
       covered ||
-      !liveKeys.has(focusKey) ||
-      unavailable.has(focusKey) ||
-      focusedReplyKey() !== focusKey)
+      !liveKeys.has(widgetFocus.key) ||
+      unavailable.has(widgetFocus.key) ||
+      document.activeElement !== widgetFocus.owner)
   )
-    focusKey = '';
+    widgetFocus = null;
+  const focusKey = widgetFocus?.waitingForLayout ? widgetFocus.key : '';
   // An old card can reserve its height while the provider finishes a turn.
   // It must not expose a strip of the guest or shift the surviving frames.
   const liveSlots = slots.filter(slot => liveKeys.has(slot.dataset['key'] ?? ''));
@@ -881,8 +884,7 @@ function measureProvider(): void {
       // Deliver Enter to the newly placed frame before binding another reply.
       // A cached layout can still reserve space while its replacement loads.
       preferredAt = chatScroll.scrollTop;
-      void focusRunningWidget(focusKey);
-      focusKey = '';
+      void focusRunningWidget();
     }
   }
 
@@ -946,24 +948,30 @@ boundsObserver.observe(chatScroll);
 // Expanding a prompt or its sources moves later previews without resizing them.
 boundsObserver.observe(requireHTMLElement('.chat-thread', chatWorkspace));
 chatScroll.addEventListener('scrollend', measureProvider);
+// Leaving the activating control cancels Enter, even if Shift+Tab returns
+// to it before the layout or the provider's confirmation arrives.
+chatScroll.addEventListener('focusout', event => {
+  if (event.target === widgetFocus?.owner) widgetFocus = null;
+});
 chatScroll.addEventListener('activate-result', event => {
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
   const key = target.dataset['key'];
   if (!key) return;
-  focusKey = '';
+  widgetFocus = null;
   if (widgetLayouts.get(key)?.originalOnly && state?.current?.verified) {
     void invoke('panel', { id: state.current.id, mode: 'result', key }).catch(() => undefined);
     return;
   }
   // A reserved space can outlive its frame during a provider update.
   // Leave focus on that slot until there is a visible guide to enter.
+  const owner = document.activeElement;
+  if (owner && target.contains(owner)) widgetFocus = { key, owner, waitingForLayout: true };
   const packet = widgetLayouts.get(key);
   if (packet?.layout?.liveFrameHeight && findWidgetHost(target)?.layoutPacket === packet) {
-    void focusRunningWidget(key);
+    void focusRunningWidget();
     return;
   }
-  focusKey = key;
   preferredKey = key;
   preferredAt = chatScroll.scrollTop;
   unavailable.delete(preferredKey);
