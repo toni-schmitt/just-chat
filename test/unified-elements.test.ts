@@ -789,31 +789,39 @@ void test('a widget with too many elements is rejected without reading the rest'
   assert.equal(readsPastLimit, 0);
 });
 
-void test('a diagram card with many controls looks up its diagram once', () => {
-  const { document, root } = widgetPage('<div id="card"><div id="bar"></div></div>');
-  const bar = mustSelect(document, '#bar');
-  for (let i = 0; i < 800; i++) {
-    const button = document.createElement('button');
-    button.setAttribute('aria-label', 'Expand preview');
-    bar.append(button);
-  }
-  const diagram = document.createElement('svg');
-  diagram.setAttribute('width', '240');
-  diagram.setAttribute('height', '160');
-  let lookups = 0;
-  const matches = diagram.matches.bind(diagram);
-  Object.defineProperty(diagram, 'matches', {
-    value: (selector: string): boolean => {
-      if (selector === 'pre,svg') lookups++;
-      return matches(selector);
-    },
-    configurable: true,
-  });
-  mustSelect(document, '#card').append(diagram);
-  const collected = collectWidget(root, createWidgetIdRegistry());
-  assert.ok(collected && !collected.pending);
-  assert.match(JSON.stringify(collected.layout.tree), /"diagramAction":"expand"/);
-  assert.equal(lookups, 1);
+void test('a diagram card is searched for its diagram once, however many control bars it has', () => {
+  // Counts every selector the layout tries on the diagram, however it is spelled.
+  const questions = (bars: number): number => {
+    const { document, root } = widgetPage('<div id="card"></div>');
+    const card = mustSelect(document, '#card');
+    for (let i = 0; i < bars; i++) {
+      const bar = document.createElement('div');
+      const button = document.createElement('button');
+      button.setAttribute('aria-label', 'Expand preview');
+      bar.append(button);
+      card.append(bar);
+    }
+    const diagram = document.createElement('svg');
+    diagram.setAttribute('width', '240');
+    diagram.setAttribute('height', '160');
+    let asked = 0;
+    const matches = diagram.matches.bind(diagram);
+    Object.defineProperty(diagram, 'matches', {
+      value: (selector: string): boolean => {
+        asked++;
+        return matches(selector);
+      },
+      configurable: true,
+    });
+    card.append(diagram);
+    const collected = collectWidget(root, createWidgetIdRegistry());
+    assert.ok(collected && !collected.pending);
+    assert.match(JSON.stringify(collected.layout.tree), /"diagramAction":"expand"/);
+    return asked;
+  };
+  const forOne = questions(1);
+  assert.ok(forOne > 0);
+  assert.equal(questions(400), forOne);
 });
 
 void test('thousands of answer blocks, flat or deeply wrapped, are read as one reply', () => {
