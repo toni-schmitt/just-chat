@@ -324,11 +324,19 @@ export async function checkLiveWidget(
   );
   // A guide that kept growing with its own viewport would pass this height
   // during another round of frames.
-  await evalVoid(frame, 'window.animateGuide()');
+  await evalVoid(
+    frame,
+    'window.framesDone = false; void window.animateGuide().then(() => { window.framesDone = true; })',
+  );
+  await until(
+    () => evalBool(frame, 'window.framesDone === true'),
+    'another round of animation frames',
+  );
   assert.ok(
     await evalBool(frame, 'innerHeight === 1456'),
     'an animated viewport-height guide grows only once for its margins',
   );
+  await evalVoid(frame, 'delete window.framesDone');
   await evalVoid(frame, "document.body.style.cssText = 'min-height:1440px;margin:0'");
   await until(() => evalBool(frame, 'innerHeight === 1440'), 'restore fixed height');
   await evalVoid(
