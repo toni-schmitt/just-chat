@@ -264,19 +264,28 @@ export async function checkLandscapes(shell: WebContents, until: UntilFn): Promi
       await painting(scene, 'sunrise');
     }
     await setStrength(0);
-    // A frame drawn just before the pause can still arrive. Wait for the
-    // picture to hold still, then confirm that it stays that way.
+    // A frame drawn just before the pause can still arrive, so one late
+    // frame only restarts the wait. A painting that keeps moving never holds
+    // still for three samples.
     let hidden = '';
     await until(async () => {
-      const earlier = await sample();
+      const first = await sample();
+      await new Promise(resolve => setTimeout(resolve, 240));
+      const second = await sample();
       await new Promise(resolve => setTimeout(resolve, 240));
       hidden = await sample();
-      return Boolean(hidden) && earlier === hidden;
-    }, 'the painting pauses behind a fully opaque chat');
-    await new Promise(resolve => setTimeout(resolve, 240));
-    assert.equal(await sample(), hidden, 'no moving frames behind a fully opaque chat');
+      return Boolean(hidden) && first === second && second === hidden;
+    }, 'no moving frames behind a fully opaque chat');
     await setStrength(65);
-    await until(async () => (await sample()) !== hidden, 'visible painting resumes moving');
+    // One changed frame could be that late one. Two show that it moves again.
+    let moved = '';
+    await until(async () => {
+      const now = await sample();
+      if (!now || now === hidden || now === moved) return false;
+      if (moved) return true;
+      moved = now;
+      return false;
+    }, 'visible painting resumes moving');
     await media('light', 'reduce');
     await until(
       () =>
