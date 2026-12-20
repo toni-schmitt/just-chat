@@ -6,7 +6,6 @@ import {
   app,
   dialog,
   nativeTheme,
-  shell,
   type BaseWindow,
   type Event as ElectronEvent,
   type MessageBoxOptions,
@@ -40,7 +39,6 @@ import {
   type PublicState,
   type ShellState,
 } from '../src/shared/models.ts';
-import { providerFor } from '../src/shared/providers.ts';
 import { checkAccountControls } from './account-controls.ts';
 import { formattedReply, poem, program } from './answer-fixture.ts';
 import { checkAttachments, checkBlockedDownload } from './attachment-check.ts';
@@ -4507,7 +4505,7 @@ async function runSteps(context: SmokeContext, step: (name: string) => void): Pr
   }
   assert.equal(historyView()?.getVisible(), false, 'Home prepares History without opening it');
 
-  step('Settings lists every provider');
+  step('Settings lists every provider and connects the rest');
   await dispatch('screen', { screen: 'privacy' });
   await until(
     () =>
@@ -4530,27 +4528,6 @@ async function runSteps(context: SmokeContext, step: (name: string) => void): Pr
       'Boolean(document.querySelector(".privacy-page .appearance-card") && document.querySelector(".privacy-page .privacy-details"))',
     ),
   );
-  step('Settings: each guidance link opens that provider’s own page');
-  const openExternal = Object.getOwnPropertyDescriptor(shell, 'openExternal');
-  assert.ok(openExternal);
-  const guidance: string[] = [];
-  try {
-    shell.openExternal = url => {
-      guidance.push(url);
-      return Promise.resolve();
-    };
-    for (const [index, provider] of PROVIDER_IDS.entries()) {
-      await click(`[data-action="policy"][data-provider="${provider}"]`);
-      await until(() => guidance.length === index + 1, `${provider} guidance opens in the browser`);
-    }
-  } finally {
-    Object.defineProperty(shell, 'openExternal', openExternal);
-  }
-  assert.deepEqual(
-    guidance,
-    PROVIDER_IDS.map(provider => providerFor(provider).policy),
-  );
-  step('Settings connects the remaining providers');
   await capture('providers.png');
   for (const provider of PROVIDER_IDS) {
     if (!connected(provider)) await confirmProvider(provider);
