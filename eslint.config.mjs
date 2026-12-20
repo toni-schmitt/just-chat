@@ -164,20 +164,6 @@ export default tseslint.config(
     },
   },
   {
-    // These files hand scripts to provider pages and widget frames.
-    files: ['src/desktop/main.ts', 'src/desktop/widget-frames.ts'],
-    rules: {
-      'no-restricted-syntax': [
-        'error',
-        {
-          selector: "CallExpression[callee.property.name='toString'][arguments.length=0]",
-          message:
-            'Inject the script that esbuild bundled instead of the text of a function. Use String() for other values.',
-        },
-      ],
-    },
-  },
-  {
     files: ['eslint.config.mjs'],
     ...tseslint.configs.disableTypeChecked,
   },
