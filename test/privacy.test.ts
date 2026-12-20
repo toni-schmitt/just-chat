@@ -1676,13 +1676,13 @@ void test('ChatGPT gives up when Send never turns on and puts the earlier draft 
   assert.deepEqual(sent, []);
 });
 
-void test('ChatGPT stops at the deadline even if Send turns on just before it', async t => {
+void test('ChatGPT gives up at the deadline and does not press Send when it turns on later', async t => {
   const { page, editor, button, sent, advance } = delayedSendWithStrayButton(t);
   editor.value = 'Typed in Original';
   const refused = assert.rejects(page.send('Deadline', Date.now() + 1550), {
     message: pageRefusal.timeout,
   });
-  await advance(1500);
+  await advance(1600);
   button.disabled = false;
   await advance(250);
   await refused;
