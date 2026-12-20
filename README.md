@@ -15,8 +15,8 @@
 </p>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.png">
-  <img src="docs/images/chat-light.png" alt="A sample Claude chat in Just Chat. Incognito mode is active, and the reply shows six colors for a Lisbon travel poster.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/home-dark.webp">
+  <img src="docs/images/home-light.webp" alt="Just Chat’s home screen with illustrated cards for Claude, ChatGPT, Gemini, and Mistral Vibe over a mountain lake.">
 </picture>
 
 ## What gets saved?
@@ -58,40 +58,56 @@ One account is enough. You don’t need an API key.
 
 1. Choose **Set up accounts**, pick a service, and sign in on its website.
 2. Open your account menu and click **I’ve signed in**.
-3. Choose **Continue to chats**. Pick a card to open the message box.
+3. Choose **Continue to chats**. Pick a card and start typing while the chat opens.
 
-Before you send your first message, click the service name in the message box or press
-**Esc** to pick another card. Your draft comes with you.
-
-Choose **Background** to try Lake, Meadow, or Coast. **Normal** keeps the original landscape.
-Choose **Painting** for a moving scene. Try clicking the water or brushing through the
-flowers. Turn off **Animate paintings** to keep the painting still. Just Chat also follows
-your system’s Reduce Motion setting.
-
-Switch between Sunrise, Dusk, and your system theme, or adjust how much of the background
-shows through in chats. If you choose a photo, Just Chat keeps a resized copy on this device.
+To switch services before you send, click the service name in the message box or press
+**Esc**. Pick another card and your draft comes with you.
 
 **Unified** gives you the same layout across all four services. Choose **Original** to use
 the website’s own controls without losing your draft or your place in the chat.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.webp">
+  <img src="docs/images/chat-light.webp" alt="A sample Claude chat in Unified view. Incognito is active, and the reply suggests three stops for a photo walk in Lisbon.">
+</picture>
+
+## Choose a background
+
+On the home screen, choose **Background** and pick **Lake**, **Meadow**, or **Coast**.
+Choose **Painting** to see the scene move. Try clicking the water or brushing through the
+flowers. Turn off **Animate paintings** to keep the painting still. Just Chat also follows
+your system’s Reduce Motion setting.
+
+In **Settings**, switch between **Sunrise**, **Dusk**, and your system theme, or adjust how
+much of the background shows through in chats. If you choose a photo, Just Chat keeps a
+resized copy on this device.
+
 ## Find a saved chat
 
-Choose **Search History** or press **⌘K** on Mac or **Ctrl+K** on Windows and Linux. Filter by
-service or search titles and messages. Here, “Lisbon” finds both the poster
-colors from Claude and a photo walk from ChatGPT.
+Choose **Search History** or press **⌘K** on Mac or **Ctrl+K** on Windows and Linux.
+Search titles and messages across all your services. To narrow the results, open
+**All providers** and pick one. Here, “Lisbon” finds the photo walk and four other chats.
 
-<p align="center">
-  <a href="docs/images/history.png"><img src="docs/images/history.png" width="212" alt="History shows five sample chats matching Lisbon across all four services."></a>
-  <a href="docs/images/transcript.png"><img src="docs/images/transcript.png" width="486" alt="The saved ChatGPT conversation about a Lisbon photo walk, with Continue in new chat in the toolbar."></a>
-</p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/history-dark.webp">
+  <img src="docs/images/history-light.webp" alt="History shows five sample chats matching Lisbon, with a message preview, service, and date for each result.">
+</picture>
 
-Open a chat and click **…** to rename it, export it as Markdown, or delete the local copy.
+Open a saved chat to read it. Under the title, choose **Rename**, **Export Markdown**, or
+**Delete saved chat**. Deleting a chat removes the local copy.
+
+## Continue a saved chat
 
 Choose **Continue in new chat** to start an empty chat with the same service. By default,
 only your new message goes to the service. To share part or all of the saved conversation,
 choose how many messages to include above the message box. Review the text before you send.
 Lists, tables and code blocks use Markdown in the shared text. Files and interactive controls
 stay out of the new message.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/transcript-dark.webp">
+  <img src="docs/images/transcript-light.webp" alt="The saved Lisbon photo walk with Continue in new chat in the toolbar and actions below the title.">
+</picture>
 
 ## Common questions
 
@@ -118,6 +134,6 @@ A Homebrew upgrade closes Just Chat and keeps your files. Back up your chats bef
 
 ---
 
-[Developer guide](docs/development.md) · [MIT license](LICENSE) · [Credits and AI disclosure](docs/development.md#credits)
+[Developer guide](docs/development.md) · [MIT license](LICENSE) · [Credits](docs/development.md#credits)
 
 Just Chat is independent of Anthropic, OpenAI, Mistral AI, and Google.
