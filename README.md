@@ -132,12 +132,8 @@ A Homebrew upgrade closes Just Chat and keeps your files. Back up your chats bef
 
 </details>
 
-## AI Honesty
-
-See the [credits and AI disclosure](docs/development.md#credits) in the developer guide.
-
 ---
 
-[Developer guide](docs/development.md) · [MIT license](LICENSE)
+[Developer guide](docs/development.md) · [MIT license](LICENSE) · [Credits](docs/development.md#credits)
 
 Just Chat is independent of Anthropic, OpenAI, Mistral AI, and Google.
