@@ -16,7 +16,7 @@
     "build": "node scripts/build.ts",
     "prestart": "npm run build",
     "start": "node scripts/launch.ts",
-    "test": "node --test test/*.test.ts",
+    "test": "node --test --test-timeout=60000 test/*.test.ts",
     "test:desktop": "npm run build && node scripts/launch.ts --smoke-test",
     "typecheck": "tsc -b",
     "lint": "eslint . --max-warnings 0",

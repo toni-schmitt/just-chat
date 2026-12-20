@@ -6,6 +6,7 @@ import { clickLiveWidget } from './claude-sailfish.ts';
 import { evalBool, evalNumber, evalString, evalUnknown, evalVoid } from './eval-helpers.ts';
 import { editInlineResult, liveWidgetFrame, type UntilFn } from './inline-result.ts';
 import { UNEXPECTED_PROVIDER_SCRIPT } from './matrix-frames.ts';
+import { holdNavigations, releaseNavigations } from './navigation-gate.ts';
 
 // A copied canvas becomes a still image. Neither its pixels nor the listener
 // below are part of the HTML. The progress bar and counter animate at a fixed size.
@@ -317,10 +318,25 @@ export async function checkLiveWidget(
     `document.body.style.cssText = 'min-height:100vh;margin:8px';
     window.animateGuide()`,
   );
+  await until(
+    () => evalBool(frame, 'innerHeight === 1456'),
+    'a viewport-height guide grows for its margins',
+  );
+  // A guide that kept growing with its own viewport would pass this height
+  // during another round of frames.
+  await evalVoid(
+    frame,
+    'window.framesDone = false; void window.animateGuide().then(() => { window.framesDone = true; })',
+  );
+  await until(
+    () => evalBool(frame, 'window.framesDone === true'),
+    'another round of animation frames',
+  );
   assert.ok(
     await evalBool(frame, 'innerHeight === 1456'),
     'an animated viewport-height guide grows only once for its margins',
   );
+  await evalVoid(frame, 'delete window.framesDone');
   await evalVoid(frame, "document.body.style.cssText = 'min-height:1440px;margin:0'");
   await until(() => evalBool(frame, 'innerHeight === 1440'), 'restore fixed height');
   await evalVoid(
@@ -793,7 +809,8 @@ export async function checkLiveWidget(
     'the remaining preview returns after verification',
   );
   // Start loading a subframe in Original so the initial navigation check
-  // runs before the preview is bound. The fixture delays the local response.
+  // runs before the preview is bound. The fixture holds the response until
+  // the preview is back on screen.
   await evalVoid(shell, "document.querySelector('[data-mode=original]').click()");
   await until(
     () =>
@@ -813,7 +830,8 @@ export async function checkLiveWidget(
   await until(() => second.frames[0]?.url === 'about:srcdoc', 'the original illustration loads');
   const illustration = second.frames[0];
   assert.ok(illustration);
-  const delayed = 'https://other.example/late?slow-nav=1&delay=2500';
+  const delayed = 'https://other.example/late?slow-nav=1&hold';
+  holdNavigations();
   let started = false;
   let closedOnCommit: boolean | undefined;
   guest.once('will-frame-navigate', event => {
@@ -829,6 +847,7 @@ export async function checkLiveWidget(
     async () => session.panel === 'inline' && (await liveWidgetFrame(guest, shell)) === second,
     'the preview is visible while the nested document is loading',
   );
+  releaseNavigations();
   await until(() => closedOnCommit !== undefined, 'the nested navigation commits');
   assert.ok(closedOnCommit, 'an unrelated document closes the preview at commit time');
 }

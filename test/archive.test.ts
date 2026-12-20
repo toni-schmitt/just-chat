@@ -91,6 +91,15 @@ void test('History keeps the latest save first without changing previously publi
   assert.deepEqual(index.records, [edited, latest, middle]);
 });
 
+void test('History drops a deleted chat and keeps the others', async () => {
+  const index = new HistoryIndex();
+  const kept = recordSummary(newConversation(CHATGPT_ID));
+  const deleted = recordSummary(newConversation(CLAUDE_ID));
+  await index.load({ list: () => Promise.resolve([kept, deleted]) });
+  index.remove(deleted.id);
+  assert.deepEqual(index.records, [kept]);
+});
+
 void test('a conversation survives restart in a private, readable JSON file', async t => {
   const archive = await setup(t);
   const record = newConversation(CLAUDE_ID);
@@ -1277,6 +1286,8 @@ void test('archive compacts large formatted records, recovers legacy pretty file
     const savedNested = await archive.get(nested.id);
     assert.equal(savedNested.id, nested.id);
     assert.equal(savedNested.messages[1]?.content.length, 1_979_997);
+    // A file written with indentation would pass the size limit and lose its formatting.
+    assert.deepEqual(savedNested.messages, nested.messages);
 
     // Valid legacy pretty-printed file above 32 MiB (~42+ MiB, well within old writer limits)
     // opens cleanly without mutating the source file or stripping formatting.

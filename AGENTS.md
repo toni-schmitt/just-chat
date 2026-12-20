@@ -46,6 +46,28 @@ The [pull request workflow](.github/workflows/ci.yml) runs all three commands be
 
 Before merging, confirm that CI passed on the latest revision, complete the review and get the user's explicit approval to merge.
 
+# Tests
+
+Keep a test only if it fails for a real defect and for nothing else. Before adding one for a fix, run it against the code without the fix and confirm it fails.
+
+## Where a check belongs
+
+- **Reading a provider page** (`src/preload`): a unit test that passes provider markup to the real adapter through `linkedom` and asserts what the adapter reports. Say in a comment whether the markup was recorded from the provider or written for the test. When all providers share a behavior, run one set of assertions over a table of providers.
+- **Rules that need no page** (request blocking, reply status, URL and IPC validation, archive files): a unit test on the exported function. For a guard, test both sides: what it must block and what it must still let through.
+- **Windows, IPC wiring, layout and focus**: the Electron smoke run. Begin each new part with `step('…')` so that a failure names it.
+
+## Rules
+
+- Call production code. Do not repeat its sequence of calls inside a test. If the sequence lives in a handler in `main.ts`, extract a function first and test that.
+- Assert what the user or the next layer sees: the transcript, the saved record, a state field. Do not assert row tables, turn-key strings or helper sets. Count calls only when the count is the behavior, such as reading the disk once.
+- Do not match wording. Assert the state, or compare with the exported message in `src/shared/strings.ts`, such as `pageRefusal.editor` or `blockedSendNotice`. Export the message there if it is not.
+- Do not compare a constant with a copy of itself, and do not read source files. Source rules belong in ESLint. Properties of the running app belong in the smoke run.
+- A stub may supply what a browser supplies, such as `innerText`, computed style or layout. Do not assert a value the stub produced.
+- Unit tests do not wait. Call `virtualTime(t)` from `test/virtual-time.ts` when the code under test sleeps or reads the clock.
+- Test one behavior in each test and name the test after it.
+- Test app code. Do not add tests for test helpers. The exception is a checker that judges a provider page: prove that it can fail, with a seeded fault in the smoke run or a unit test of its verdict.
+- In the smoke run, wait for a state with `until`. Do not sleep for a fixed time, and do not assert that something finished within a time limit. A fixed pause is only for checking that something stays unchanged. Wait for the settled state before it. To keep a page loading while you check something, hold it with `holdNavigations()` from `test/navigation-gate.ts`. Do not give the fixture a delay to beat.
+
 # UI text
 
 Use the Humanizer skill whenever you write or revise text shown in the app. Keep it short and use everyday language. Read it from the perspective of someone seeing only that screen. If they need to act, name the action they can take there. Keep wording that already works.

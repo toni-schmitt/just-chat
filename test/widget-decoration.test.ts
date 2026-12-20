@@ -21,7 +21,6 @@ function frame(html: string): HTMLElement {
         content: side ? node.getAttribute(side) : 'none',
         maskImage: node.hasAttribute('masked') && side ? 'url("#mask")' : 'none',
         getPropertyValue(key: string) {
-          if (side && key === 'pointer-events') return 'none';
           return side && key === 'color' ? 'rgb(1, 2, 3)' : '';
         },
       };
@@ -30,7 +29,7 @@ function frame(html: string): HTMLElement {
   return document.body;
 }
 
-void test('generated icons and boxes share the passive style and control boundaries', () => {
+void test('generated icons and boxes keep their own style and stay outside the control', () => {
   const body = frame(
     `<button before='"←"' after='""'>Left</button><i before='url("https://example.com/image")'></i><i before='"x"' masked></i><i after='"a long generated label"'></i>`,
   );
@@ -51,8 +50,8 @@ void test('generated icons and boxes share the passive style and control boundar
     assert.equal(part.tag, 'span');
     assert.equal(part.control, 0);
     assert.deepEqual(part.attrs, { 'aria-hidden': 'true' });
+    // The stub gives only generated content this colour, so it shows which style was read.
     assert.equal(layout.styles[part.style]?.[widgetStyles.indexOf('color')], 'rgb(1, 2, 3)');
-    assert.equal(layout.styles[part.style]?.[widgetStyles.indexOf('pointer-events')], 'none');
   }
   for (const item of others) {
     assert.ok(typeof item !== 'string');

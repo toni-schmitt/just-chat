@@ -25,6 +25,8 @@ import {
   parseWidgetPayload,
   widgetStyles,
 } from '../src/shared/widget-constants.ts';
+import { unavailableChoice } from '../src/shared/strings.ts';
+import { virtualTime } from './virtual-time.ts';
 
 function create(
   provider: ProviderId,
@@ -309,7 +311,8 @@ void test('usageLimit detects provider quota banners with reset times and ignore
   }
 });
 
-void test('composerControls reads and switches model and effort controls across providers while skipping promo items', async () => {
+void test('composerControls reads and switches model and effort controls across providers while skipping promo items', async t => {
+  virtualTime(t);
   // Claude: model menu + effort menu
   {
     const { document, adapter } = create(
@@ -392,9 +395,15 @@ void test('composerControls reads and switches model and effort controls across 
       ['Opus 5.5', 'Sonnet 4.6'],
     );
     assert.equal(options[0]?.selected, true);
-    await assert.rejects(() => adapter.selectControl('model', 'Sonnet'), /isn’t available/);
-    await assert.rejects(() => adapter.selectControl('model', 'Upgrade to Pro'), /isn’t available/);
-    await assert.rejects(() => adapter.selectControl('model', 'Compare plans'), /isn’t available/);
+    await assert.rejects(() => adapter.selectControl('model', 'Sonnet'), {
+      message: unavailableChoice('Sonnet'),
+    });
+    await assert.rejects(() => adapter.selectControl('model', 'Upgrade to Pro'), {
+      message: unavailableChoice('Upgrade to Pro'),
+    });
+    await assert.rejects(() => adapter.selectControl('model', 'Compare plans'), {
+      message: unavailableChoice('Compare plans'),
+    });
     await adapter.selectControl('model', 'Sonnet 4.6');
     await adapter.selectControl('effort', 'High');
     assert.deepEqual(
@@ -442,7 +451,8 @@ void test('composerControls reads and switches model and effort controls across 
   }
 });
 
-void test('send aborts without clicking when a usage limit is present and generating detects outer streaming wrappers', async () => {
+void test('send aborts without clicking when a usage limit is present and generating detects outer streaming wrappers', async t => {
+  virtualTime(t);
   let clicks = 0;
   const { document, adapter } = create(
     CLAUDE_ID,
@@ -681,10 +691,9 @@ void test('malformed SVG use references fall back cleanly and multi-block replie
   assert.equal(msgs.length, 1);
   assert.match(msgs[0]?.content ?? '', /Final conclusion survives\./);
   assert.doesNotMatch(msgs[0]?.content ?? '', /Thought for 2s/);
-  if (msgs[0]?.role === 'assistant' && msgs[0].format) {
-    assert.match(JSON.stringify(msgs[0].format), /Final conclusion survives\./);
-    assert.doesNotMatch(JSON.stringify(msgs[0].format), /Thought for 2s/);
-  }
+  assert.ok(msgs[0]?.role === 'assistant' && msgs[0].format);
+  assert.match(JSON.stringify(msgs[0].format), /Final conclusion survives\./);
+  assert.doesNotMatch(JSON.stringify(msgs[0].format), /Thought for 2s/);
   assert.doesNotThrow(() => validateMessages(msgs));
 
   // Depth-cutoff formatting falls back to plain text so deep closing paragraphs are never hidden,
@@ -703,147 +712,141 @@ void test('malformed SVG use references fall back cleanly and multi-block replie
   assert.equal(deepMsgs[0]?.role === 'assistant' ? deepMsgs[0].format : undefined, undefined);
 });
 
-void test('collectWidget classifies custom role=button expand controls in diagram cards', () => {
-  const { document, window } = parseHTML(
-    `<html><body>
-      <div id="root">
-        <div id="card">
-          <div id="bar">
-            <span>mermaid</span>
-            <div id="expand" role="button" aria-label="Expand preview">Expand</div>
-          </div>
-          <svg viewBox="0 0 200 120" width="200" height="120"><rect width="200" height="120"/></svg>
-        </div>
-      </div>
-    </body></html>`,
-  );
-  const mockStyle: Pick<CSSStyleDeclaration, 'display' | 'visibility' | 'getPropertyValue'> = {
+// A page whose elements all count as visible, with the widget root given a size.
+function widgetPage(html: string): { document: Document; root: Element } {
+  const { document, window } = parseHTML(`<html><body><div id="root">${html}</div></body></html>`);
+  const style: Pick<CSSStyleDeclaration, 'display' | 'visibility' | 'getPropertyValue'> = {
     display: 'block',
     visibility: 'visible',
     getPropertyValue: () => '',
   };
-  Object.defineProperty(window, 'getComputedStyle', {
-    value: () => mockStyle,
-    configurable: true,
-  });
+  Object.defineProperty(window, 'getComputedStyle', { value: () => style, configurable: true });
   const root = mustSelect(document, '#root');
   Object.defineProperty(root, 'getBoundingClientRect', {
     value: () => ({ width: 640, height: 220 }),
     configurable: true,
   });
-  const svg = mustSelect(document, 'svg');
-  Object.defineProperty(svg, 'getBoundingClientRect', {
+  return { document, root };
+}
+
+void test('collectWidget classifies custom role=button expand controls in diagram cards', () => {
+  const { document, root } = widgetPage(`<div id="card">
+      <div id="bar">
+        <span>mermaid</span>
+        <div id="expand" role="button" aria-label="Expand preview">Expand</div>
+      </div>
+      <svg viewBox="0 0 200 120" width="200" height="120"><rect width="200" height="120"/></svg>
+    </div>`);
+  Object.defineProperty(mustSelect(document, 'svg'), 'getBoundingClientRect', {
     value: () => ({ width: 200, height: 120 }),
     configurable: true,
   });
   const collected = collectWidget(root, createWidgetIdRegistry());
   assert.ok(collected && !collected.pending);
   assert.match(JSON.stringify(collected.layout.tree), /"diagramAction":"expand"/);
+});
 
-  // Deeply nested shadow roots (> MAX_WIDGET_DEPTH = 60) and wide widgets (> MAX_WIDGET_NODES = 2500)
-  // stay bounded during preliminary widget structure discovery and projection.
-  let host = document.createElement('div');
-  const outer = host;
-  for (let i = 0; i < 75; i++) {
-    const child = document.createElement('div');
-    if (i === 74) {
-      const deepBtn = document.createElement('button');
-      deepBtn.textContent = 'Expand preview';
-      child.append(deepBtn);
+void test('a widget nested deeper than the layout allows is not shown', () => {
+  const { document, root } = widgetPage('');
+  const nest = (levels: number): Element => {
+    let host = document.createElement('div');
+    const outer = host;
+    for (let i = 0; i < levels; i++) {
+      const child = document.createElement('div');
+      if (i === levels - 1) child.innerHTML = '<button>Expand preview</button>';
+      const shadow = document.createElement('div');
+      shadow.append(child);
+      Object.defineProperty(host, 'shadowRoot', { value: shadow, configurable: true });
+      host = child;
     }
-    const fakeShadow = document.createElement('div');
-    fakeShadow.append(child);
-    Object.defineProperty(host, 'shadowRoot', { value: fakeShadow, configurable: true });
-    host = child;
-  }
-  root.append(outer);
+    return outer;
+  };
+  root.replaceChildren(nest(10));
+  assert.ok(collectWidget(root, createWidgetIdRegistry()));
+  root.replaceChildren(nest(75));
   assert.equal(collectWidget(root, createWidgetIdRegistry()), null);
+});
 
-  const wideRoot = document.createElement('div');
-  Object.defineProperty(wideRoot, 'getBoundingClientRect', {
-    value: () => ({ width: 640, height: 220 }),
-    configurable: true,
-  });
-  let tailMatchCalls = 0;
+void test('a widget with too many elements is rejected without reading the rest', () => {
+  const { document, root } = widgetPage('');
+  let readsPastLimit = 0;
   for (let i = 0; i < 6000; i++) {
-    const btn = document.createElement('button');
-    btn.textContent = `Item ${String(i)}`;
+    const button = document.createElement('button');
+    button.textContent = `Item ${String(i)}`;
     if (i >= 2500) {
-      const origMatches = btn.matches.bind(btn);
-      Object.defineProperty(btn, 'matches', {
-        value: (sel: string): boolean => {
-          tailMatchCalls++;
-          return origMatches(sel);
+      const matches = button.matches.bind(button);
+      Object.defineProperty(button, 'matches', {
+        value: (selector: string): boolean => {
+          readsPastLimit++;
+          return matches(selector);
         },
         configurable: true,
       });
     }
-    wideRoot.append(btn);
+    root.append(button);
   }
-  document.body.append(wideRoot);
-  assert.equal(collectWidget(wideRoot, createWidgetIdRegistry()), null);
-  assert.equal(
-    tailMatchCalls,
-    0,
-    `expected queryDeep/visit to stop at node budget without scanning tail siblings, got ${String(tailMatchCalls)}`,
-  );
+  assert.equal(collectWidget(root, createWidgetIdRegistry()), null);
+  assert.equal(readsPastLimit, 0);
+});
 
-  // Diagram structure scanning caches diagram-body lookups per card/bar instead of rescanning per control.
-  const diagramCardRoot = document.createElement('div');
-  Object.defineProperty(diagramCardRoot, 'getBoundingClientRect', {
-    value: () => ({ width: 640, height: 260 }),
-    configurable: true,
-  });
-  const diagramCard = document.createElement('div');
-  const diagramBar = document.createElement('div');
-  for (let i = 0; i < 800; i++) {
-    const btn = document.createElement('button');
-    btn.setAttribute('aria-label', 'Expand diagram');
-    diagramBar.append(btn);
-  }
-  const diagramSvg = document.createElement('svg');
-  diagramSvg.setAttribute('width', '240');
-  diagramSvg.setAttribute('height', '160');
-  let diagramSvgMatches = 0;
-  const origSvgMatches = diagramSvg.matches.bind(diagramSvg);
-  Object.defineProperty(diagramSvg, 'matches', {
-    value: (sel: string): boolean => {
-      if (sel === 'pre,svg') diagramSvgMatches++;
-      return origSvgMatches(sel);
-    },
-    configurable: true,
-  });
-  diagramCard.append(diagramBar, diagramSvg);
-  diagramCardRoot.append(diagramCard);
-  document.body.append(diagramCardRoot);
-  collectWidget(diagramCardRoot, createWidgetIdRegistry());
+void test('a diagram card is searched for its diagram once, however many control bars it has', () => {
+  // Counts every selector the layout tries on the diagram, however it is spelled.
+  const questions = (bars: number): number => {
+    const { document, root } = widgetPage('<div id="card"></div>');
+    const card = mustSelect(document, '#card');
+    for (let i = 0; i < bars; i++) {
+      const bar = document.createElement('div');
+      const button = document.createElement('button');
+      button.setAttribute('aria-label', 'Expand preview');
+      bar.append(button);
+      card.append(bar);
+    }
+    const diagram = document.createElement('svg');
+    diagram.setAttribute('width', '240');
+    diagram.setAttribute('height', '160');
+    let asked = 0;
+    const matches = diagram.matches.bind(diagram);
+    Object.defineProperty(diagram, 'matches', {
+      value: (selector: string): boolean => {
+        asked++;
+        return matches(selector);
+      },
+      configurable: true,
+    });
+    card.append(diagram);
+    const collected = collectWidget(root, createWidgetIdRegistry());
+    assert.ok(collected && !collected.pending);
+    assert.match(JSON.stringify(collected.layout.tree), /"diagramAction":"expand"/);
+    return asked;
+  };
+  const forOne = questions(1);
+  assert.ok(forOne > 0);
+  const forMany = questions(400);
   assert.ok(
-    diagramSvgMatches <= 10,
-    `expected cached diagram-body scan per card, got ${String(diagramSvgMatches)}`,
+    forMany <= forOne,
+    `${String(forMany)} lookups for 400 bars, ${String(forOne)} for one`,
   );
+});
 
-  // 3,000 flat sibling markdown blocks and deep wrapper chains capture linearly.
-  const flatBlocks = '<div class="markdown"><p>x</p></div>'.repeat(3000);
-  const { adapter: flatAdapter } = create(
-    CHATGPT_ID,
-    `<article data-turn-id="t-flat"><div data-message-author-role="assistant">${flatBlocks}</div></article>`,
-  );
-  const flatStart = Date.now();
-  const flatMsgs = flatAdapter.messages(true);
-  assert.equal(flatMsgs.length, 1);
-  assert.ok(Date.now() - flatStart < 5000, 'flat block capture took too long');
-
-  const deepOpen = '<div class="wrapper">'.repeat(200);
-  const deepClose = '</div>'.repeat(200);
-  const deepBlocks = '<div class="markdown"><p>y</p></div>'.repeat(1500);
-  const { adapter: deepAdapter } = create(
-    CHATGPT_ID,
-    `<article data-turn-id="t-deep"><div data-message-author-role="assistant">${deepOpen}${deepBlocks}${deepClose}</div></article>`,
-  );
-  const deepStart = Date.now();
-  const deepMsgs = deepAdapter.messages(true);
-  assert.equal(deepMsgs.length, 1);
-  assert.ok(Date.now() - deepStart < 5000, 'deep wrapper block capture took too long');
+void test('thousands of answer blocks, flat or deeply wrapped, are read in full as one reply', () => {
+  const lines = (count: number): string[] =>
+    Array.from({ length: count }, (_, i) => `Line ${String(i + 1)}`);
+  const blocks = (count: number): string =>
+    lines(count)
+      .map(line => `<div class="markdown"><p>${line}</p></div>`)
+      .join('');
+  for (const [html, count] of [
+    [blocks(3000), 3000],
+    ['<div class="wrapper">'.repeat(200) + blocks(1500) + '</div>'.repeat(200), 1500],
+  ] as const) {
+    const { adapter } = create(
+      CHATGPT_ID,
+      `<article data-turn-id="t"><div data-message-author-role="assistant">${html}</div></article>`,
+    );
+    const messages = adapter.messages(true);
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0]?.content, lines(count).join('\n\n'));
+  }
 });
 
 void test('fileCardInfo classifies Gemini Canvas and immersive chips without hijacking external links', () => {

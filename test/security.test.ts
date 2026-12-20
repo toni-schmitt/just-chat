@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
 import {
   assembleSnapshotPayload,
   historyActionArgsSchema,
@@ -28,50 +29,13 @@ import {
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-void test('Electron main, history, and downloaded preview preserve hard security invariants', async () => {
-  const [mainSrc, historySrc, previewSrc, widgetFramesSrc, buildSrc] = await Promise.all([
-    readFile(path.join(root, 'src/desktop/main.ts'), 'utf8'),
-    readFile(path.join(root, 'src/desktop/history.ts'), 'utf8'),
-    readFile(path.join(root, 'src/desktop/downloaded-preview.ts'), 'utf8'),
-    readFile(path.join(root, 'src/desktop/widget-frames.ts'), 'utf8'),
-    readFile(path.join(root, 'scripts/build.ts'), 'utf8'),
-  ]);
-
-  for (const [name, source] of [
-    ['main.ts', mainSrc],
-    ['history.ts', historySrc],
-    ['downloaded-preview.ts', previewSrc],
-  ] as const) {
-    assert.match(source, /nodeIntegration:\s*false/, `${name} disables nodeIntegration`);
-    assert.match(source, /contextIsolation:\s*true/, `${name} enables contextIsolation`);
-    assert.match(source, /sandbox:\s*true/, `${name} enables sandbox`);
-    assert.match(source, /webSecurity:\s*true/, `${name} enables webSecurity`);
-    assert.doesNotMatch(source, /nodeIntegration:\s*true/, `${name} never enables nodeIntegration`);
-    assert.doesNotMatch(
-      source,
-      /contextIsolation:\s*false/,
-      `${name} never disables contextIsolation`,
-    );
-    assert.doesNotMatch(source, /sandbox:\s*false/, `${name} never disables sandbox`);
-    assert.doesNotMatch(source, /webSecurity:\s*false/, `${name} never disables webSecurity`);
-  }
-
-  // Main verifies sender frame identity on local and provider IPC channels.
-  assert.match(mainSrc, /if \(!isLocalSender\(event\)\)/);
-  assert.match(mainSrc, /if \(!isCurrentSender\(event\)/);
-  assert.match(historySrc, /event\.sender !== view\?\.webContents/);
-  assert.match(historySrc, /event\.senderFrame !== view\.webContents\.mainFrame/);
-  assert.match(historySrc, /event\.senderFrame\.url !== pageURL/);
-
-  // Electron's fixture protocol runs before Chromium adds Accept-Language.
+// The fixture protocol answers before Chromium adds Accept-Language, so the smoke
+// run cannot observe this header. Until it can, this reads the one line that sets it.
+void test('provider sessions ask for English pages', async () => {
+  const mainSrc = await readFile(path.join(root, 'src/desktop/main.ts'), 'utf8');
   const providerSession = /function getSession\(.*?\n\}/s.exec(mainSrc)?.[0] ?? '';
   assert.ok(providerSession.includes('const ses = session.fromPartition(partition,'));
   assert.ok(providerSession.includes("ses.setUserAgent(ses.getUserAgent(), 'en-US,en')"));
-
-  // No runtime .toString() codegen in main, widget-frames, or build script.
-  assert.doesNotMatch(mainSrc, /hasAccountControl\.toString\(\)/);
-  assert.doesNotMatch(widgetFramesSrc, /installRelay\.toString\(\)/);
-  assert.doesNotMatch(buildSrc, /\.toString\(\)/);
 });
 
 void test('Renderer HTML documents enforce strict Content-Security-Policy meta tags', async () => {
@@ -96,7 +60,7 @@ void test('Renderer HTML documents enforce strict Content-Security-Policy meta t
   }
 });
 
-void test('IPC Zod schemas reject malformed or untrusted payloads', async () => {
+void test('app actions with an unknown name or a malformed payload are refused', () => {
   // app:action
   assert.throws(() => parseActionRequest('unknown-action', {}), /Unknown action/);
   assert.throws(() => parseActionRequest(null, {}), /Unknown action/);
@@ -169,7 +133,9 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
   const validNew = parseActionRequest('new', { provider: 'claude' });
   assert.equal(validNew.action, 'new');
   assert.equal(validNew.payload.provider, 'claude');
+});
 
+void test('provider bounds need a view and finite numbers', () => {
   // app:provider-bounds
   assert.equal(
     providerBoundsArgsSchema.safeParse(['', { x: 0, y: 0, width: 100, height: 100 }]).success,
@@ -184,7 +150,9 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
     providerBoundsArgsSchema.safeParse(['view-1', { x: 1, y: 2, width: 300, height: 400 }]).success,
     true,
   );
+});
 
+void test('History accepts only its own messages with valid values', () => {
   // app:history-toggle & app:history-action
   assert.equal(historyToggleArgsSchema.safeParse(['true', 40]).success, false);
   assert.equal(historyToggleArgsSchema.safeParse([true, Number.POSITIVE_INFINITY]).success, false);
@@ -201,7 +169,9 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
     true,
   );
   assert.equal(historyActionArgsSchema.safeParse(['close', undefined]).success, true);
+});
 
+void test('provider state, blocked, snapshot and flush messages need the expected shape', () => {
   // provider:* payloads
   assert.equal(
     providerStatePayloadSchema.safeParse({ verified: 'yes', evidence: 'x' }).success,
@@ -227,6 +197,13 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
       .success,
     false,
   );
+  assert.equal(
+    providerFlushedPayloadSchema.safeParse({ flushId: 'f1', sentSnapshot: true }).success,
+    true,
+  );
+});
+
+void test('a widget layout, result height or closed result with the wrong shape is refused', () => {
   assert.equal(
     providerWidgetLayoutArgsSchema.safeParse(['key', 'x'.repeat(1_600_001)]).success,
     false,
@@ -258,6 +235,9 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
   ]) {
     assert.equal(providerResultClosedPayloadSchema.safeParse(invalid).success, false);
   }
+});
+
+void test('a widget focus request must name the chat, the version and the preview', () => {
   assert.ok(widgetFocusArgsSchema.safeParse(['chat', 2, 'first']).success);
   assert.ok(providerFocusWidgetSchema.safeParse({ key: 'first', slot: 'binding' }).success);
   const checkFocus = {
@@ -290,6 +270,9 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
   ]) {
     assert.equal(widgetFocusArgsSchema.safeParse(invalid).success, false);
   }
+});
+
+void test('widget positions must be whole, bounded and unique', () => {
   const positions = [
     { key: 'first', top: 0 },
     { key: 'second', top: 341 },
@@ -308,6 +291,9 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
   ]) {
     assert.equal(widgetOffsetsArgsSchema.safeParse(invalid).success, false);
   }
+});
+
+void test('a frame request must describe one frame exactly', () => {
   const binding = { live: true, wrapped: false, index: 0 };
   const frame = ['key', 'slot', 'about:srcdoc', null, 'Gesture guide'];
   assert.ok(providerFrameRequestArgsSchema.safeParse([...frame, binding]).success);
@@ -336,7 +322,9 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
     providerCommandRequestSchema.safeParse({ id: '1', action: 'evil', expiresAt: 0 }).success,
     false,
   );
+});
 
+void test('actions without a payload refuse one', () => {
   // No-payload actions reject unexpected payload values, extra keys, or non-plain objects
   assert.doesNotThrow(() => parseActionRequest('state', undefined));
   assert.doesNotThrow(() => parseActionRequest('state', {}));
@@ -349,7 +337,9 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
   assert.throws(() => parseActionRequest('state', symObj), /Invalid action payload/);
   const hiddenPropObj = Object.defineProperty({}, 'hidden', { value: 1, enumerable: false });
   assert.throws(() => parseActionRequest('state', hiddenPropObj), /Invalid action payload/);
+});
 
+void test('action results with the wrong shape are refused', () => {
   // Action result validators enforce expected return shapes and never throw raw format errors
   assert.doesNotThrow(() => {
     parseActionResult('source', undefined);
@@ -378,7 +368,9 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
       }),
     /Invalid conversation record reply/,
   );
+});
 
+void test('a snapshot arrives in bounded chunks and never as a bare list', () => {
   // Snapshot transport accepts bounded chunked envelopes and rejects oversized payloads during assembly
   const snap2001 = Array.from({ length: 2001 }, (_, i) => ({
     role: i % 2 === 0 ? 'user' : 'assistant',
@@ -442,6 +434,9 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
     }).success,
     false,
   );
+});
+
+void test('oversized snapshot content is refused', () => {
   // Per-message, key, formatting, and aggregate size limits reject oversized snapshot payloads
   assert.equal(
     providerSnapshotPayloadSchema.safeParse({
@@ -495,36 +490,28 @@ void test('IPC Zod schemas reject malformed or untrusted payloads', async () => 
       ),
     /Invalid conversation/,
   );
-  assert.equal(
-    providerFlushedPayloadSchema.safeParse({ flushId: 'f1', sentSnapshot: true }).success,
-    true,
-  );
+});
 
-  // Engine requirement matches Node 22.18+ default TypeScript stripping in manifest and lockfile
-  const pkg: unknown = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
-  const lock: unknown = JSON.parse(await readFile(path.join(root, 'package-lock.json'), 'utf8'));
-  assert.ok(
-    typeof pkg === 'object' &&
-      pkg !== null &&
-      'engines' in pkg &&
-      typeof pkg.engines === 'object' &&
-      pkg.engines !== null &&
-      'node' in pkg.engines &&
-      pkg.engines.node === '>=22.18.0',
+const enginesSchema = z.object({ engines: z.object({ node: z.string().min(1) }) });
+
+void test('the lockfile and the manifest require the same Node version', async () => {
+  const read = async (name: string): Promise<unknown> =>
+    JSON.parse(await readFile(path.join(root, name), 'utf8'));
+  const manifest = enginesSchema.parse(await read('package.json'));
+  const lock = z
+    .object({ packages: z.object({ '': enginesSchema }) })
+    .parse(await read('package-lock.json'));
+  assert.equal(lock.packages[''].engines.node, manifest.engines.node);
+});
+
+void test('the required Node version can run the TypeScript scripts directly', async () => {
+  const manifest = enginesSchema.parse(
+    JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')),
   );
-  assert.ok(
-    typeof lock === 'object' &&
-      lock !== null &&
-      'packages' in lock &&
-      typeof lock.packages === 'object' &&
-      lock.packages !== null &&
-      '' in lock.packages &&
-      typeof lock.packages[''] === 'object' &&
-      lock.packages[''] !== null &&
-      'engines' in lock.packages[''] &&
-      typeof lock.packages[''].engines === 'object' &&
-      lock.packages[''].engines !== null &&
-      'node' in lock.packages[''].engines &&
-      lock.packages[''].engines.node === '>=22.18.0',
-  );
+  // Node runs .ts files without a flag from 22.18 on. The build, launch and
+  // packaging scripts and the tests rely on that.
+  const floor = /^>=(\d+)\.(\d+)(?:\.\d+)?$/.exec(manifest.engines.node);
+  assert.ok(floor, `engines.node is a single lower bound: ${manifest.engines.node}`);
+  const [major, minor] = [Number(floor[1]), Number(floor[2])];
+  assert.ok(major > 22 || (major === 22 && minor >= 18), manifest.engines.node);
 });

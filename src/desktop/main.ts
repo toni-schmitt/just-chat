@@ -2707,7 +2707,7 @@ function detachView(): void {
 async function providerSession(provider: ProviderConfig): Promise<Session> {
   const ses = getSession(provider);
   if (smoke) {
-    const { fixture } = await loadSmokeHarness();
+    const { fixture, heldNavigation } = await loadSmokeHarness();
     if (!fixtureSessions.has(provider.id)) {
       fixtureSessions.add(provider.id);
       let failFirstLoad = true;
@@ -2738,15 +2738,16 @@ async function providerSession(provider: ProviderConfig): Promise<Session> {
           return Response.redirect('https://claude.ai/sso?redirect=google', 302);
         }
         if (url.searchParams.get('slow-nav') === '1') {
+          const page = (): Response =>
+            new Response(fixture(provider.id, auth?.provider === provider.id), {
+              headers: { 'content-type': 'text/html' },
+            });
+          if (url.searchParams.has('hold')) return heldNavigation().then(page);
           const delayMs = Number(url.searchParams.get('delay') ?? '1500');
           return new Promise<Response>(resolve => {
             setTimeout(
               () => {
-                resolve(
-                  new Response(fixture(provider.id, auth?.provider === provider.id), {
-                    headers: { 'content-type': 'text/html' },
-                  }),
-                );
+                resolve(page());
               },
               Math.min(Math.max(delayMs, 100), 3000),
             );

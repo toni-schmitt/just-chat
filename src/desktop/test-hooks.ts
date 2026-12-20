@@ -213,6 +213,8 @@ export interface PrivateCheckContext {
 
 export interface SmokeHarnessModule {
   readonly fixture: (provider: ProviderId, signingIn?: boolean) => string;
+  // Resolves when the smoke run lets a page with `hold` in its address load.
+  readonly heldNavigation: () => Promise<void>;
   readonly runSmoke: (context: SmokeContext) => Promise<void>;
   readonly runLiveCheck: (context: LiveCheckContext) => Promise<void>;
 }
@@ -229,6 +231,7 @@ function isSmokeHarnessModule(value: unknown): value is SmokeHarnessModule {
   return (
     isRecord(value) &&
     typeof value['fixture'] === 'function' &&
+    typeof value['heldNavigation'] === 'function' &&
     typeof value['runSmoke'] === 'function' &&
     typeof value['runLiveCheck'] === 'function'
   );

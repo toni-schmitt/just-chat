@@ -2,21 +2,26 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { gestureReplyIssue } from './gesture-check.ts';
 
-void test('the widget check distinguishes unfinished, absent and ready replies before clicking', () => {
+// The gesture check judges replies from live providers, where nothing else
+// verifies the app. It must refuse every reply that is not a finished guide.
+void test('the gesture check goes ahead only with a finished reply that has an interactive guide', () => {
   const assistant = { role: 'assistant', content: 'Gesture guide' } as const;
-  const chat = {
+  const ready = {
     sending: false,
     generating: false,
     replyStatus: 'complete' as const,
     messages: [{ ...assistant, hasLiveResult: true as const }],
   };
-  assert.match(gestureReplyIssue({ ...chat, sending: true }), /still working/);
-  assert.match(gestureReplyIssue({ ...chat, generating: true }), /still working/);
-  assert.match(gestureReplyIssue({ ...chat, replyStatus: 'interrupted' }), /did not finish/);
-  assert.match(gestureReplyIssue({ ...chat, messages: [] }), /did not return a reply/);
-  assert.match(
-    gestureReplyIssue({ ...chat, messages: [assistant] }),
-    /without an interactive result/,
-  );
-  assert.equal(gestureReplyIssue(chat), '');
+  assert.equal(gestureReplyIssue(ready), '');
+
+  const closed = gestureReplyIssue(null);
+  const working = gestureReplyIssue({ ...ready, sending: true });
+  const interrupted = gestureReplyIssue({ ...ready, replyStatus: 'interrupted' });
+  const missing = gestureReplyIssue({ ...ready, messages: [] });
+  const textOnly = gestureReplyIssue({ ...ready, messages: [assistant] });
+  assert.notEqual(gestureReplyIssue({ ...ready, generating: true }), '');
+  const reasons = [closed, working, interrupted, missing, textOnly];
+  assert.ok(reasons.every(Boolean));
+  // A live run reports which of these happened, so each has its own reason.
+  assert.equal(new Set(reasons).size, reasons.length);
 });

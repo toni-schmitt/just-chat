@@ -264,12 +264,28 @@ export async function checkLandscapes(shell: WebContents, until: UntilFn): Promi
       await painting(scene, 'sunrise');
     }
     await setStrength(0);
-    await new Promise(resolve => setTimeout(resolve, 150));
-    const hidden = await sample();
-    await new Promise(resolve => setTimeout(resolve, 240));
-    assert.ok(hidden && (await sample()) === hidden, 'no moving frames behind a fully opaque chat');
+    // A frame drawn just before the pause can still arrive, so one late
+    // frame only restarts the wait. A painting that keeps moving never holds
+    // still for three samples.
+    let hidden = '';
+    await until(async () => {
+      const first = await sample();
+      await new Promise(resolve => setTimeout(resolve, 240));
+      const second = await sample();
+      await new Promise(resolve => setTimeout(resolve, 240));
+      hidden = await sample();
+      return Boolean(hidden) && first === second && second === hidden;
+    }, 'no moving frames behind a fully opaque chat');
     await setStrength(65);
-    await until(async () => (await sample()) !== hidden, 'visible painting resumes moving');
+    // One changed frame could be that late one. Two show that it moves again.
+    let moved = '';
+    await until(async () => {
+      const now = await sample();
+      if (!now || now === hidden || now === moved) return false;
+      if (moved) return true;
+      moved = now;
+      return false;
+    }, 'visible painting resumes moving');
     await media('light', 'reduce');
     await until(
       () =>
@@ -297,11 +313,13 @@ export async function checkLandscapes(shell: WebContents, until: UntilFn): Promi
       ),
     );
     await click('input[name=landscape-style][value=normal]');
-    assert.ok(
-      await evalBool(
-        shell,
-        `document.body.dataset.scene==='meadow' && !document.querySelector('.painting')`,
-      ),
+    await until(
+      () =>
+        evalBool(
+          shell,
+          `document.body.matches('[data-scene=meadow][data-style=normal]') && !document.querySelector('.painting')`,
+        ),
+      'Normal replaces the painting with the photo',
     );
     await click('input[name=landscape-style][value=painting]');
     await click('button[data-scene=lake]');

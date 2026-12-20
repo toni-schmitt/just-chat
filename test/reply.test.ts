@@ -100,11 +100,13 @@ void test('a late reply notice corrects completion but a page-wide problem leave
   }
 });
 
-void test('going offline still interrupts an active reply', () => {
+void test('going offline still interrupts an active reply', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const reply = new Reply(CHATGPT_ID, () => assert.fail('Unexpected completion'));
   reply.begin(question.content);
   reply.observe(writing);
-  reply.observe({ ...idle, interruption: 'page' });
+  reply.observe({ ...idle, interruption: 'page', pageIssue: 'offline' });
+  t.mock.timers.tick(5000);
   assert.equal(reply.status, 'interrupted');
   assert.equal(reply.recovery, question.content);
 });
@@ -172,13 +174,15 @@ void test('late text after reconnect keeps controls locked until the last line s
   }
 });
 
-void test('a reply-specific interruption survives a page reconnect while Stop stays visible', () => {
+void test('a reply-specific interruption survives a page reconnect while Stop stays visible', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const reply = new Reply(CHATGPT_ID, () => assert.fail('Unexpected completion'));
   reply.begin(question.content);
   reply.observe(writing);
   reply.observe({ ...writing, interruption: 'reply' });
   reply.observe({ ...writing, interruption: 'page', pageIssue: 'offline' });
   reply.observe(writing);
+  t.mock.timers.tick(5000);
   assert.equal(reply.status, 'interrupted');
   assert.equal(reply.recovery, question.content);
 });
@@ -228,14 +232,17 @@ void test('an old empty reply cannot end a new send before its prompt appears', 
   assert.equal(reply.recovery, '');
 });
 
-void test('losing a clickable Stop does not end a reply that is still generating', () => {
+void test('losing a clickable Stop does not end a reply that is still generating', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const reply = new Reply(CLAUDE_ID, () => assert.fail('Unexpected completion'));
   reply.begin(question.content);
   reply.observe(writing);
   reply.observe({ ...writing, stopped: true, stopKey: '' });
+  t.mock.timers.tick(5000);
   assert.equal(reply.writing, true);
   assert.equal(reply.status, '');
   reply.observe(idle);
+  t.mock.timers.tick(5000);
   assert.equal(reply.status, 'stopped');
 });
 
@@ -250,4 +257,68 @@ void test('stopping before the first line cannot complete the previous answer or
   assert.equal(reply.status, 'stopped');
   assert.equal(reply.recovery, question.content);
   assert.equal(reply.writing, false);
+});
+
+void test('Stop pressed after the last line keeps the reply stopped and sends no notification', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const provider of PROVIDER_IDS) {
+    const reply = new Reply(provider, notify => {
+      assert.equal(notify, false, provider);
+    });
+    reply.begin(question.content);
+    reply.observe(writing);
+    reply.snapshot([], [question, answer('Partial')]);
+    reply.observe(idle);
+    assert.ok(reply.writing, provider);
+    reply.observe({ ...idle, stopped: true });
+    assert.equal(reply.status, 'stopped', provider);
+    t.mock.timers.tick(5000);
+    assert.equal(reply.status, 'stopped', provider);
+    assert.equal(reply.recovery, question.content, provider);
+  }
+});
+
+void test('using a finished interactive result does not reopen the reply', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const finish = (result: ChatMessage, changed: ChatMessage): Reply => {
+    const reply = new Reply(CLAUDE_ID, () => undefined);
+    reply.begin(question.content);
+    reply.observe(writing);
+    reply.snapshot([], [question, result]);
+    reply.observe(idle);
+    t.mock.timers.tick(5000);
+    assert.equal(reply.status, 'complete');
+    reply.snapshot([question, result], [question, changed]);
+    return reply;
+  };
+  const live = { role: 'assistant', content: 'Left edge', hasLiveResult: true } as const;
+  assert.equal(finish(live, { ...live, content: 'Right edge' }).status, 'complete');
+  // Without an interactive result, new text means the provider is still writing.
+  assert.equal(finish(answer('First'), answer('First and second')).writing, true);
+});
+
+void test('only the last row of an unfinished reply is marked incomplete', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const reply = new Reply(CHATGPT_ID, () => undefined);
+  const rows: ChatMessage[] = [question, answer('First part'), answer('Second part')];
+  reply.begin(question.content);
+  reply.observe(writing);
+  reply.snapshot([], rows);
+  assert.equal(reply.updateIncomplete(rows), true);
+  assert.deepEqual(
+    rows.map(row => row.role === 'assistant' && row.incomplete === true),
+    [false, false, true],
+  );
+  const grown: ChatMessage[] = [...rows, answer('Third part')];
+  reply.snapshot(rows, grown);
+  assert.equal(reply.updateIncomplete(grown), true);
+  assert.deepEqual(
+    grown.map(row => row.role === 'assistant' && row.incomplete === true),
+    [false, false, false, true],
+  );
+  assert.equal(reply.updateIncomplete(grown), false);
+  reply.observe(idle);
+  t.mock.timers.tick(5000);
+  assert.equal(reply.updateIncomplete(grown), true);
+  assert.ok(grown.every(row => row.role === 'user' || row.incomplete === undefined));
 });

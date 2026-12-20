@@ -11,7 +11,7 @@ import {
 } from '../src/desktop/archive.ts';
 import { Reply } from '../src/desktop/reply.ts';
 import { createAdapter } from '../src/preload/dom-adapter.ts';
-import { savedContext } from '../src/shared/continuation.ts';
+import { CONTINUATION_HEADER, savedContext } from '../src/shared/continuation.ts';
 import {
   CHATGPT_ID,
   CLAUDE_ID,
@@ -87,7 +87,7 @@ void test('copy, export and selected context keep the same lists, table and prog
     assert.ok(markdown(record).endsWith(`## You\n\n${question.content}\n\n## Reply\n\n${text}\n`));
     assert.equal(
       savedContext(record.messages, 1),
-      `Earlier conversation (quoted for context)\n> Assistant: ${text.replaceAll('\n', '\n> ')}\nMy new message\n`,
+      `${CONTINUATION_HEADER}\n> Assistant: ${text.replaceAll('\n', '\n> ')}\nMy new message\n`,
     );
     assert.equal(messageText(question), question.content);
     assert.equal(savedContext(record.messages, 0), '');
@@ -203,7 +203,7 @@ void test('Gemini can collapse prose list indentation only when every item and t
   const question = 'Keep `x` intact. Reply only DONE.';
   const continuation = { text: savedContext(saved, 2) + question, count: 2, question };
   const gemini = [
-    'Earlier conversation (quoted for context)',
+    CONTINUATION_HEADER,
     '> You: Give a short greeting.',
     '> Assistant: Apple',
     '>',
@@ -212,12 +212,11 @@ void test('Gemini can collapse prose list indentation only when every item and t
     'My new message',
     question,
   ].join('\n');
-  const missing =
-    'Earlier conversation (quoted for context)\n\nYou: Give a short greeting.\nAssistant: Apple\n\nMy new message\nKeep x intact. Reply only DONE.';
+  const missing = `${CONTINUATION_HEADER}\n\nYou: Give a short greeting.\nAssistant: Apple\n\nMy new message\nKeep x intact. Reply only DONE.`;
   for (const content of [
     gemini,
     missing,
-    'Earlier conversation (quoted for context)',
+    CONTINUATION_HEADER,
     question,
     gemini.replace('3. Banana', '2. Banana'),
     gemini.replace('Yellow', 'Orange'),
@@ -262,7 +261,7 @@ void test('a header alone can restore quoted prose but cannot confirm lists at a
       const saved = [{ role, content: value }];
       const question = 'Which fruit?';
       const continuation = { text: savedContext(saved, 1) + question, count: 1, question };
-      for (const content of ['Earlier conversation (quoted for context)', continuation.text]) {
+      for (const content of [CONTINUATION_HEADER, continuation.text]) {
         const rows = [{ role: 'user' as const, turnKey: 'first', content }];
         const submitted = new Map<string, string>();
         restoreSubmittedText(rows, submitted, continuation, [], [], continuation);
@@ -310,7 +309,7 @@ void test('Claude must show the list at the same quote depth before restoring th
       const [row] = answerPage(
         CLAUDE_ID,
         `<div data-testid="user-message">
-      <p class="whitespace-pre-wrap">Earlier conversation (quoted for context)</p>
+      <p class="whitespace-pre-wrap">${CONTINUATION_HEADER}</p>
       <blockquote><p class="whitespace-pre-wrap">You: Give a short greeting.<br>Assistant: &gt; Keep this sentence.</p>${markup}</blockquote>
       <p class="whitespace-pre-wrap">My new message<br>Keep <code>x</code> intact. Reply only DONE.</p>
     </div>`,
@@ -358,7 +357,7 @@ void test('Claude keeps prose and list items together inside a nested quote', ()
     const [row] = answerPage(
       CLAUDE_ID,
       `<div data-testid="user-message">
-      <p class="whitespace-pre-wrap">Earlier conversation (quoted for context)</p>
+      <p class="whitespace-pre-wrap">${CONTINUATION_HEADER}</p>
       <blockquote><p class="whitespace-pre-wrap">You: Give a short greeting.<br>Assistant: Answer:</p><blockquote>${inner}</blockquote></blockquote>
       <p class="whitespace-pre-wrap">My new message<br>Keep <code>x</code> intact. Reply only DONE.</p>
     </div>`,
@@ -411,7 +410,7 @@ void test('Claude must show every item in the numbered list inside the quoted hi
     const [row] = answerPage(
       CLAUDE_ID,
       `<div data-testid="user-message">
-      <p class="whitespace-pre-wrap">Earlier conversation (quoted for context)</p>
+      <p class="whitespace-pre-wrap">${CONTINUATION_HEADER}</p>
       <blockquote><p class="whitespace-pre-wrap">You: Give a short greeting.<br>Assistant: Apple</p>${markup}</blockquote>
       <p class="whitespace-pre-wrap">My new message<br>Keep <code class="whitespace-pre-wrap">x</code> intact. Reply only DONE.</p>
       <button>Edit</button>
@@ -444,7 +443,7 @@ void test('Mistral can escape backticks and separate paragraphs in a separately 
     { role: 'assistant', content: 'Apple\n\n3. Banana\n   - Yellow' },
   ] as const;
   const quote = [
-    'Earlier conversation (quoted for context)',
+    CONTINUATION_HEADER,
     '\\> You: Give a short greeting.',
     '\\> Assistant: Apple',
     '\\> ',
@@ -569,7 +568,7 @@ void test('Claude, Mistral and Gemini echoes preserve the exact question after q
   const question = 'Reply only with the word DONE.';
   const continuation = { text: savedContext(saved, 2) + question, count: 2, question };
   const claude = [
-    'Earlier conversation (quoted for context)',
+    CONTINUATION_HEADER,
     '',
     'You: Show two fruits.',
     'Assistant: 1. Pear',
@@ -586,7 +585,7 @@ void test('Claude, Mistral and Gemini echoes preserve the exact question after q
     question,
   ].join('\n');
   const mistral = [
-    'Earlier conversation (quoted for context)',
+    CONTINUATION_HEADER,
     '\\> You: Show two fruits.',
     '\\> Assistant: 1. Pear',
     '\\> 2. Lemon',

@@ -9,6 +9,8 @@ import {
   MISTRAL_ID,
   type ProviderId,
 } from '../src/shared/ids.ts';
+import { refusedChoice, unavailableChoice } from '../src/shared/strings.ts';
+import { virtualTime } from './virtual-time.ts';
 
 function picker(
   provider: ProviderId,
@@ -57,7 +59,8 @@ function picker(
   return { adapter, trigger, document, menu };
 }
 
-void test('Claude keeps current and older models after a reply and changes effort per model', async () => {
+void test('Claude keeps current and older models after a reply and changes effort per model', async t => {
+  virtualTime(t);
   let sent = false;
   const models = ['Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'Fable 5.2'];
   let selected = 'Opus 5.5';
@@ -130,7 +133,8 @@ void test('Claude keeps current and older models after a reply and changes effor
   assert.equal(adapter.composerControls()[0]?.label, 'Opus 5.5 Extra');
 });
 
-void test('Claude can open More models on hover in a separate popup', async () => {
+void test('Claude can open More models on hover in a separate popup', async t => {
+  virtualTime(t);
   const { adapter, trigger } = picker(CLAUDE_ID, 'Opus 5.5 Extra', (menu, button) => {
     menu.innerHTML =
       '<div role="menuitemradio">Opus 5.5</div><div role="menuitem">More models</div>';
@@ -155,7 +159,8 @@ void test('Claude can open More models on hover in a separate popup', async () =
   assert.equal(trigger.textContent, 'Sonnet 5.5 Medium');
 });
 
-void test('ChatGPT reveals actual models and adjusts Power without pressing reset or probing the slider', async () => {
+void test('ChatGPT reveals actual models and adjusts Power without pressing reset or probing the slider', async t => {
+  virtualTime(t);
   let resets = 0;
   let moves = 0;
   let power = 2;
@@ -231,7 +236,9 @@ void test('ChatGPT reveals actual models and adjusts Power without pressing rese
   );
   assert.equal(moves, 0);
   for (const label of ['Power', 'Reset to default', '6 Medium', 'Pro']) {
-    await assert.rejects(adapter.selectControl('model', label), /isn’t available/);
+    await assert.rejects(adapter.selectControl('model', label), {
+      message: unavailableChoice(label),
+    });
   }
   await adapter.selectControl('effort', 'Level 4 of 4');
   assert.equal(moves, 2);
@@ -243,7 +250,8 @@ void test('ChatGPT reveals actual models and adjusts Power without pressing rese
   assert.equal(resets, 0);
 });
 
-void test('Gemini opens Thinking level inside the current mode and omits it on Auto', async () => {
+void test('Gemini opens Thinking level inside the current mode and omits it on Auto', async t => {
+  virtualTime(t);
   let level = 'Low';
   let auto = false;
   const { adapter, trigger } = picker(GEMINI_ID, 'Neon', (menu, button) => {
@@ -292,7 +300,8 @@ void test('Gemini opens Thinking level inside the current mode and omits it on A
   );
 });
 
-void test('Mistral exposes only modes, detects a refused choice and recovers when the same menu reopens', async () => {
+void test('Mistral exposes only modes, detects a refused choice and recovers when the same menu reopens', async t => {
+  virtualTime(t);
   let refused = true;
   const { adapter, trigger } = picker(MISTRAL_ID, 'Fast', (menu, button) => {
     menu.innerHTML = ['Fast', 'Think']
@@ -310,7 +319,9 @@ void test('Mistral exposes only modes, detects a refused choice and recovers whe
   });
   assert.equal(adapter.composerControls().length, 1);
   assert.equal(await adapter.selectControl('model', 'Fast'), false);
-  await assert.rejects(adapter.selectControl('model', 'Think'), /Think.*Original view/);
+  await assert.rejects(adapter.selectControl('model', 'Think'), {
+    message: refusedChoice('Think'),
+  });
   refused = false;
   for (let i = 0; i < 3; i++) {
     assert.deepEqual(
@@ -326,7 +337,8 @@ void test('Mistral exposes only modes, detects a refused choice and recovers whe
   );
 });
 
-void test('Mistral retries a dismissed picker when its trigger is still ignoring clicks', async () => {
+void test('Mistral retries a dismissed picker when its trigger is still ignoring clicks', async t => {
+  virtualTime(t);
   let readyAt = 0;
   const { adapter } = picker(MISTRAL_ID, 'Fast', (menu, button) => {
     if (Date.now() < readyAt) {
@@ -377,7 +389,8 @@ void test(
   },
 );
 
-void test('A menu can mask the page for screen readers, but removing the private marker blocks a choice', async () => {
+void test('A menu can mask the page for screen readers, but removing the private marker blocks a choice', async t => {
+  virtualTime(t);
   let removeMarker = false;
   const { adapter, document, trigger } = picker(MISTRAL_ID, 'Fast', (menu, button) => {
     const page = button.closest('main');
@@ -408,7 +421,9 @@ void test('A menu can mask the page for screen readers, but removing the private
   await adapter.selectControl('model', 'Think');
   assert.equal(trigger.textContent, 'Think');
   removeMarker = true;
-  await assert.rejects(adapter.selectControl('model', 'Fast'), /Fast.*Original view/);
+  await assert.rejects(adapter.selectControl('model', 'Fast'), {
+    message: unavailableChoice('Fast'),
+  });
   assert.equal(trigger.textContent, 'Think');
   assert.equal(adapter.privateState().verified, false);
 });

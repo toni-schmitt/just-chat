@@ -76,8 +76,13 @@ import { checkFileAndDiagram } from './provider-ui.ts';
 import { checkGestureFixture } from './gesture-fixture.ts';
 import { checkReplySources } from './reply-sources.ts';
 import { checkReplyTimer } from './reply-timer.ts';
+import { checkForgedProviderMessages, watchPageSettings } from './security-check.ts';
+import { createStepLog } from './smoke-steps.ts';
 import { checkWidgetHandoff } from './widget-check.ts';
 import { checkWidgetSelection } from './widget-selection.ts';
+
+// The app's fixture server waits on this for a page the smoke run holds back.
+export { heldNavigation } from './navigation-gate.ts';
 
 export function fixture(provider: ProviderId, signingIn = false): string {
   if (signingIn) {
@@ -4296,6 +4301,19 @@ async function checkDrafts(provider: ProviderId, context: SmokeContext): Promise
 }
 
 export async function runSmoke(context: SmokeContext): Promise<void> {
+  const steps = createStepLog(console.log);
+  const assertPagesHardened = watchPageSettings();
+  try {
+    await runSteps(context, steps.start);
+    assertPagesHardened();
+    steps.end(false);
+  } catch (error: unknown) {
+    steps.end(true);
+    throw error;
+  }
+}
+
+async function runSteps(context: SmokeContext, step: (name: string) => void): Promise<void> {
   const {
     win,
     hiddenCheck,
@@ -4427,6 +4445,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     await until(() => !state().auth && connected(provider), 'account confirmed');
   };
 
+  step('First run: the welcome screen');
   assert.equal(win.isFullScreen(), false, 'setup uses a regular desktop window');
   const before = state().records.length;
   assert.equal(before, 0, 'startup does not load the saved chat index');
@@ -4454,6 +4473,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       await setupClick('setup-start');
       await until(() => state().setup.step === 'connect', 'welcome advanced directly to sign-in');
     }
+    step('First-run setup signs in to one provider');
     if (!state().setup.confirmed.length) {
       await until(
         () =>
@@ -4485,6 +4505,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   }
   assert.equal(historyView()?.getVisible(), false, 'Home prepares History without opening it');
 
+  step('Settings lists every provider and connects the rest');
   await dispatch('screen', { screen: 'privacy' });
   await until(
     () =>
@@ -4511,8 +4532,10 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   for (const provider of PROVIDER_IDS) {
     if (!connected(provider)) await confirmProvider(provider);
   }
+  step('Account menu, history notice and sign-out');
   await checkAccountControls(context, until);
   assert.equal(state().records.length, before);
+  step('Signing out returns focus and shows the sign-in page');
   await until(
     () =>
       evalBool(
@@ -4538,6 +4561,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     'back returns to the provider section',
   );
   assert.equal(state().screen, 'privacy');
+  step('History search, keyboard and saved-chat actions');
   // Hidden checks distinguish a stub from a native dialog by function identity.
   const historyDialogs = () => [
     Object.getOwnPropertyDescriptor(dialog, 'showMessageBox'),
@@ -4546,6 +4570,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   const originalDialogs = historyDialogs();
   await checkSavedChats(context, until);
   assert.deepEqual(historyDialogs(), originalDialogs, 'History restores the original dialogs');
+  step('Signing in again creates no chats');
   await confirmProvider(CHATGPT_ID);
   await until(
     () =>
@@ -4558,6 +4583,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   assert.equal(state().screen, 'privacy');
   assert.equal(state().setup.step, 'complete');
   assert.equal(state().records.length, before);
+  step('Home lists four providers and survives a reload');
   await dispatch('screen', { screen: 'home' });
   await until(
     () =>
@@ -4568,8 +4594,10 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     'connected providers on Start',
   );
   assert.equal(win.isFullScreen(), false, 'finishing setup preserves windowed mode');
+  step('Backgrounds, photos and chat preferences survive a reload');
   await checkLandscapes(shellContents, until);
   results.push('Backgrounds, photo resizing and removal, and chat preferences survived a reload.');
+  step('Start shows the four provider cards');
   await until(
     () =>
       evalBool(
@@ -4595,12 +4623,15 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   );
   await capture('home.png');
   results.push('Desktop home renders with four native-mode provider choices.');
+  step('Start: History from the keyboard');
   await checkHomeHistoryKeyboard(shellContents, until);
+  step('Chat layout: emblem, text direction, folding, selection and progress');
   await checkChatLayout(context, until, shellErrors);
   assert.deepEqual(shellErrors, [], 'chat layout must leave the renderer console clear');
   results.push(
     'All four providers passed checks for the composer artwork, mixed text direction, prompt folding, selection, reply progress and steps.',
   );
+  step('Start: a chat that never loads returns to the cards');
   const cards = async () =>
     evalBool(
       shellContents,
@@ -4675,6 +4706,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   );
   assert.equal(current(), null);
   for (const provider of PROVIDER_IDS) {
+    step(`${provider}: typing starts while the chat opens and the draft carries over`);
     await beginDraft(provider, ' ' + provider);
     await until(
       () =>
@@ -4714,6 +4746,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       );
     await until(cards, 'back to cards with draft');
   }
+  step('Start: Escape leaves an opening chat and the same card reuses it');
   await beginDraft(CLAUDE_ID, '', true);
   await until(cards, 'Escape works as soon as the draft accepts input');
   const parked = current();
@@ -4733,9 +4766,11 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   await until(cards, 'back to cards after reusing the session');
   assert.equal(state().records.length, before, 'switching did not send or archive the draft');
   for (const provider of PROVIDER_IDS) {
+    step(`${provider}: the reply timer stops when leaving the chat`);
     await checkReplyTimer(provider, context, until, record => openSavedChat(context, record));
     await confirmProvider(provider);
   }
+  step('Appearance modes persist and follow the system');
   await dispatch('screen', { screen: 'home' });
   results.push('All four providers stopped the reply timer on New chat, deletion and sign-out.');
   await checkAppearance(win, shellContents, dispatch, capture);
@@ -4744,6 +4779,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   );
 
   for (const provider of PROVIDER_IDS) {
+    step(`${provider}: export and rename show one notice`);
     const record = newConversation(provider);
     record.title = `Export example for ${provider}`;
     record.messages = [
@@ -4761,12 +4797,14 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   results.push('Each export shows one confirmation and a blank title shows one error in Rename.');
 
   for (const provider of PROVIDER_IDS) {
+    step(`${provider}: interrupted replies, Stop and crash recovery`);
     await checkInterruptedReplies(provider, context);
     results.push(
       `${provider} resumes interrupted replies, stops in both views and recovers after a page crash.`,
     );
   }
   for (const provider of PROVIDER_IDS) {
+    step(`${provider}: long drafts, saved context and reading position`);
     await checkDrafts(provider, context);
     results.push(
       `${provider} kept the reading position through Settings and original answers. The continued chat fit at 980 × 660.`,
@@ -4777,33 +4815,43 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   }
 
   for (const provider of PROVIDER_IDS) {
+    step(`${provider}: failed load, account step, offline and retry`);
     await checkReadiness(provider, context);
     results.push(
       `${provider} distinguishes a failed load, account setup and a lost connection. After reload, it ignores delayed replies and lets the user retry a failed first message.`,
     );
   }
 
+  step('ChatGPT: file links and cards open previews');
   await checkAttachments(context, until);
   results.push(
     'ChatGPT HTML and CSV links and file cards open interactive previews and return to chat.',
   );
 
   for (const choice of ['Close viewer', 'Cancel', 'Download'] as const) {
+    step(`${choice}: a viewer or download prompt blocks sending and keeps the draft`);
     await checkProviderOverlay(context, until, choice);
     results.push(
       `${choice} in Original view preserves the draft and allows a follow-up after verification.`,
     );
   }
 
+  step('Claude: a saved chat is restored after an empty reload');
   await checkLateClaudeReload(context);
   results.push('Claude restores complete saved chats after the empty composer appears.');
+  step('Gemini: known reply controls stay and ambiguous ones are dropped');
   await checkRepeatedReplyControls({ dispatch, current, archive });
+  step('Gemini: repeated exchanges are saved once');
   await checkSavedRepeat({ dispatch, current });
   results.push('Gemini keeps known controls, drops ambiguous ones and restores them on reload.');
+  step('ChatGPT: progress, redraw and late interruption');
   await checkChatGPTProgress(context);
   for (const provider of PROVIDER_IDS) {
+    step(`${provider}: widget choices, themes and press feedback`);
     await checkWidgetSelection(provider, context, until);
+    step(`${provider}: previews stay interactive while replies change`);
     await checkLiveWidget(provider, context, until);
+    step(`${provider}: previews from the keyboard`);
     await checkPreviewKeyboard(provider, context, until);
   }
   results.push(
@@ -4812,11 +4860,16 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   results.push(
     'All four providers ignored stale focus requests. Enter and Space entered running guides without reopening them. Tab moved through both guides to the composer. Removing a reply during activation or restoration left the other guide interactive.',
   );
+  step('The gesture checker passes and catches seeded faults');
   await checkGestureFixture(context, until);
+  step('Reply sources, tables and links for each provider');
   await checkReplySources(context, until);
+  step('Answer formatting in copy, export and resume for each provider');
   for (const provider of PROVIDER_IDS) await checkAnswerFormat(provider, context);
+  step('List numbering in saved context for each provider');
   for (const provider of PROVIDER_IDS) await checkListContinuation(provider, context, until);
   for (const provider of [CHATGPT_ID, MISTRAL_ID, GEMINI_ID, CLAUDE_ID]) {
+    step(`${provider}: editor rewrites, formatted prompts and repeats after reload`);
     if (provider === CLAUDE_ID || provider === CHATGPT_ID)
       await checkEditorChanges(provider, context);
     await checkFormattedDelivery(provider, context);
@@ -4826,6 +4879,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   }
 
   for (const provider of PROVIDER_IDS) {
+    step(`${provider}: a private chat opens and the page cannot reach the app`);
     if (provider === CLAUDE_ID) {
       await dispatch('new', { provider });
     } else {
@@ -4850,9 +4904,11 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     );
     assert.equal(await evalString(contents, 'typeof window.require'), 'undefined');
     assert.equal(await evalString(contents, 'typeof window.justChat'), 'undefined');
+    checkForgedProviderMessages(activeSession, context);
     const marker = `Local-only smoke test ${provider}`;
     assert.equal(await providerOnscreen(), false);
     await checkComposerCycle(shellContents, until, `${provider} plain chat`);
+    step(`${provider}: the model control follows the provider’s own`);
     const [initialModel, changedModel] =
       provider === CLAUDE_ID
         ? ['Opus 5.5 Extra', 'Sonnet 5.5 Medium']
@@ -4902,6 +4958,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         ),
       `${provider} picks up the native model before sending`,
     );
+    step(`${provider}: the first send locks the composer and keeps the next draft`);
     const sendText = (text: string): Promise<void> =>
       evalVoid(
         shellContents,
@@ -5015,6 +5072,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         evalBool(shellContents, lockedReply(initialModel)),
       `${provider} holds the disabled model through the first header update`,
     );
+    step(`${provider}: progress while a reply is written`);
     await evalVoid(
       contents,
       "window.updateHeader(false); document.querySelector('#fixture-picker').hidden = true",
@@ -5124,6 +5182,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       ],
       `${provider} keeps the badge and reply announcement steady through both updates`,
     );
+    step(`${provider}: going offline during a reply`);
     const beforeOffline = elapsedSeconds((await readProgress()).elapsed);
     await evalVoid(
       contents,
@@ -5172,6 +5231,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       dispatch('control-options', { id: activeSession.record.id, kind: 'model' }),
       /Controls aren’t available/,
     );
+    step(`${provider}: a finished reply is saved and unlocks once`);
     // Observe the unlock itself. A round trip to the renderer can outlast the
     // wait for the last line, and polling can miss a brief premature unlock.
     await evalVoid(
@@ -5229,6 +5289,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       `${provider} keeps keyboard focus on the same button when the reply ends`,
     );
 
+    step(`${provider}: focus stays in the draft and a rich answer renders`);
     // Repeat the provider transitions after the user moves focus back into the draft.
     await evalVoid(
       contents,
@@ -5285,6 +5346,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         'Boolean(document.querySelector(".answer-body table") && document.querySelector(".chat-code pre code"))',
       ),
     );
+    step(`${provider}: an interactive result works inside its message`);
     await until(() => current()?.panel === 'inline', 'widget mounted inside its message');
     await checkBounds();
     assert.ok(
@@ -5329,11 +5391,13 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     await current()?.pending;
     assert.equal((await archive.get(id)).messages[0]?.content, marker);
 
+    step(`${provider}: the keyboard reaches session options`);
     await click('#session-status');
     await until(async () => !(await providerOnscreen()), 'widget under session options');
     await checkOptionsKeyboard(shellContents, until, provider);
     await checkComposerCycle(shellContents, until, `${provider} interactive result`);
 
+    step(`${provider}: History from a chat (Claude only)`);
     if (provider === CLAUDE_ID) {
       const size = win.getSize();
       const originalWidth = size[0] ?? 1320;
@@ -5470,6 +5534,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       );
     }
 
+    step(`${provider}: Original view shows the unmodified page and blocks downloads`);
     assert.ok(
       await evalBool(
         shellContents,
@@ -5509,6 +5574,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     );
     if (provider === CHATGPT_ID) await capture('original-view.png');
     await checkBlockedDownload(provider, contents, shellContents, until);
+    step(`${provider}: Original view survives Settings (Claude only)`);
     if (provider === CLAUDE_ID) {
       // Switching to another screen and returning preserves Original view while parking the guest.
       await click('[data-action="privacy"]');
@@ -5526,6 +5592,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       );
       await checkBounds();
     }
+    step(`${provider}: details over Original view, then back to Unified`);
     await click('#session-status');
     await checkBounds();
     assert.ok(
@@ -5557,7 +5624,9 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       `${provider} restores Unified view, composer draft, and inline widget`,
     );
 
+    step(`${provider}: files, diagrams, composer controls and limits`);
     await checkFileAndDiagram(provider, contents, shellContents, until, current, capture, dispatch);
+    step(`${provider}: losing private mode locks sending and keeps the draft`);
     if (provider === GEMINI_ID) {
       // Removing Temporary Chat and immediately issuing StreamGenerate in the same tick must be blocked live.
       const raced = await evalString(
@@ -5612,6 +5681,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     );
     assert.equal(prevented, true);
 
+    step(`${provider}: a pasted sign-in link (Claude only)`);
     if (provider === CLAUDE_ID) {
       await until(
         () => evalBool(shellContents, '!document.querySelector("[data-action=paste-link]").hidden'),
@@ -5665,6 +5735,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       );
     }
 
+    step(`${provider}: a saved chat resumes in a fresh session`);
     await dispatch('resume', { id });
     await until(() => Boolean(state().current?.verified), `${provider} fresh private session`);
     const resumedSession = current();
@@ -5684,6 +5755,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       () => resumedSession.verified && resumedSession.composerReady && !resumedSession.loading,
       `${provider} can choose saved messages after verification`,
     );
+    step(`${provider}: continuing with saved context`);
     await evalVoid(
       resumedSession.contents,
       `(() => {
@@ -5842,6 +5914,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       content: 'Continue, please.',
       includedMessages: 2,
     });
+    step(`${provider}: a new provider address starts a new record`);
     // Starting another native conversation must create a different local record,
     // even when the provider pushes the new route before unmounting the old DOM.
     if (provider !== MISTRAL_ID) {
@@ -5961,6 +6034,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       `${provider} captures fresh native chat after delayed DOM replacement`,
     );
     assert.equal((await archive.get(id)).messages.length, 4);
+    step(`${provider}: address tracking and full navigation`);
     if (provider !== MISTRAL_ID) {
       const secondId = state().current?.id;
       const prefix = provider === GEMINI_ID ? '/app/' : '/chat/';
@@ -5984,6 +6058,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         `${provider} full-page conversation navigation creates a new local record`,
       );
       if (provider === CHATGPT_ID) {
+        step('ChatGPT: numbered turns are captured and replaced on an address change');
         const thirdId = state().current?.id;
         assert.ok(thirdId);
         await evalVoid(
@@ -6013,6 +6088,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
             state().current?.messages[1]?.content === 'Turn B2',
           'ChatGPT captures replaced positional turns on native route switch',
         );
+        step('ChatGPT: returning to a chat restores its record');
         const fourthId = state().current?.id;
         assert.ok(fourthId);
         await current()?.pending;
@@ -6059,6 +6135,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           () => Boolean(state().current?.verified && state().current?.count === 0),
           'switch succeeds on unchanged unverified route A after saving B and returning through /new',
         );
+        step('ChatGPT: a collapsed echo of the same text in another chat');
         // End-to-end Finding 2 check: on route A capture "Please summarize." + outgoing reply,
         // switch to B, send a multiline draft ending in "Please summarize.", render B's collapsed
         // echo (clearing main's pending delivery), then render B's distinct reply and verify main
@@ -6136,6 +6213,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           'main accepts B reply after acknowledging collapsed prompt echo',
         );
         await evalVoid(collapsedSession.contents, 'window.fixtureDelay = 50');
+        step('ChatGPT: renaming while a save is in progress');
         // Rename cached inactive route A while simultaneously returning to A and saving new
         // messages: the archive must retain both the new title and all 4 messages.
         const renameCachedA = dispatch('rename', {
@@ -6161,6 +6239,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         assert.equal(renamedCachedA.messages.length, 4);
         assert.equal(renamedCachedA.messages[3]?.content, 'New cached route A reply');
 
+        step('ChatGPT: a hidden tail updates when prompt text overlaps');
         // Returning to cached route A with a virtualized tail viewport showing ONLY the latest
         // exchange [ca3, ca4-updated] where ca3's text also appeared on an outgoing route must
         // recognize ca3/ca4 ownership at their saved positions and persist the updated reply.
@@ -6198,6 +6277,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           (await archive.get(collapsedAId)).messages[3]?.content,
           'Updated virtualized reply on A',
         );
+        step('ChatGPT: an ordinary history address does not block read, reload or switch');
         // Round 21 Finding 1: opening an ordinary (unverified) ChatGPT history route after
         // saving a private exchange at / must not block local History reads, reload, or switching.
         await dispatch('new', { provider: CHATGPT_ID });
@@ -6246,6 +6326,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           () => Boolean(state().current?.verified && state().current?.count === 0),
           'switching succeeds from ordinary ChatGPT history route',
         );
+        step('ChatGPT: a sign-in redirect after saving');
         // Round 21 Finding 2: redirecting from a saved ChatGPT Temporary Chat at / to
         // auth.openai.com must drain queued saves and allow local reads and switching without timeout.
         const authRedirectSession = current();
@@ -6282,6 +6363,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           () => Boolean(state().current?.verified && state().current?.count === 0),
           'switching succeeds from auth.openai.com redirect without snapshot timeout',
         );
+        step('ChatGPT: a sign-in redirect before the echo keeps the prompt');
         // Round 22 Finding 2: a sign-in redirect before echo must preserve the submitted prompt
         // as recoverable missing text through sign-in and back to the provider.
         const authPendingSession = current();
@@ -6311,6 +6393,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
             state().current?.missingMessage === 'Recoverable prompt across sign-in',
           'returning from sign-in keeps recoverable prompt available',
         );
+        step('Claude: a promoted address without the private label refuses to save');
         // Round 22 Finding 1: promoting /new -> /chat/<id> while a partial reply finishes and
         // private verification disappears must block premature truncation until re-verified.
         await dispatch('new', { provider: CLAUDE_ID });
@@ -6355,6 +6438,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           /Just Chat couldn’t confirm private mode to save the latest messages\./,
           'refuses to flush truncated reply when promoted route drops private verification',
         );
+        step('Claude: History stays usable while the open chat is unsaved');
         // Round 34 MAJOR 2 & Round 35 MINOR 5: an unrelated saved conversation in History must
         // remain readable, renamable, and exportable even when the active live conversation is
         // unverified-dirty or has a held pending write.
@@ -6392,6 +6476,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           dialog.showSaveDialog = originalShowSaveDialog;
           await rm(exportTempPath, { force: true });
         }
+        step('Claude: a held write does not block the open chat');
         // Round 35 MAJOR 3 & Round 36 MAJOR 3 / MINOR 1: held pending writes on an unrelated
         // record must never block History read/rename/retry, and each check is deadline-bounded so
         // cleanup always runs in finally.
@@ -6459,6 +6544,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           promoSession.pendingByRecord.delete(promoId);
           releaseLiveWriteGate?.();
         }
+        step('Claude: verifying again saves the full reply');
         await evalVoid(
           promoSession.contents,
           `(() => {
@@ -6476,6 +6562,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         );
         const readFullPromo = await dispatch('read', { id: promoId });
         assert.equal(readFullPromo.messages[1]?.content, 'First half of reply and second half');
+        step('Claude: a held write on another chat does not block this one');
         // Round 36 MAJOR 3 path A: holding a write on inactive chat A in the same guest must not
         // block active-record History read or rename on chat B.
         await evalVoid(
@@ -6521,6 +6608,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           promoSession.pendingByRecord.delete(promoId);
           releaseInactiveWriteGate?.();
         }
+        step('Claude and Mistral: an unsent prompt survives the login page');
         // Round 23 Finding 1: same-host sign-in redirects (/login on Claude & Mistral) must also
         // preserve unacknowledged prompts across sign-in and back to the provider.
         for (const [sameHostProvider, loginUrl, returnUrl] of [
@@ -6555,6 +6643,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
             `returning from ${sameHostProvider} /login keeps recoverable prompt available`,
           );
         }
+        step('Claude: an earlier identical turn does not clear recovery');
         // Round 23 Finding 2: repeating an earlier prompt in an existing conversation and
         // redirecting to sign-in before the repeat echoes must keep Edit message visible on return.
         await dispatch('new', { provider: CLAUDE_ID });
@@ -6611,6 +6700,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           'Repeat prompt',
           'earlier identical turn must not clear unsent repeat recovery after sign-in',
         );
+        step('ChatGPT: a resumed chat recovers its question after sign-in');
         // A sign-in redirect must recover the question independently of saved text.
         const resumedArchiveId = tempId;
         for (const delivered of [false, true]) {
@@ -6700,6 +6790,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
             1,
           );
         }
+        step('ChatGPT: sign-in navigation during a read releases the read');
         // Round 22, 23 & 28 MINOR: navigating to an auth origin while the provider renderer is
         // blocked during an active flush must release the flush early via did-start-navigation (< 950ms).
         await dispatch('new', { provider: CHATGPT_ID });
@@ -6748,6 +6839,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           () => current()?.contents.getURL().startsWith('https://auth.openai.com/') === true,
           'auth redirect finishes after mid-flush read release',
         );
+        step('Mistral: a resumed chat keeps its record across login');
         // Round 24 Finding 1: Mistral resumed Temporary Chat completing one follow-up then hitting
         // /login before the next prompt echoes must keep the same archive ID when resent.
         await dispatch('new', { provider: MISTRAL_ID });
@@ -6859,6 +6951,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         );
         await current()?.pending;
         assert.equal((await archive.get(mistralResumedId)).messages.length, 6);
+        step('Claude: login redirects through Google to the emailed link');
         // Round 24 Findings 2, 3, 4 & Round 25 Finding 1: HTTP 302 from /login -> Google OAuth
         // and /sso -> Google OAuth with prompt=select_account must not be cancelled.
         await dispatch('new', { provider: CLAUDE_ID });
@@ -6944,6 +7037,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
             state().current?.deliveryIssue === '',
           'delivered follow-up in returning transcript clears auth recovery Edit message',
         );
+        step('Claude: a cancelled navigation restores verification');
         // Round 26 Finding 2 & MINOR 4: direct /sso 302 from a fresh verified Claude chat reaches
         // Google OAuth, and a cancelled navigation leaving the original document active restores
         // verification so switching chats succeeds without manual Check private mode.
@@ -6991,6 +7085,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           () => Boolean(state().current?.verified && state().current?.count === 0),
           'switching chats succeeds immediately after a cancelled navigation',
         );
+        step('Claude: History can be read during single sign-on');
         const directSsoSession = current();
         assert.ok(directSsoSession);
         // Round 27 Finding 1: opening a saved History chat while Claude's /sso -> Google OAuth
@@ -7009,6 +7104,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
               .startsWith('https://accounts.google.com/o/oauth2/v2/auth') === true,
           'pending /sso 302 reaches Google OAuth account chooser even when History is read mid-navigation',
         );
+        step('ChatGPT: a background session request does not lock the composer');
         // Round 28 Finding 1: a background fetch('/api/auth/session') while unverified must not
         // set signInNavigation or block re-verification once the private indicator returns.
         await dispatch('new', { provider: CHATGPT_ID });
@@ -7044,6 +7140,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           () => Boolean(state().current?.verified),
           'background /api/auth/session fetch does not lock composer after private mode returns',
         );
+        step('Claude: a check during reload into single sign-on does not hang');
         // Round 29 Finding 1: clicking Check private mode while a reload is pending must not
         // restore verified from the outgoing document or block a subsequent /sso -> Google redirect.
         await dispatch('new', { provider: CLAUDE_ID });
@@ -7067,6 +7164,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
             state().current?.loading === false,
           'Check private mode during pending reload does not block /sso -> Google OAuth or leave loading stuck',
         );
+        step('Claude: slow navigation does not hold up reading');
         // Round 30 Finding 1 & Round 31 Finding 1 / MINOR 2:
         // 1) A slow top-level provider navigation must keep History reads responsive WHILE the
         //    navigation is still pending.
@@ -7138,6 +7236,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           'switching chats refuses to silently discard unsaved reply text during pending navigation',
         );
         await slowLoad;
+        step('Claude: same-site navigation during a read releases the read');
         // Round 31 MINOR 2: a same-origin navigation starting while a read flush is already active
         // on a stalled renderer must release the flush early via did-start-navigation (< 950ms).
         await until(
@@ -7186,6 +7285,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           `expected same-origin navigation to release active read flush before 1200ms timeout (took ${String(sameOriginElapsedMs)}ms)`,
         );
         await sameOriginNav;
+        step('Claude: navigation that starts while closing is refused');
         // Round 32: reverse-order race — when a same-origin navigation starts WHILE a close flush
         // is already waiting for the renderer, switching chats must not succeed and drop an unsaved
         // reply ending, even if the navigation later commits to a different route during retries.
@@ -7243,6 +7343,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           () => Boolean(state().current?.verified),
           'reverse-order nav settles before fast-commit close-flush check',
         );
+        step('Claude: a fast page commit while closing is refused');
         // Round 33: fast-commit race — when a same-origin navigation commits BEFORE the outgoing
         // renderer replies to providerFlush, did-navigate replaces target.record and resets
         // verification flags before onNavigate runs; switching chats must still reject.
@@ -7294,6 +7395,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           () => Boolean(state().current?.verified),
           'fast-commit nav settles before Round 34 close-flush guard checks',
         );
+        step('Claude: an address change between save attempts is refused');
         // Round 34 MAJOR 1: switching routes during the 150ms retry delay while a follow-up prompt
         // is still pending delivery must reject the close flush AND preserve the prompt for recovery.
         const retryGapSession = current();
@@ -7374,6 +7476,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           'Pending follow-up before route switch',
           'recovered prompt stays available across a second non-auth route switch',
         );
+        step('Claude: the login page between save attempts keeps the close guard');
         // Round 35 MAJOR 1: a sign-in redirect during a close flush retry delay must NOT discard
         // a known unsaved reply, and must keep the close failure pending across /login until the
         // original record is saved.
@@ -7476,6 +7579,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           'saving the updated reply clears the pending close guard',
         );
         await current()?.pending;
+        step('Claude: committed single sign-on between save attempts keeps the guard');
         // Round 36 MAJOR 1: a committed same-host /sso redirect during the retry delay must also
         // engage unsavedCloseGuard and block a second close attempt on /sso.
         await evalVoid(
@@ -7540,6 +7644,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           'saving the updated reply after /sso clears unsavedCloseGuard',
         );
         await current()?.pending;
+        step('Claude: single sign-on while saves drain keeps the guard');
         // Round 37 MAJOR 1 & MAJOR 4: /sso committing DURING the initial save drain must engage
         // unsavedCloseGuard, and returning with a SHORTER final replacement must clear it.
         const drainSsoSession = current();
@@ -7607,6 +7712,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           'shorter final reply saves durably and clears unsavedCloseGuard',
         );
         await current()?.pending;
+        step('Claude: pending single sign-on keeps the guard until a save');
         // Round 38 MAJOR 2 & MINOR 6: a dirty chat with a delayed /sso navigation ALREADY pending
         // when New Chat starts must still protect the committed provider document, and a
         // formatting-only save (same words + new formatting) must clear unsavedCloseGuard.
@@ -7674,6 +7780,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           'formatting-only durable save clears unsavedCloseGuard',
         );
         await current()?.pending;
+        step('Claude: single sign-on interrupting the first check refuses to close');
         // Round 39 MAJOR 2: delaying the first flush response on a dirty Claude document and
         // starting /sso while the check is outstanding must keep the unsaved reply protected.
         await evalVoid(
@@ -7731,6 +7838,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           'saves clean reply before Round 39 MAJOR 3 clean-drain /sso test',
         );
         await current()?.pending;
+        step('Claude: a clean chat closes during single sign-on');
         // Round 39 MAJOR 3: a confirmed-clean chat whose drain is held open while /sso commits
         // must close cleanly without installing a false unsavedCloseGuard.
         let releaseCleanSsoGate: (() => void) | undefined;
@@ -7759,6 +7867,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           () => Boolean(state().current?.verified && state().current?.provider === CLAUDE_ID),
           'clean chat leaves normally when /sso commits during initial save drain',
         );
+        step('Claude: reused and missing reply identifiers');
         // Round 39 MAJOR 5 & MINOR: full desktop IPC test for repeated-reply acceptance,
         // reused/positional key rejection, and prompt virtualization retention.
         const repeatReplySession = current();
@@ -7876,6 +7985,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           (await archive.get(repeatFId)).messages[1]?.content,
           'Exact shared answer from E — finalized after scroll',
         );
+        step('Claude: reading one chat while another is unsaved');
         // Re-open the previous chat ID for the Round 37 MAJOR 3 read-switch check.
         const readSwitchId = repeatFId;
         // Round 37 MAJOR 3: History read for chat A whose write is pending must not fail if the
@@ -7940,6 +8050,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           () => Boolean(state().current?.verified),
           'restores verification before Round 37 archive-limit check',
         );
+        step('Claude: a reply past the size limit shows one error and keeps the saved copy');
         // Round 37 MAJOR 2: growing a reply past the 2 MB archive limit must keep the committed
         // archive intact, allow History read, and offer explicit discard when starting New Chat.
         const overflowChatId = state().current?.id;
@@ -7984,6 +8095,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           'Chat B partial — unsaved dirty ending',
           'History read returns intact committed transcript after 2 MB overflow',
         );
+        step('Claude: declining to delete keeps the chat');
         const originalMessageBoxDescriptor = Object.getOwnPropertyDescriptor(
           dialog,
           'showMessageBox',
@@ -8012,6 +8124,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
             (await archive.get(overflowChatId)).messages,
             committedBeforeOverflow.messages,
           );
+          step('Claude: past the size limit while unverified or partly hidden');
           // Round 38 MAJOR 3: losing private verification after 2 MB overflow must still allow
           // History read and offer the overflow discard dialog on New Chat.
           await evalVoid(
@@ -8072,6 +8185,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           );
           assert.equal(dialogCallCount, 1, 'discard dialog was offered for virtualized overflow');
           assert.equal(state().current?.id, overflowChatId);
+          step('Claude: a held or failing recovery write');
           // Round 39 MAJOR 4a: a held short recovery write must NOT clear a newer overflow that
           // occurred before the older recovery write completed.
           const originalArchiveSave = archive.save.bind(archive);
@@ -8154,6 +8268,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
             releaseHeldRecoverySave?.();
             archive.save = originalArchiveSave;
           }
+          step('Claude to ChatGPT: follow-up after recovery, and discarding on reload');
           await current()?.pending;
           await dispatch('send', { id: overflowChatId, text: 'Small follow-up after recovery' });
           await until(
@@ -8213,6 +8328,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
             () => Boolean(state().current?.verified && state().current?.provider === CHATGPT_ID),
             'confirming discard of unsaved overflow opens ChatGPT cleanly',
           );
+          step('ChatGPT: grouped reply fragments past the size limit');
           // Round 38 MAJOR 1: rejecting an oversized grouped ChatGPT reply must NOT splice
           // previously committed streamed fragments out of memory.
           const gptOverflowSession = current();
@@ -8290,6 +8406,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
             Object.defineProperty(dialog, 'showMessageBox', originalMessageBoxDescriptor);
           }
         }
+        step('Claude: switching while saves drain is refused');
         const postOverflowSession = current();
         assert.ok(postOverflowSession);
         // Round 34 MINOR 1a: deterministic pending-save drain guard — switching routes while
@@ -8338,6 +8455,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           'route switch during drainPendingSaves rejects close flush',
         );
         assert.equal(state().current?.provider, CLAUDE_ID);
+        step('Claude: an in-page address change while closing is refused');
         // Round 34 MINOR 1b: deterministic in-page route change while activeFlush is active.
         await evalVoid(
           drainGuardSession.contents,
@@ -8388,6 +8506,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
           () => current()?.nativeKey === '66666666-7777-4888-8999-aaaaaaaaaaaa',
           'in-page route change finishes before reload-through-SSO check',
         );
+        step('Claude: reloading through single sign-on keeps the record');
         // Round 30 Finding 2: reloading a verified persistent Claude conversation through SSO and
         // returning to the same native chat URL must keep the original archive ID instead of splitting.
         await dispatch('new', { provider: CLAUDE_ID });
@@ -8435,6 +8554,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
         );
       }
     }
+    step(`${provider}: a long chat with virtualised turns`);
     await dispatch('new', { provider });
     await until(
       () =>
@@ -8601,6 +8721,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     );
   }
 
+  step('ChatGPT: a delayed send keeps the next draft and shows waiting');
   await dispatch('new', { provider: CHATGPT_ID });
   await until(
     () => Boolean(state().current?.verified && state().current?.composerReady),
@@ -8630,6 +8751,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     async () => (await readProgress()).elapsed !== pendingClock,
     'shared timer advances before the provider echo',
   );
+  step('ChatGPT: reduced motion stops the waiting animation');
   shellContents.debugger.attach('1.3');
   try {
     for (const [preference, animation] of [
@@ -8679,6 +8801,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   } finally {
     shellContents.debugger.detach();
   }
+  step('ChatGPT: a missing echo can be edited until it arrives');
   await until(
     () =>
       evalBool(
@@ -8700,6 +8823,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     await evalString(shellContents, 'document.querySelector("#chat-draft").value'),
     'My next message',
   );
+  step('ChatGPT: the kept draft sends');
   await evalVoid(delayed, 'window.fixtureDelay = 50');
   await until(
     async () =>
@@ -8717,6 +8841,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       ),
     'send the preserved draft when the delayed reply finishes',
   );
+  step('ChatGPT: two interactive results in one chat');
   await until(
     () => state().current?.count === 4 && Boolean(state().current?.liveKeys[3]),
     'second send with inline widget present',
@@ -8778,6 +8903,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       `${errorMessage(error)} ${JSON.stringify({ slots, keys: state().current?.liveKeys, active: current()?.resultKey, panel: current()?.panel })}`,
     );
   });
+  step('ChatGPT: a tall result, wheel scrolling and reading position');
   await editInlineResult(
     delayed,
     until,
@@ -8868,6 +8994,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     shellContents.debugger.detach();
   }
   assert.equal(await evalNumber(delayed, 'scrollY'), 0);
+  step('ChatGPT: a long embedded document has one scrollbar');
   await editInlineResult(
     delayed,
     until,
@@ -8889,6 +9016,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
       ),
     'the transcript accommodates a long embedded document without a second scrollbar',
   );
+  step('ChatGPT: an inline result matches light and dark');
   const modeBeforeTest: AppearanceMode = nativeTheme.themeSource;
   try {
     for (const mode of ['light', 'dark'] as const) {
@@ -8917,6 +9045,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   } finally {
     await dispatch('appearance', { mode: modeBeforeTest });
   }
+  step('ChatGPT: a streaming reply does not move the reader');
   await evalVoid(
     shellContents,
     "document.querySelector('.chat-scroll').scrollTop = document.querySelector('.chat-scroll').scrollHeight",
@@ -8957,8 +9086,11 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     readingPosition,
     'streaming leaves the reader near the end in place',
   );
+  step('ChatGPT: choices and tables paint while scrolling');
   await checkInteractiveReply(delayed, shellContents, state);
+  step('ChatGPT: results at phone sizes');
   await checkWidgetHandoff(delayed, shellContents, until, path.join(output, 'phone-resolution'));
+  step('ChatGPT: a changed account asks to send again');
   await evalVoid(delayed, 'window.fixtureAccountChanged = true');
   await enterDraft('Account change test');
   await until(
@@ -9007,6 +9139,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   results.push(
     'Delayed delivery preserves the next draft and reconciles the late echo. Only the logo circle moves, and reduced motion stops it. Multiple widgets switch inline and clip to the transcript.',
   );
+  step('ChatGPT: switching views keeps the scroll position');
   // Dedicated Original <-> Unified toggle verification: scroll restoration, live message
   // capture while in Original view, toggling during generation, and switching from result panel.
   await evalVoid(shellContents, "document.querySelector('.chat-scroll').scrollTop = 180");
@@ -9022,6 +9155,7 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
     scrollBeforeOriginal,
     'returning from Original view restores the Unified scroll position',
   );
+  step('Claude: sending from Original view');
   await dispatch('new', { provider: CLAUDE_ID });
   await until(
     () => state().current?.provider === CLAUDE_ID && Boolean(state().current?.verified),
@@ -9088,16 +9222,19 @@ export async function runSmoke(context: SmokeContext): Promise<void> {
   results.push(
     'The Unified/Original toggle switches cleanly between the unified chat UI and the unmodified provider webpage while preserving drafts, scroll position, privacy guards, and local archiving.',
   );
+  step('Settings page renders');
   await dispatch('screen', { screen: 'privacy' });
   await until(
     () => evalBool(shellContents, 'Boolean(document.querySelector(".privacy-page"))'),
     'privacy screen',
   );
   await capture('privacy.png');
+  step('An unsaved reply asks before switching, closing or quitting');
   await checkSaveRecovery(context);
   results.push(
     'An unsettled reply prompts before switching, closing or quitting. Staying keeps the chat open and discarding preserves saved text.',
   );
+  step('The window stayed hidden and the app logged no errors');
   if (hiddenCheck) assert.ok(!win.isVisible() && !win.isFocused());
   assert.deepEqual(shellErrors, []);
   results.push(
