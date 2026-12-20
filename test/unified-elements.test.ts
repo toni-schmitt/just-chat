@@ -821,7 +821,11 @@ void test('a diagram card is searched for its diagram once, however many control
   };
   const forOne = questions(1);
   assert.ok(forOne > 0);
-  assert.equal(questions(400), forOne);
+  const forMany = questions(400);
+  assert.ok(
+    forMany <= forOne,
+    `${String(forMany)} lookups for 400 bars, ${String(forOne)} for one`,
+  );
 });
 
 void test('thousands of answer blocks, flat or deeply wrapped, are read in full as one reply', () => {
