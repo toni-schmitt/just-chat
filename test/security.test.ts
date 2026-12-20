@@ -503,3 +503,15 @@ void test('the lockfile and the manifest require the same Node version', async (
     .parse(await read('package-lock.json'));
   assert.equal(lock.packages[''].engines.node, manifest.engines.node);
 });
+
+void test('the required Node version can run the TypeScript scripts directly', async () => {
+  const manifest = enginesSchema.parse(
+    JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')),
+  );
+  // Node runs .ts files without a flag from 22.18 on. The build, launch and
+  // packaging scripts and the tests rely on that.
+  const floor = /^>=(\d+)\.(\d+)\.\d+$/.exec(manifest.engines.node);
+  assert.ok(floor, `engines.node is a single lower bound: ${manifest.engines.node}`);
+  const [major, minor] = [Number(floor[1]), Number(floor[2])];
+  assert.ok(major > 22 || (major === 22 && minor >= 18), manifest.engines.node);
+});
