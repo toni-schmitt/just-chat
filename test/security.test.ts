@@ -510,7 +510,7 @@ void test('the required Node version can run the TypeScript scripts directly', a
   );
   // Node runs .ts files without a flag from 22.18 on. The build, launch and
   // packaging scripts and the tests rely on that.
-  const floor = /^>=(\d+)\.(\d+)\.\d+$/.exec(manifest.engines.node);
+  const floor = /^>=(\d+)\.(\d+)(?:\.\d+)?$/.exec(manifest.engines.node);
   assert.ok(floor, `engines.node is a single lower bound: ${manifest.engines.node}`);
   const [major, minor] = [Number(floor[1]), Number(floor[2])];
   assert.ok(major > 22 || (major === 22 && minor >= 18), manifest.engines.node);
