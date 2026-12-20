@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { app, ipcMain, webContents, type WebContents } from 'electron';
 import { z } from 'zod';
 import { type LiveSession, type SmokeContext } from '../src/desktop/test-hooks.ts';
+import { isProviderURL, providerFor } from '../src/shared/providers.ts';
 import {
   historyActionArgsSchema,
   IPC_CHANNELS,
@@ -57,13 +58,24 @@ export function watchPageSettings(): () => void {
   };
 }
 
-// The provider channels must act only on messages from the open provider page.
-// Each message is valid, so only the check of its sender can keep it from taking effect.
+// The provider channels must act only on messages from the main frame of the
+// open provider page. Each message is valid and each handler applies a message
+// before it returns, so only the check of its sender can keep it from taking effect.
 export function checkForgedProviderMessages(
   session: LiveSession,
   { shellContents, state }: Pick<SmokeContext, 'shellContents' | 'state'>,
 ): void {
-  const forged = { sender: shellContents, senderFrame: shellContents.mainFrame };
+  const address = { url: session.contents.mainFrame.url };
+  assert.ok(isProviderURL(providerFor(session.record.provider), address.url));
+  // The last two fail one check each: who sent the message, and from which frame.
+  const senders: readonly (readonly [string, object])[] = [
+    ['another page', { sender: shellContents, senderFrame: shellContents.mainFrame }],
+    [
+      'another page at the provider’s address',
+      { sender: { mainFrame: address }, senderFrame: address },
+    ],
+    ['a frame inside the provider page', { sender: session.contents, senderFrame: address }],
+  ];
   const read = () => ({
     verified: session.verified,
     evidence: session.evidence,
@@ -88,21 +100,40 @@ export function checkForgedProviderMessages(
   ];
   for (const [channel, payload] of messages) {
     assert.ok(ipcMain.listenerCount(channel) > 0, channel);
-    ipcMain.emit(channel, forged, payload);
-    assert.deepEqual(read(), before, `${channel} ignores a message from another page`);
+    for (const [sender, forged] of senders) {
+      ipcMain.emit(channel, forged, payload);
+      assert.deepEqual(read(), before, `${channel} ignores a message from ${sender}`);
+    }
   }
 }
 
-// History must act only on messages from its own panel.
+// History must act only on messages from the main frame of its own panel.
+// Closing is applied before the handler returns.
 export function checkForgedHistoryMessage({
   shellContents,
   historyView,
 }: Pick<SmokeContext, 'shellContents' | 'historyView'>): void {
   assert.ok(ipcMain.listenerCount(IPC_CHANNELS.appHistoryAction) > 0);
-  ipcMain.emit(
-    IPC_CHANNELS.appHistoryAction,
-    { sender: shellContents, senderFrame: shellContents.mainFrame },
-    ...historyActionArgsSchema.parse(['close', undefined]),
-  );
-  assert.equal(historyView()?.getVisible(), true, 'History ignores a message from another page');
+  const panel = historyView()?.webContents;
+  assert.ok(panel && historyView()?.getVisible());
+  // The last two fail one check each: who sent the message, and from which frame.
+  const senders: readonly (readonly [string, object])[] = [
+    ['another page', { sender: shellContents, senderFrame: shellContents.mainFrame }],
+    [
+      'another page that names History’s frame',
+      { sender: shellContents, senderFrame: panel.mainFrame },
+    ],
+    [
+      'another frame of the History panel',
+      { sender: panel, senderFrame: { url: panel.mainFrame.url } },
+    ],
+  ];
+  for (const [sender, forged] of senders) {
+    ipcMain.emit(
+      IPC_CHANNELS.appHistoryAction,
+      forged,
+      ...historyActionArgsSchema.parse(['close', undefined]),
+    );
+    assert.equal(historyView()?.getVisible(), true, `History ignores a message from ${sender}`);
+  }
 }
