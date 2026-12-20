@@ -1,18 +1,17 @@
 import { type TestContext } from 'node:test';
 
-// Lets code under test wait without the test waiting. Timers and Date.now()
-// advance together, 20 ms on each turn of the event loop, so polling loops and
-// deadlines run in the same order as in real time and finish at once.
+// Lets the code under test wait without the test waiting. The clock is virtual
+// and moves on whenever the code under test has nothing left to do. A test that
+// waits for something that never happens is ended by the test runner's timeout.
 export function virtualTime(t: TestContext): void {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
-  let running = true;
+  let next: NodeJS.Immediate | undefined;
   const advance = (): void => {
-    if (!running) return;
     t.mock.timers.tick(20);
-    setImmediate(advance);
+    next = setImmediate(advance);
   };
-  setImmediate(advance);
+  next = setImmediate(advance);
   t.after(() => {
-    running = false;
+    clearImmediate(next);
   });
 }
