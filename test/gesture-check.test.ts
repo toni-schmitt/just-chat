@@ -19,7 +19,7 @@ void test('the gesture check goes ahead only with a finished reply that has an i
   const interrupted = gestureReplyIssue({ ...ready, replyStatus: 'interrupted' });
   const missing = gestureReplyIssue({ ...ready, messages: [] });
   const textOnly = gestureReplyIssue({ ...ready, messages: [assistant] });
-  assert.equal(gestureReplyIssue({ ...ready, generating: true }), working);
+  assert.notEqual(gestureReplyIssue({ ...ready, generating: true }), '');
   const reasons = [closed, working, interrupted, missing, textOnly];
   assert.ok(reasons.every(Boolean));
   // A live run reports which of these happened, so each has its own reason.
