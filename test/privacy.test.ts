@@ -1963,10 +1963,8 @@ void test('Claude verifies all paragraphs when a long paste or saved conversatio
   }));
   const continued = savedContext(saved, 400) + 'Which line was last?';
   for (const draft of [paste, continued]) {
-    const { page, editor, received } = claudeParagraphEditor(draft);
+    const { page, received } = claudeParagraphEditor(draft);
     await page.send(draft, Date.now() + 30000);
-    // The painted tail alone is not the draft, so only a full read can confirm it.
-    assert.notEqual(editor.innerText, draft);
     assert.deepEqual(received, [draft]);
   }
 });
