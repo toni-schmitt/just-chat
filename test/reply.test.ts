@@ -262,7 +262,9 @@ void test('stopping before the first line cannot complete the previous answer or
 void test('Stop pressed after the last line keeps the reply stopped and sends no notification', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const provider of PROVIDER_IDS) {
-    const reply = new Reply(provider, () => assert.fail(provider));
+    const reply = new Reply(provider, notify => {
+      assert.equal(notify, false, provider);
+    });
     reply.begin(question.content);
     reply.observe(writing);
     reply.snapshot([], [question, answer('Partial')]);
