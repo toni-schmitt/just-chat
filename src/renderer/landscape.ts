@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { dockIcon } from './dock-icon.ts';
 import { landscapeArt, thumbnail } from './landscape-art.ts';
 import { paintingBackground } from './painting/background.ts';
 
@@ -107,6 +108,8 @@ export function setupLandscape(workspace: HTMLElement, report: (text: string) =>
   const body = document.body;
   const showArt = landscapeArt(body);
   const paint = paintingBackground();
+  const updateDock = dockIcon();
+  const dark = matchMedia('(prefers-color-scheme: dark)');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   type View = 'open' | 'reading' | 'covered';
   let view: View = 'covered';
@@ -163,6 +166,13 @@ export function setupLandscape(workspace: HTMLElement, report: (text: string) =>
   function sync() {
     const scene = preferences.scene === 'photo' && !photo ? 'lake' : preferences.scene;
     void showArt(scene, preferences.style);
+    updateDock(
+      scene,
+      preferences.style,
+      dark.matches,
+      preferences.motion && !reduced.matches,
+      photo,
+    );
     if (photo) {
       if (scene !== 'photo') photo.remove();
       else if (!photo.isConnected) body.prepend(photo);
@@ -201,9 +211,8 @@ export function setupLandscape(workspace: HTMLElement, report: (text: string) =>
 
   if (preferences.scene === 'photo') loadPhoto();
   sync();
-  reduced.addEventListener('change', () => {
-    sync();
-  });
+  reduced.addEventListener('change', sync);
+  dark.addEventListener('change', sync);
   workspace.addEventListener('click', event => {
     if (!(event.target instanceof Element)) return;
     const button = event.target.closest('button');

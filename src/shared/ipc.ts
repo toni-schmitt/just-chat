@@ -22,6 +22,7 @@ export const IPC_CHANNELS = {
   // Shell <-> Main
   appAction: 'app:action',
   appState: 'app:state',
+  appDockIcon: 'app:dock-icon',
   appMountProvider: 'app:mount-provider',
   appUnmountProvider: 'app:unmount-provider',
   appWidgetLayout: 'app:widget-layout',
@@ -380,6 +381,23 @@ export interface RendererEventPayloads {
 }
 
 export type VoidRendererEventChannel = typeof IPC_CHANNELS.appUnmountProvider;
+
+export const dockPhotoSize = 256;
+export const dockLandscapeSchema = z.strictObject({
+  scene: z.enum(['lake', 'meadow', 'coast']),
+  style: z.enum(['normal', 'painting']),
+  theme: z.enum(['sunrise', 'dusk']),
+  motion: z.boolean(),
+});
+export const dockIconSchema = z.discriminatedUnion('scene', [
+  dockLandscapeSchema,
+  z.strictObject({
+    scene: z.literal('photo'),
+    pixels: z.instanceof(Uint8Array).refine(data => data.byteLength === dockPhotoSize ** 2 * 4),
+    motion: z.boolean(),
+  }),
+]);
+export type DockIcon = z.infer<typeof dockIconSchema>;
 
 export const providerBoundsArgsSchema = z.tuple([z.string().min(1), boundsSchema]);
 const widgetKeySchema = z.string().min(1).max(256);
@@ -836,6 +854,7 @@ export interface JustChatBridge {
   readonly invoke: JustChatInvoke;
   readonly subscribe: (callback: (state: ShellState) => void) => () => void;
   readonly platform: string;
+  readonly setDockIcon: (icon: DockIcon) => void;
   readonly onMountProvider: (callback: (payload: MountProviderPayload) => void) => () => void;
   readonly onUnmountProvider: (callback: () => void) => () => void;
   readonly onWidgetLayout: (callback: (payload: WidgetLayoutEventPayload) => void) => () => void;

@@ -43,6 +43,9 @@ const bridge: JustChatBridge = {
   invoke,
   subscribe: callback => subscribe(IPC_CHANNELS.appState, callback),
   platform: process.platform,
+  setDockIcon: icon => {
+    ipcRenderer.send(IPC_CHANNELS.appDockIcon, icon);
+  },
   onMountProvider: callback => subscribe(IPC_CHANNELS.appMountProvider, callback),
   onUnmountProvider: callback => subscribeVoid(IPC_CHANNELS.appUnmountProvider, callback),
   onWidgetLayout: callback => subscribe(IPC_CHANNELS.appWidgetLayout, callback),

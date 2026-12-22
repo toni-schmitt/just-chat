@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { type WebContents } from 'electron';
+import { dockIconSchema, dockPhotoSize, IPC_CHANNELS, type DockIcon } from '../src/shared/ipc.ts';
 import { evalBool, evalString, evalVoid } from './eval-helpers.ts';
 import { type UntilFn } from './inline-result.ts';
 
@@ -46,8 +47,57 @@ export async function checkWelcomeWhileDecoding(shell: WebContents, until: Until
   }
 }
 
+interface DockSelection {
+  icon: DockIcon | undefined;
+}
+
 export async function checkLandscapes(shell: WebContents, until: UntilFn): Promise<void> {
+  // The hidden run leaves the system Dock alone. Observe the actual selection
+  // sent by the shell through the sandboxed preload, including after reloads.
+  const dock: DockSelection = { icon: undefined };
+  const receive = (_event: unknown, payload: unknown) => {
+    dock.icon = dockIconSchema.safeParse(payload).data;
+  };
+  shell.ipc.on(IPC_CHANNELS.appDockIcon, receive);
+  try {
+    await checkBackgrounds(shell, until, dock);
+  } finally {
+    shell.ipc.removeListener(IPC_CHANNELS.appDockIcon, receive);
+  }
+}
+
+async function checkBackgrounds(shell: WebContents, until: UntilFn, dock: DockSelection) {
+  const checkDock = async (
+    scene: 'lake' | 'meadow' | 'coast',
+    theme: string,
+    motion: boolean,
+    style = 'painting',
+  ) => {
+    if (process.platform !== 'darwin') return;
+    await until(
+      () =>
+        dock.icon?.scene === scene &&
+        dock.icon.style === style &&
+        dock.icon.theme === theme &&
+        dock.icon.motion === motion,
+      `Dock follows ${style} ${scene} at ${theme} with ${motion ? 'motion' : 'a still'}`,
+    );
+  };
+  async function checkPhoto() {
+    if (process.platform !== 'darwin') return;
+    await until(() => dock.icon?.scene === 'photo', 'Dock receives the cropped photo');
+    const icon = dock.icon;
+    assert.ok(icon?.scene === 'photo');
+    // Both sides of the square must come from the green center, even after
+    // the original panorama has been resized and encoded as lossy WebP.
+    for (const x of [dockPhotoSize / 8, (dockPhotoSize * 7) / 8]) {
+      const offset = (dockPhotoSize ** 2 / 2 + x) * 4;
+      const [red = 255, green = 0, blue = 255, alpha] = icon.pixels.subarray(offset, offset + 4);
+      assert.ok(red < 50 && green > 200 && blue < 50 && alpha === 255, 'centered Dock photo');
+    }
+  }
   async function reload() {
+    dock.icon = undefined;
     await reloadPage(shell);
     await until(() => visible('.scene-options'), 'background settings after reload');
   }
@@ -182,7 +232,7 @@ export async function checkLandscapes(shell: WebContents, until: UntilFn): Promi
       ['light', 'sunrise'],
     ] as const) {
       await media(mode);
-      for (const scene of ['lake', 'meadow', 'coast']) {
+      for (const scene of ['lake', 'meadow', 'coast'] as const) {
         await click(`button[data-scene=${scene}]`);
         await until(
           () =>
@@ -200,6 +250,7 @@ export async function checkLandscapes(shell: WebContents, until: UntilFn): Promi
           `Normal ${scene} and thumbnail at ${light} use a single static landscape`,
         );
         await checkAlternate(scene, light, 'normal');
+        await checkDock(scene, light, true, 'normal');
       }
     }
     // Cover a newly selected scene before its first animation frame. A
@@ -293,19 +344,24 @@ export async function checkLandscapes(shell: WebContents, until: UntilFn): Promi
       'system reduced motion',
     );
     await stillPainting('meadow', 'sunrise');
+    await checkDock('meadow', 'sunrise', false);
     await media('dark', 'reduce');
     await stillPainting('meadow', 'dusk');
+    await checkDock('meadow', 'dusk', false);
     await media('dark');
     await until(
       () => evalBool(shell, `document.querySelector('#painting-motion:enabled:checked')!==null`),
       'restored motion preference',
     );
     await painting('meadow', 'dusk');
+    await checkDock('meadow', 'dusk', true);
     const resumed = await sample();
     await until(async () => (await sample()) !== resumed, 'resumed motion');
     await click('#painting-motion');
+    await checkDock('meadow', 'dusk', false);
     await reload();
     await stillPainting('meadow', 'dusk');
+    await checkDock('meadow', 'dusk', false);
     assert.ok(
       await evalBool(
         shell,
@@ -327,6 +383,7 @@ export async function checkLandscapes(shell: WebContents, until: UntilFn): Promi
     await stillPainting('coast', 'dusk');
     await click('#painting-motion');
     await painting('coast', 'dusk');
+    await checkDock('coast', 'dusk', true);
   } finally {
     shell.debugger.detach();
   }
@@ -339,6 +396,11 @@ export async function checkLandscapes(shell: WebContents, until: UntilFn): Promi
       const canvas = document.createElement('canvas');
       canvas.width = 3000;
       canvas.height = 300;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ff0000';
+      ctx.fillRect(0, 0, 3000, 300);
+      ctx.fillStyle = '#00ff00';
+      ctx.fillRect(1350, 0, 300, 300);
       const source = await new Promise(resolve => canvas.toBlob(resolve));
       const files = new DataTransfer();
       files.items.add(new File([source], 'landscape.png', { type: 'image/png' }));
@@ -350,8 +412,10 @@ export async function checkLandscapes(shell: WebContents, until: UntilFn): Promi
   await importPhoto();
   await until(() => visible('.photo-remove'), 'imported the local photo');
   assert.ok(!(await visible('.painting')));
+  await checkPhoto();
   await reload();
   await until(() => visible('.photo-remove'), 'photo settings after reload');
+  await checkPhoto();
   assert.ok(
     await evalBool(
       shell,
@@ -401,6 +465,7 @@ export async function checkLandscapes(shell: WebContents, until: UntilFn): Promi
     // Removing a photo restores the painting even when the host disables motion.
     await media('light', 'reduce');
     await stillPainting('lake', 'sunrise');
+    await checkDock('lake', 'sunrise', false);
     await media('light');
     await painting('lake', 'sunrise');
     await click('input[name=landscape-style][value=normal]');
@@ -413,6 +478,7 @@ export async function checkLandscapes(shell: WebContents, until: UntilFn): Promi
       ['light', 'sunrise', 'Dusk'],
     ] as const) {
       await media(mode);
+      await checkDock('lake', image, true, 'normal');
       await until(
         () =>
           evalBool(
