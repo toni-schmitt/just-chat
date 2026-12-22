@@ -82,6 +82,14 @@ In **Settings**, switch between **Sunrise**, **Dusk**, and your system theme, or
 much of the background shows through in chats. If you choose a photo, Just Chat keeps a
 resized copy on this device.
 
+On macOS, the Dock icon shows your background, including a crop of your photo if you
+choose one. Its ripples move faster during replies. Turn off **Animate paintings** under
+**Painting** to stop the icon moving too.
+
+If you keep Just Chat in the Dock, the icon stays on your last scene when you quit.
+If it switches back to Lake after an upgrade, remove Just Chat from the Dock and drag it
+back from Applications once. Finder always shows Lake.
+
 ## Find a saved chat
 
 Choose **Search History** or press **⌘K** on Mac or **Ctrl+K** on Windows and Linux.

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { type WebContents } from 'electron';
+import { dockIconSchema, IPC_CHANNELS, type DockIcon } from '../src/shared/ipc.ts';
 import { evalBool, evalString, evalVoid } from './eval-helpers.ts';
 import { type UntilFn } from './inline-result.ts';
 
@@ -47,6 +48,29 @@ export async function checkWelcomeWhileDecoding(shell: WebContents, until: Until
 }
 
 export async function checkLandscapes(shell: WebContents, until: UntilFn): Promise<void> {
+  // The hidden run leaves the system Dock alone. Observe the actual selection
+  // sent by the shell through the sandboxed preload, including after reloads.
+  let dock: DockIcon | undefined;
+  const receive = (_event: unknown, payload: unknown) => {
+    dock = dockIconSchema.safeParse(payload).data;
+  };
+  shell.ipc.on(IPC_CHANNELS.appDockIcon, receive);
+  const checkDock = async (
+    scene: 'lake' | 'meadow',
+    theme: string,
+    motion: boolean,
+    style = 'painting',
+  ) => {
+    if (process.platform !== 'darwin') return;
+    await until(
+      () =>
+        dock?.scene === scene &&
+        dock.style === style &&
+        dock.theme === theme &&
+        dock.motion === motion,
+      `Dock follows ${style} ${scene} at ${theme} with ${motion ? 'motion' : 'a still'}`,
+    );
+  };
   async function reload() {
     await reloadPage(shell);
     await until(() => visible('.scene-options'), 'background settings after reload');
@@ -293,19 +317,23 @@ export async function checkLandscapes(shell: WebContents, until: UntilFn): Promi
       'system reduced motion',
     );
     await stillPainting('meadow', 'sunrise');
+    await checkDock('meadow', 'sunrise', false);
     await media('dark', 'reduce');
     await stillPainting('meadow', 'dusk');
+    await checkDock('meadow', 'dusk', false);
     await media('dark');
     await until(
       () => evalBool(shell, `document.querySelector('#painting-motion:enabled:checked')!==null`),
       'restored motion preference',
     );
     await painting('meadow', 'dusk');
+    await checkDock('meadow', 'dusk', true);
     const resumed = await sample();
     await until(async () => (await sample()) !== resumed, 'resumed motion');
     await click('#painting-motion');
     await reload();
     await stillPainting('meadow', 'dusk');
+    await checkDock('meadow', 'dusk', false);
     assert.ok(
       await evalBool(
         shell,
@@ -352,6 +380,9 @@ export async function checkLandscapes(shell: WebContents, until: UntilFn): Promi
   assert.ok(!(await visible('.painting')));
   await reload();
   await until(() => visible('.photo-remove'), 'photo settings after reload');
+  if (process.platform === 'darwin') {
+    await until(() => dock?.scene === 'photo', 'Dock receives the cropped photo');
+  }
   assert.ok(
     await evalBool(
       shell,
@@ -401,6 +432,7 @@ export async function checkLandscapes(shell: WebContents, until: UntilFn): Promi
     // Removing a photo restores the painting even when the host disables motion.
     await media('light', 'reduce');
     await stillPainting('lake', 'sunrise');
+    await checkDock('lake', 'sunrise', false);
     await media('light');
     await painting('lake', 'sunrise');
     await click('input[name=landscape-style][value=normal]');
@@ -413,6 +445,7 @@ export async function checkLandscapes(shell: WebContents, until: UntilFn): Promi
       ['light', 'sunrise', 'Dusk'],
     ] as const) {
       await media(mode);
+      await checkDock('lake', image, true, 'normal');
       await until(
         () =>
           evalBool(
@@ -425,5 +458,6 @@ export async function checkLandscapes(shell: WebContents, until: UntilFn): Promi
     }
   } finally {
     shell.debugger.detach();
+    shell.ipc.removeListener(IPC_CHANNELS.appDockIcon, receive);
   }
 }

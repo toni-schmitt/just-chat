@@ -2,8 +2,9 @@
 
 ## Build from source
 
-On macOS, Windows, or Linux, install Node.js 22.18 or newer. Run these commands from the
-repository root to install dependencies and launch the app.
+On macOS, Windows, or Linux, install Node.js 22.18 or newer. On macOS, install the Xcode
+Command Line Tools for the native Dock components. Run these commands from the repository
+root to install dependencies and launch the app.
 
 ```sh
 npm ci
@@ -30,6 +31,10 @@ Installed builds use these defaults.
 On macOS and Linux, `XDG_DATA_HOME`, `XDG_STATE_HOME`, and `XDG_CONFIG_HOME` override the
 respective base directories.
 
+The installed Mac app saves one 256 × 256 RGBA icon in its macOS preferences so the Dock
+can display it after quit. Changing the background replaces that image. Development runs
+and automated checks leave the saved icon alone.
+
 ## Project layout
 
 Shared contracts and Zod schemas live in `src/shared/`, the Electron main process in
@@ -55,6 +60,25 @@ The exporter uses the bundled painting worker and prints a fresh directory under
 Review the six sunrise and dusk pairs in `cards/` and the six lossless layers in
 `painting/rest/`. Copy those two directories to their matching paths in `assets/stillwater/`.
 Run the desktop checks to verify theme switches and motion settings.
+
+## Refresh the app icon
+
+On a Mac with `cwebp` and `img2webp` installed, run the following after changing the
+landscapes or the logo.
+
+```sh
+npm run build
+env -u ELECTRON_RUN_AS_NODE npx --no-install electron design/export-icons.cjs
+```
+
+The exporter uses the painting worker to capture short loops and the native Dock drawing
+code to render the Lake icon. Review the output under `.local/`, then copy `dock/`,
+`icon.png`, `icon.icns`, and `icon.ico` into `assets/`.
+
+To check persistence, pin a packaged build to the Dock, choose another background, and
+quit. The pinned tile should match the still you see with motion off. Launch it again
+and check that the ripples resume with motion on. Only packaged builds include the
+plug-in that displays the still after quit.
 
 ## Run the checks
 

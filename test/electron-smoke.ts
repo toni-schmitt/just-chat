@@ -4594,7 +4594,7 @@ async function runSteps(context: SmokeContext, step: (name: string) => void): Pr
     'connected providers on Start',
   );
   assert.equal(win.isFullScreen(), false, 'finishing setup preserves windowed mode');
-  step('Backgrounds, photos and chat preferences survive a reload');
+  step('Backgrounds, photos, the Dock icon and chat preferences survive a reload');
   await checkLandscapes(shellContents, until);
   results.push('Backgrounds, photo resizing and removal, and chat preferences survived a reload.');
   step('Start shows the four provider cards');

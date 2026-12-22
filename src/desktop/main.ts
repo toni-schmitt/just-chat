@@ -37,6 +37,7 @@ import {
 } from '../shared/ids.ts';
 import {
   assembleSnapshotPayload,
+  dockIconSchema,
   historyToggleArgsSchema,
   IPC_CHANNELS,
   parseActionRequest,
@@ -117,6 +118,7 @@ import {
   turnOffset,
   validateMessages,
 } from './archive.ts';
+import { createDockIcon } from './dock-icon.ts';
 import { createDownloadedPreview } from './downloaded-preview.ts';
 import { createHistory, type HistoryController } from './history.ts';
 import { HistoryIndex } from './history-index.ts';
@@ -163,6 +165,7 @@ const SEND_WINDOW_MS = 30_000;
 const distRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sourceRoot = path.resolve(distRoot, '..');
 const appIcon = path.join(sourceRoot, 'assets', 'icon.png');
+let dockIcon: ReturnType<typeof createDockIcon>;
 const preloadPath = path.join(distRoot, 'preload', 'preload.cjs');
 const providerPreloadPath = path.join(distRoot, 'preload', 'provider-preload.cjs');
 const widgetScripts = {
@@ -483,7 +486,9 @@ function shellState(): ShellState {
 
 function publish(): void {
   if (win && !win.isDestroyed() && shellContents && !shellContents.isDestroyed()) {
-    shellContents.send(IPC_CHANNELS.appState, shellState());
+    const state = shellState();
+    dockIcon?.setReplying(state.current?.generating ?? false);
+    shellContents.send(IPC_CHANNELS.appState, state);
     history?.update();
   }
 }
@@ -540,6 +545,12 @@ function setVisible(): void {
   target.view.setBounds({ x, y, width: right - x, height: bottom - y });
   target.view.setVisible(true);
 }
+
+ipcMain.on(IPC_CHANNELS.appDockIcon, (event, raw: unknown) => {
+  if (!dockIcon || !isLocalSender(event)) return;
+  const parsed = dockIconSchema.safeParse(raw);
+  if (parsed.success) dockIcon.select(parsed.data);
+});
 
 // Native child views sit above the shell DOM, including dialogs and popovers.
 ipcMain.on(IPC_CHANNELS.appProviderBounds, (event, rawId: unknown, rawBounds: unknown) => {
@@ -5608,8 +5619,9 @@ async function createWindow(): Promise<void> {
 app
   .whenReady()
   .then(async () => {
-    if (!app.isPackaged && !hiddenCheck && process.platform === 'darwin') {
-      app.dock?.setIcon(appIcon);
+    if (process.platform === 'darwin' && !process.argv.some(arg => checks.includes(arg))) {
+      if (!app.isPackaged) app.dock?.setIcon(appIcon);
+      dockIcon = createDockIcon(sourceRoot);
     }
     const [savedSetup, appearance] = await Promise.all([
       readSetup(userData),

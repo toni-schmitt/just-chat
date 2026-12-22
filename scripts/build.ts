@@ -2,6 +2,7 @@ import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promi
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
+import { buildDock } from './dock.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
@@ -113,6 +114,7 @@ const [widgetFrameCode, widgetSizeCode, widgetRelayCode, accountControlCode] = a
     target: 'node22',
     external: ['electron'],
   }),
+  process.platform === 'darwin' ? buildDock(root) : undefined,
 ]);
 
 await Promise.all([
