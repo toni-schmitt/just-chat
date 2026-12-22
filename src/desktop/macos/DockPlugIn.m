@@ -8,6 +8,10 @@
 @end
 
 @implementation JCSceneDockTile
+- (void)dealloc {
+    [NSDistributedNotificationCenter.defaultCenter removeObserver:self];
+}
+
 - (void)setDockTile:(NSDockTile *)tile {
     NSDistributedNotificationCenter *center = NSDistributedNotificationCenter.defaultCenter;
     [center removeObserver:self];

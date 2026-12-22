@@ -19,10 +19,16 @@ static void tilePath(CGContextRef c, CGFloat inset) {
 }
 
 NSData *DrawTile(CGImageRef scene, size_t size, double phase) {
+    if (!scene || !size) return nil;
     NSMutableData *pixels = [NSMutableData dataWithLength:size * size * 4];
     CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!rgb) return nil;
     CGContextRef c = CGBitmapContextCreate(pixels.mutableBytes, size, size, 8, size * 4,
                                          rgb, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    if (!c) {
+        CGColorSpaceRelease(rgb);
+        return nil;
+    }
     CGFloat scale = size / 1024.0;
     CGContextScaleCTM(c, scale, scale);
     CGContextSaveGState(c);
