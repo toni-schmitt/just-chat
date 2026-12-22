@@ -118,7 +118,7 @@ import {
   turnOffset,
   validateMessages,
 } from './archive.ts';
-import { createDockIcon } from './dock-icon.ts';
+import { checkDockPackage, createDockIcon } from './dock-icon.ts';
 import { createDownloadedPreview } from './downloaded-preview.ts';
 import { createHistory, type HistoryController } from './history.ts';
 import { HistoryIndex } from './history-index.ts';
@@ -5695,6 +5695,7 @@ app
     const activeShellView = shellView;
 
     if (process.argv.includes('--check-package')) {
+      if (process.platform === 'darwin') checkDockPackage(sourceRoot);
       const selector = screen === 'setup' ? '[data-action^="setup-"]' : '.launcher';
       const loaded: unknown = await activeShellContents.executeJavaScript(`new Promise(resolve => {
         const deadline = Date.now() + 5000;

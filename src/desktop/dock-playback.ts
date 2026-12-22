@@ -4,6 +4,12 @@ import type { DockIcon } from '../shared/ipc.ts';
 
 export type DockUpdate = (fps: number, ...art: [] | [Buffer, boolean, boolean]) => void;
 
+type Landscape = Exclude<DockIcon, { scene: 'photo' }>;
+
+export function dockArtwork(root: string, { style, scene, theme }: Omit<Landscape, 'motion'>) {
+  return path.join(root, 'assets/dock', style, `${scene}-${theme}.webp`);
+}
+
 interface DockApp {
   readonly isPackaged: boolean;
   once(event: 'will-quit', run: () => void): void;
@@ -64,11 +70,7 @@ export function dockPlayback(
       // next event so a quick change followed by Quit keeps the last choice.
       try {
         const image =
-          icon.scene === 'photo'
-            ? Buffer.from(icon.pixels)
-            : readFileSync(
-                path.join(root, 'assets/dock', icon.style, `${icon.scene}-${icon.theme}.webp`),
-              );
+          icon.scene === 'photo' ? Buffer.from(icon.pixels) : readFileSync(dockArtwork(root, icon));
         const next = speed(icon.motion);
         draw(next, image, icon.scene === 'photo', app.isPackaged);
         // A failed decode leaves the previous scene and its timer installed.

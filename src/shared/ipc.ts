@@ -383,13 +383,14 @@ export interface RendererEventPayloads {
 export type VoidRendererEventChannel = typeof IPC_CHANNELS.appUnmountProvider;
 
 export const dockPhotoSize = 256;
+export const dockLandscapeSchema = z.strictObject({
+  scene: z.enum(['lake', 'meadow', 'coast']),
+  style: z.enum(['normal', 'painting']),
+  theme: z.enum(['sunrise', 'dusk']),
+  motion: z.boolean(),
+});
 export const dockIconSchema = z.discriminatedUnion('scene', [
-  z.strictObject({
-    scene: z.enum(['lake', 'meadow', 'coast']),
-    style: z.enum(['normal', 'painting']),
-    theme: z.enum(['sunrise', 'dusk']),
-    motion: z.boolean(),
-  }),
+  dockLandscapeSchema,
   z.strictObject({
     scene: z.literal('photo'),
     pixels: z.instanceof(Uint8Array).refine(data => data.byteLength === dockPhotoSize ** 2 * 4),

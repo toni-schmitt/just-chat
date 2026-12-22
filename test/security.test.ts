@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import {
   assembleSnapshotPayload,
+  dockIconSchema,
+  dockPhotoSize,
   historyActionArgsSchema,
   historyToggleArgsSchema,
   parseActionRequest,
@@ -28,6 +30,35 @@ import {
 } from '../src/shared/ipc.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+void test('Dock landscapes accept only bundled scene, style and theme names', () => {
+  const scene = { scene: 'coast', style: 'painting', theme: 'dusk', motion: true };
+  assert.ok(dockIconSchema.safeParse(scene).success);
+  for (const invalid of [
+    { scene: '../icon' },
+    { style: '../stillwater' },
+    { theme: 'night' },
+    { motion: 1 },
+    { path: '/tmp/photo' },
+  ]) {
+    assert.ok(!dockIconSchema.safeParse({ ...scene, ...invalid }).success);
+  }
+});
+
+void test('Dock photos require exactly one square of RGBA bytes and no file metadata', () => {
+  const length = dockPhotoSize ** 2 * 4;
+  const photo = { scene: 'photo', pixels: new Uint8Array(length), motion: false };
+  assert.ok(dockIconSchema.safeParse(photo).success);
+  for (const pixels of [
+    new Uint8Array(length - 1),
+    new Uint8Array(length + 1),
+    new Uint16Array(length / 2),
+    new ArrayBuffer(length),
+  ]) {
+    assert.ok(!dockIconSchema.safeParse({ ...photo, pixels }).success);
+  }
+  assert.ok(!dockIconSchema.safeParse({ ...photo, name: 'portrait.png' }).success);
+});
 
 // The fixture protocol answers before Chromium adds Accept-Language, so the smoke
 // run cannot observe this header. Until it can, this reads the one line that sets it.

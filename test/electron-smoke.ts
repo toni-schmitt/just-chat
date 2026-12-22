@@ -15,6 +15,8 @@ import {
 } from 'electron';
 import { z } from 'zod';
 import { newConversation } from '../src/desktop/archive.ts';
+import { checkDockPackage } from '../src/desktop/dock-icon.ts';
+import { dockPhotoSize } from '../src/shared/ipc.ts';
 import { messageText } from '../src/shared/message-text.ts';
 import { savedContext } from '../src/shared/continuation.ts';
 import { readAppearance } from '../src/desktop/appearance.ts';
@@ -4594,6 +4596,20 @@ async function runSteps(context: SmokeContext, step: (name: string) => void): Pr
     'connected providers on Start',
   );
   assert.equal(win.isFullScreen(), false, 'finishing setup preserves windowed mode');
+  if (process.platform === 'darwin') {
+    step('The native Dock module draws every landscape and a photo without saving a tile');
+    const { draw, files } = checkDockPackage(app.getAppPath());
+    for (const file of files) draw(0, await readFile(file), false, false);
+    draw(6, Buffer.alloc(dockPhotoSize ** 2 * 4, 255), true, false);
+    draw(12);
+    draw(0);
+    assert.throws(() => {
+      draw(24);
+    }, TypeError);
+    assert.throws(() => {
+      draw(0, Buffer.alloc(4), true, false);
+    });
+  }
   step('Backgrounds, photos, the Dock icon and chat preferences survive a reload');
   await checkLandscapes(shellContents, until);
   results.push('Backgrounds, photo resizing and removal, and chat preferences survived a reload.');
