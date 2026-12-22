@@ -1,7 +1,7 @@
 // The horizon runs under the first ripple. Coordinates are fractions of the
 // source width, height, and height respectively.
 const crops = {
-  normal: { lake: [0.48, 0.723, 0.5], meadow: [0.36, 0.7, 0.56], coast: [0.575, 0.655, 0.62] },
+  normal: { lake: [0.48, 0.723, 0.5], meadow: [0.36, 0.698, 0.56], coast: [0.575, 0.655, 0.62] },
   painting: { lake: [0.47, 0.6, 0.72], meadow: [0.46, 0.575, 0.74], coast: [0.5, 0.543, 0.8] },
 };
 
@@ -19,9 +19,9 @@ async function capture(scene, theme, style, pixels) {
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   ctx.imageSmoothingQuality = 'high';
   function crop(source) {
-    const side = span * source.height;
-    const x = center * source.width - side / 2;
-    const y = horizon * source.height - (380 / 824) * side;
+    const side = Math.min(span * source.height, source.width, source.height);
+    const x = Math.max(0, Math.min(center * source.width - side / 2, source.width - side));
+    const y = Math.max(0, Math.min(horizon * source.height - (380 / 824) * side, source.height - side));
     ctx.drawImage(source, x, y, side, side, 0, 0, pixels, pixels);
   }
   function png() {
