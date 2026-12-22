@@ -2707,6 +2707,7 @@ function detachView(): void {
     const old = current;
     closePanel(old);
     current = null;
+    dockIcon?.setReplying(false);
     clearTimeout(old.delivery?.timer);
     old.reply.reset();
     if (shellContents && !shellContents.isDestroyed())
