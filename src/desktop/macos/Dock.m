@@ -27,6 +27,7 @@ enum { RippleFrames = 15, PaintingFrames = 30 };
     NSTimer *_timer;
 }
 - (BOOL)load:(NSData *)data photo:(BOOL)photo persist:(BOOL)persist;
+- (void)stopTimer;
 - (void)play:(int)fps;
 @end
 
@@ -88,9 +89,13 @@ enum { RippleFrames = 15, PaintingFrames = 30 };
     [NSApp.dockTile display];
 }
 
-- (void)play:(int)fps {
+- (void)stopTimer {
     [_timer invalidate];
     _timer = nil;
+}
+
+- (void)play:(int)fps {
+    [self stopTimer];
     if (!fps) {
         _index = 0;
         [_frames removeObjectsInRange:NSMakeRange(1, _frames.count - 1)];
@@ -118,30 +123,34 @@ static napi_value update(napi_env env, napi_callback_info info) {
         napi_throw_type_error(env, NULL, "Invalid Dock playback rate");
         return NULL;
     }
-    NSDockTile *dock = NSApp.dockTile;
-    JCSceneView *view = [dock.contentView isKindOfClass:JCSceneView.class]
-                      ? (JCSceneView *)dock.contentView : nil;
-    if (argc == 4) {
-        void *bytes;
-        size_t length;
-        bool photo, persist, isBuffer;
-        if (napi_is_buffer(env, args[1], &isBuffer) != napi_ok || !isBuffer ||
-            napi_get_buffer_info(env, args[1], &bytes, &length) != napi_ok ||
-            napi_get_value_bool(env, args[2], &photo) != napi_ok ||
-            napi_get_value_bool(env, args[3], &persist) != napi_ok) {
-            napi_throw_type_error(env, NULL, "Invalid Dock artwork");
-            return NULL;
+    @autoreleasepool {
+        NSDockTile *dock = NSApp.dockTile;
+        NSView *content = dock.contentView;
+        JCSceneView *view = [content isKindOfClass:JCSceneView.class] ? (JCSceneView *)content : nil;
+        if (argc == 4) {
+            void *bytes;
+            size_t length;
+            bool photo, persist, isBuffer;
+            if (napi_is_buffer(env, args[1], &isBuffer) != napi_ok || !isBuffer ||
+                napi_get_buffer_info(env, args[1], &bytes, &length) != napi_ok ||
+                napi_get_value_bool(env, args[2], &photo) != napi_ok ||
+                napi_get_value_bool(env, args[3], &persist) != napi_ok) {
+                napi_throw_type_error(env, NULL, "Invalid Dock artwork");
+                return NULL;
+            }
+            JCSceneView *next = [[JCSceneView alloc] initWithFrame:(NSRect){NSZeroPoint, dock.size}];
+            next.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            if (![next load:[NSData dataWithBytes:bytes length:length] photo:photo persist:persist]) {
+                napi_throw_error(env, NULL, "Could not decode Dock artwork");
+                return NULL;
+            }
+            [view stopTimer];
+            dock.contentView = next;
+            view = next;
+            if (fps) [dock display];
         }
-        view = [[JCSceneView alloc] initWithFrame:(NSRect){NSZeroPoint, dock.size}];
-        view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-        if (![view load:[NSData dataWithBytes:bytes length:length] photo:photo persist:persist]) {
-            napi_throw_error(env, NULL, "Could not decode Dock artwork");
-            return NULL;
-        }
-        dock.contentView = view;
-        if (fps) [dock display];
+        [view play:fps];
     }
-    [view play:fps];
     return NULL;
 }
 
