@@ -5243,12 +5243,14 @@ const actionHandlers: ActionHandlers = {
         }
       }
     } else if (mode === 'original') {
-      // Opening the map can hide ChatGPT's private-mode indicator while
-      // the stylesheet is removed. Publish that state with Original active.
-      target.panel = 'original';
       if (target.resultStyle) {
         const styleKey = target.resultStyle;
         if (!target.contents.isDestroyed()) {
+          // A ChatGPT map can hide the private-mode indicator during the
+          // handoff. Only that handoff needs Original in interim updates.
+          if (target.record.provider === CHATGPT_ID && target.activatingKey) {
+            target.panel = 'original';
+          }
           await target.contents.removeInsertedCSS(styleKey);
         }
         if (target.resultStyle === styleKey) target.resultStyle = null;
@@ -5257,6 +5259,7 @@ const actionHandlers: ActionHandlers = {
       if (!isSameSessionDocument(target) || target.contents.isDestroyed()) {
         return shellState();
       }
+      target.panel = 'original';
     } else if (mode === 'recovery' && (!isVerified(target) || !isComposerReady(target))) {
       if (target.resultStyle) {
         const styleKey = target.resultStyle;
