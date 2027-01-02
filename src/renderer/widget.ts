@@ -775,7 +775,12 @@ export function paintWidget(
         }) ?? null
       );
     };
-    const targetNode = path.find((n): n is Element => n instanceof Element && actions.has(n));
+    // The carousel handle relays scroll positions only. Its cards handle
+    // their own clicks and the browser handles keyboard scrolling.
+    const targetNode = path.find(
+      (n): n is Element =>
+        n instanceof Element && actions.has(n) && !n.matches('[data-d-component=carousel]'),
+    );
     if (!targetNode) {
       if (event.type === 'click') {
         const imgNode = path.find((n): n is HTMLImageElement => n instanceof HTMLImageElement);

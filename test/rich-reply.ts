@@ -10,7 +10,7 @@ import { holdNavigations, navigationHeld, releaseNavigations } from './navigatio
 const reply = `<div data-message-author-role="user">Plan a day out.</div>
 <div data-message-author-role="assistant"><div class="markdown" style="overflow-wrap:anywhere">
   <div>
-  <div data-d-component="carousel" role="list" tabindex="0" style="display:flex;width:220px;overflow-x:auto">
+  <div data-d-component="carousel" role="list" style="display:flex;width:220px;overflow-x:auto">
     <div data-d-component="carousel-item" role="listitem" style="flex:none">
       <div data-d-image-frame data-d-component="box" style="width:200px;height:150px;position:relative">
         <div data-d-component="image"><img alt="" width="200" height="150"></div>
@@ -182,6 +182,13 @@ export async function checkRichReply(
     'the next card scrolls into view in Unified',
   );
   const gallery = `${root}.querySelector('[data-d-component=carousel]')`;
+  assert.ok(
+    await evalBool(
+      shell,
+      `${gallery}.dispatchEvent(new KeyboardEvent('keydown', {key:' ', bubbles:true, cancelable:true}))`,
+    ),
+    'the carousel leaves Space available for scrolling',
+  );
   assert.ok(await mapPainted(), 'a carousel update keeps the map under the pins');
   // Non-overlay scrollbars can give the two carousels different widths.
   // Both should reach the midpoint, allowing for whole-pixel rounding.

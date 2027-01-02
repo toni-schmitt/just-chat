@@ -887,7 +887,9 @@ export function collectWidget(
     const fileMeta = fileInfo?.subtitle;
     const parentPointer =
       node.parentElement !== null && view.getComputedStyle(node.parentElement).cursor === 'pointer';
+    const carousel = node.matches('[data-d-component=carousel]');
     const isControl =
+      carousel ||
       Boolean(file) ||
       (css.cursor === 'pointer' && node.parentElement !== null && !parentPointer && name !== 'a') ||
       node.matches(
@@ -972,7 +974,7 @@ export function collectWidget(
     if (node.hasAttribute('data-jc-border')) item.jcBorder = true;
     if (node.hasAttribute('data-jc-control-default')) item.jcDefaultControl = true;
     if (ids.standardProse?.(node)) item.standardProse = true;
-    if (node.matches('[data-d-component=carousel]')) {
+    if (carousel) {
       // The visible cards and their provider counterparts can differ in width.
       const range = node.scrollWidth - node.clientWidth;
       item.carouselProgress = range > 0 ? Math.max(-1, Math.min(1, node.scrollLeft / range)) : 0;
