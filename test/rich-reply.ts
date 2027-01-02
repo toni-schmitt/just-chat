@@ -90,7 +90,7 @@ export async function checkRichReply(
       };
       document.body.append(panel);
     }
-    for (const id of ['pin','expand-map','source']) document.getElementById(id).onclick = () => openDetails(id);
+    for (const id of ['photo','pin','expand-map','source']) document.getElementById(id).onclick = () => openDetails(id);
     document.querySelector('#more').onkeydown = event => {
       if (event.key === 'Enter') openDetails('wrong');
     };
@@ -102,6 +102,7 @@ export async function checkRichReply(
   `,
   );
   await until(() => evalBool(shell, `Boolean(${root}?.querySelector('#pin'))`), 'the map appears');
+  await evalVoid(shell, `${root}.querySelector('#photo').click()`);
   await evalVoid(
     guest,
     `(async () => {
@@ -114,6 +115,10 @@ export async function checkRichReply(
   await until(
     () => evalBool(shell, `${root}?.querySelector('#more')?.ariaExpanded === 'true'`),
     'ordinary buttons still act inline',
+  );
+  assert.ok(
+    await evalBool(guest, "!document.querySelector('#photo-details')"),
+    'an unloaded photo cannot open a hidden viewer',
   );
   assert.deepEqual(
     await evalUnknown(

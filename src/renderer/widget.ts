@@ -817,9 +817,11 @@ export function paintWidget(
       targetNode instanceof HTMLButtonElement &&
       targetNode.matches('[data-d-component=pressable]')
     ) {
-      const photo = targetNode.closest('[data-d-image-frame]')?.querySelector('img');
-      if (photo instanceof HTMLImageElement && photo.naturalWidth) {
-        openDiagramModal(targetNode, photo);
+      const frame = targetNode.closest('[data-d-image-frame]');
+      if (frame) {
+        const photo = frame.querySelector('img');
+        if (photo?.naturalWidth) openDiagramModal(targetNode, photo);
+        // Never open the provider's hidden viewer while the image loads.
         return;
       }
     }
