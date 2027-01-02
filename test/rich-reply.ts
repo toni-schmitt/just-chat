@@ -288,8 +288,11 @@ export async function checkRichReply(
       const position = await evalNumber(shell, "document.querySelector('.chat-scroll').scrollTop");
       await evalVoid(shell, `${root}.querySelector('#${id}').click()`);
       await until(
-        () =>
-          session.panel === 'original' &&
+        async () =>
+          (await evalBool(
+            shell,
+            "document.querySelector('#view-toggle [data-mode=original]')?.ariaPressed === 'true'",
+          )) &&
           evalBool(
             guest,
             `document.querySelector('#${id}-details')?.checkVisibility() && !document.querySelector('[data-just-chat-result]')`,
