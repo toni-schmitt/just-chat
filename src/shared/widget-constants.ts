@@ -13,7 +13,7 @@ export const widgetSVG: readonly string[] =
   );
 
 export const widgetAttributes: readonly string[] =
-  'viewBox preserveAspectRatio d x y x1 x2 y1 y2 cx cy r rx ry width height points transform offset markerWidth markerHeight refX refY orient markerUnits marker-start marker-mid marker-end gradientUnits gradientTransform clipPathUnits maskUnits patternUnits stdDeviation result in in2 operator values text-anchor dominant-baseline id for placeholder title alt value label multiple selected rows cols readonly aria-hidden aria-labelledby aria-describedby aria-controls clip-path mask aria-label aria-selected aria-checked aria-pressed aria-expanded aria-disabled data-active data-state role colspan rowspan start open disabled'.split(
+  'viewBox preserveAspectRatio d x y x1 x2 y1 y2 cx cy r rx ry width height points transform offset markerWidth markerHeight refX refY orient markerUnits marker-start marker-mid marker-end gradientUnits gradientTransform clipPathUnits maskUnits patternUnits stdDeviation result in in2 operator values text-anchor dominant-baseline id for placeholder title alt value label multiple selected rows cols readonly aria-hidden aria-labelledby aria-describedby aria-controls clip-path mask aria-label aria-selected aria-checked aria-pressed aria-expanded aria-disabled data-active data-state data-d-component data-d-image-frame role colspan rowspan start open disabled'.split(
     ' ',
   );
 
@@ -66,6 +66,7 @@ export interface WidgetTreeElement {
   jcBorder?: true | undefined;
   jcDefaultControl?: true | undefined;
   standardProse?: true | undefined;
+  carouselProgress?: number | undefined;
   glyph?: string | undefined;
   style: number;
   control: number;
@@ -103,6 +104,7 @@ const widgetTreeElementSchema: z.ZodType<WidgetTreeElement> = z.lazy(() =>
     jcBorder: z.literal(true).optional(),
     jcDefaultControl: z.literal(true).optional(),
     standardProse: z.literal(true).optional(),
+    carouselProgress: z.number().min(-1).max(1).optional(),
     glyph: z.string().optional(),
     style: z.number().int().nonnegative(),
     control: z.number().int().nonnegative(),

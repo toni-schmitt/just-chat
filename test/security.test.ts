@@ -19,6 +19,7 @@ import {
   providerFocusWidgetSchema,
   providerFrameConfirmArgsSchema,
   providerFrameRequestArgsSchema,
+  providerImageRequestSchema,
   providerReplyArgsSchema,
   providerResultClosedPayloadSchema,
   providerResultHeightArgsSchema,
@@ -30,6 +31,23 @@ import {
 } from '../src/shared/ipc.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+void test('ChatGPT image recovery accepts only its HTTPS image service', () => {
+  const image = (url: string) =>
+    providerImageRequestSchema.safeParse({ key: 'reply', url }).success;
+  assert.ok(image('https://images.openai.com/static-rsc-4/example?size=512'));
+  for (const host of [
+    'images.openai.com.example',
+    'user@images.openai.com',
+    'images.openai.com:444',
+    'localhost',
+  ]) {
+    assert.ok(!image(`https://${host}/static-rsc-4/example`));
+  }
+  assert.ok(!image('http://images.openai.com/static-rsc-4/example'));
+  assert.ok(!image('https://images.openai.com/static-rsc-4/../account'));
+  assert.ok(!image('data:image/png;base64,AAAA'));
+});
 
 void test('Dock landscapes accept only bundled scene, style and theme names', () => {
   const scene = { scene: 'coast', style: 'painting', theme: 'dusk', motion: true };

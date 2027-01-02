@@ -4,6 +4,10 @@
 let open = false;
 const waiting: (() => void)[] = [];
 
+export function navigationHeld(): boolean {
+  return waiting.length > 0;
+}
+
 export function heldNavigation(): Promise<void> {
   if (open) return Promise.resolve();
   return new Promise(resolve => {

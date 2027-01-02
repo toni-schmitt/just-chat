@@ -44,6 +44,13 @@ interface CachedRaster {
   readonly data: string | undefined;
 }
 
+interface MapFrame {
+  readonly width: number;
+  readonly height: number;
+  readonly pins: string;
+  readonly data: string;
+}
+
 type GlyphPart = 'before' | 'after' | 'text';
 
 // Gemini's mini-apps use ligatures from a font loaded only in the preview.
@@ -86,7 +93,7 @@ export interface EmbeddedFrameState {
   unavailable?: boolean;
   layout?: WidgetLayout | null;
   controls?: Map<number, WidgetControlHandle>;
-  observer?: ReturnType<typeof watchWidgetLayout>;
+  observer?: MutationObserver | ReturnType<typeof watchWidgetLayout>;
   resize?: ResizeObserver;
   retry?: ReturnType<typeof setTimeout> | null;
   reload?: () => void;
@@ -96,9 +103,12 @@ export interface WidgetIdRegistry {
   readonly nodeIds: WeakMap<Element, number>;
   next: number;
   readonly images: WeakMap<Element, CachedRaster>;
+  readonly mapFrames: WeakMap<Element, MapFrame[]>;
   readonly glyphs: WeakMap<Element, Partial<Record<GlyphPart, CachedGlyph>>>;
   omit?: Set<Element> | null;
   watchImage?: (node: HTMLImageElement) => void;
+  watchMap?: (node: HTMLCanvasElement) => HTMLVideoElement | undefined;
+  recoverImage?: (node: HTMLImageElement, accept: (image: ImageBitmap) => void) => void;
   watchShadow?: (root: ShadowRoot) => void;
   fileCardInfo?: (node: Element) => FileCardInfo | null;
   standardProse?: (node: Element) => boolean;
@@ -110,6 +120,7 @@ export function createWidgetIdRegistry(): WidgetIdRegistry {
     nodeIds: new WeakMap(),
     next: 1,
     images: new WeakMap(),
+    mapFrames: new WeakMap(),
     glyphs: new WeakMap(),
   };
 }
@@ -149,6 +160,7 @@ export function collectWidget(
   const styles: string[][] = [];
   const seen = new Map<string, number>();
   const controls = new Map<number, WidgetControlHandle>();
+  let mapIndex = 0;
   let count = 0;
   let pending = false;
   let hasVisual = false;
@@ -365,6 +377,7 @@ export function collectWidget(
     natW: number,
     natH: number,
     isBitmap: boolean,
+    source: CanvasImageSource = node,
   ): { readonly width: number; readonly height: number; readonly data: string | undefined } {
     const { width, height } = drawableSize(node, natW, natH, isBitmap);
     const canvas = node.ownerDocument.createElement('canvas');
@@ -373,7 +386,7 @@ export function collectWidget(
       canvas.height = h;
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('Canvas 2D context unavailable.');
-      ctx.drawImage(node, 0, 0, w, h);
+      ctx.drawImage(source, 0, 0, w, h);
     }
     try {
       draw(width, height);
@@ -398,7 +411,7 @@ export function collectWidget(
     }
   }
 
-  function hasPaintedCanvas(node: HTMLCanvasElement): boolean {
+  function hasPaintedCanvas(node: HTMLCanvasElement, source: CanvasImageSource = node): boolean {
     if (!node.width || !node.height) return false;
     try {
       const probe = node.ownerDocument.createElement('canvas');
@@ -408,7 +421,7 @@ export function collectWidget(
       probe.height = h;
       const ctx = probe.getContext('2d', { willReadFrequently: true });
       if (!ctx) return false;
-      ctx.drawImage(node, 0, 0, w, h);
+      ctx.drawImage(source, 0, 0, w, h);
       const data = ctx.getImageData(0, 0, w, h).data;
       for (let i = 3; i < data.length; i += 4) {
         if ((data[i] ?? 0) > 0) return true;
@@ -520,7 +533,7 @@ export function collectWidget(
     const styles = node.computedStyleMap();
     // A cached preview can outlive its original viewport. Keep responsive
     // rows and auto margins flexible without resizing fixed artwork.
-    if (root.localName === 'body') {
+    if (root.localName === 'body' || node.matches('[data-d-component]')) {
       for (const [name, index] of horizontalSizes) {
         const size = styles.get(name);
         if (!size) continue;
@@ -678,14 +691,42 @@ export function collectWidget(
     const editor = editorCode(node);
     let outputTag = editor ? 'pre' : name;
     if (isHTMLCanvasElement(node)) {
-      if (!hasPaintedCanvas(node)) {
+      // WebGL can discard the map buffer after compositing. An unrelated
+      // layout update must not leave the pins floating over a blank map.
+      if (hasPaintedCanvas(node)) {
+        rasterData = rasterizeDrawable(node, node.width, node.height, true).data;
+      }
+      const map = node.closest('[data-testid=chatgpt-map-canvas]');
+      if (map && ids.watchMap) {
+        // Expanding and collapsing can replace the canvas. Only reuse a
+        // frame for the same map in this reply, at the same dimensions.
+        const { width, height } = node;
+        const index = mapIndex++;
+        const frames = ids.mapFrames.get(root) ?? [];
+        const last = frames[index];
+        const pins = JSON.stringify(
+          [...map.querySelectorAll('button[aria-haspopup=dialog]')].map(buttonLabel),
+        );
+        if (!rasterData) {
+          const frame = ids.watchMap(node);
+          if (
+            frame?.videoWidth === width &&
+            frame.videoHeight === height &&
+            hasPaintedCanvas(node, frame)
+          ) {
+            rasterData = rasterizeDrawable(node, width, height, true, frame).data;
+          }
+        }
+        if (rasterData) {
+          frames[index] = { width, height, pins, data: rasterData };
+          ids.mapFrames.set(root, frames);
+        } else if (last?.width === width && last.height === height && last.pins === pins) {
+          rasterData = last.data;
+        }
+      }
+      if (!rasterData) {
         return originalPart(firstNonEmpty(node.getAttribute('aria-label'), getElementTitle(node)));
       }
-      const painted = rasterizeDrawable(node, node.width, node.height, true);
-      if (!painted.data) {
-        return originalPart(firstNonEmpty(node.getAttribute('aria-label'), getElementTitle(node)));
-      }
-      rasterData = painted.data;
       outputTag = 'img';
       hasVisual = true;
     } else if (isHTMLImageElement(node)) {
@@ -703,7 +744,10 @@ export function collectWidget(
         raster?.src !== node.currentSrc ||
         raster.width !== width ||
         raster.height !== height ||
-        raster.budget !== imageBudget
+        // A streaming reply can add several photos in succession. Keep
+        // pending requests and already recovered pixels that still fit.
+        (raster.budget !== imageBudget &&
+          (!ids.recoverImage || (raster.data?.length ?? 0) > imageBudget))
       ) {
         const painted = rasterizeDrawable(node, node.naturalWidth, node.naturalHeight, bitmap);
         raster = {
@@ -714,6 +758,20 @@ export function collectWidget(
           data: painted.data,
         };
         ids.images.set(node, raster);
+        if (!painted.data && node.currentSrc) {
+          const original = raster;
+          ids.recoverImage?.(node, image => {
+            if (node.currentSrc !== original.src || ids.images.get(node) !== original) return;
+            const recovered = rasterizeDrawable(
+              node,
+              node.naturalWidth,
+              node.naturalHeight,
+              true,
+              image,
+            );
+            ids.images.set(node, { ...original, data: recovered.data });
+          });
+        }
       }
       if (!raster.data) return originalPart(node.alt);
       rasterData = raster.data;
@@ -914,6 +972,11 @@ export function collectWidget(
     if (node.hasAttribute('data-jc-border')) item.jcBorder = true;
     if (node.hasAttribute('data-jc-control-default')) item.jcDefaultControl = true;
     if (ids.standardProse?.(node)) item.standardProse = true;
+    if (node.matches('[data-d-component=carousel]')) {
+      // The visible cards and their provider counterparts can differ in width.
+      const range = node.scrollWidth - node.clientWidth;
+      item.carouselProgress = range > 0 ? Math.max(-1, Math.min(1, node.scrollLeft / range)) : 0;
+    }
     if (tag === 'button' && ids.sourceChip?.(node)) item.sourceChip = true;
     if (node.childNodes.length === 1 && isTextNode(node.firstChild)) {
       const text = node.firstChild.data.trim();
@@ -1000,13 +1063,54 @@ export function serializeWidgetLayout(layout: WidgetLayout | null | undefined): 
 export function watchWidgetLayout(
   schedule: () => void,
   ignore?: (records: MutationRecord[]) => boolean,
-): { observe: (root: Element | ShadowRoot) => void; disconnect: () => void } {
+): {
+  observe: (root: Element | ShadowRoot) => void;
+  watchMap: (node: HTMLCanvasElement) => HTMLVideoElement | undefined;
+  disconnect: () => void;
+} {
   const events = new AbortController();
   const watched = new WeakSet<Element | ShadowRoot>();
+  const maps = new WeakMap<HTMLCanvasElement, HTMLVideoElement>();
   const mutations = new MutationObserver(records => {
     if (!ignore?.(records)) schedule();
   });
   return {
+    // Tile paints don't resize the canvas or mutate the DOM. Read just the
+    // map's own frames while tiles load, before WebGL discards the pixels.
+    watchMap(node: HTMLCanvasElement): HTMLVideoElement | undefined {
+      const existing = maps.get(node);
+      if (existing)
+        return existing.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA ? existing : undefined;
+      const video = node.ownerDocument.createElement('video');
+      maps.set(node, video);
+      let stream: MediaStream;
+      try {
+        stream = node.captureStream(4);
+      } catch {
+        return;
+      }
+      video.muted = true;
+      video.srcObject = stream;
+      const timeout = setTimeout(stop, 8000);
+      function stop(): void {
+        clearTimeout(timeout);
+        events.signal.removeEventListener('abort', stop);
+        for (const track of stream.getTracks()) track.stop();
+        video.srcObject = null;
+      }
+      function painted(): void {
+        if (!video.srcObject || !node.isConnected) {
+          stop();
+          return;
+        }
+        schedule();
+        video.requestVideoFrameCallback(painted);
+      }
+      events.signal.addEventListener('abort', stop, { once: true });
+      video.requestVideoFrameCallback(painted);
+      void video.play().catch(stop);
+      return;
+    },
     observe(root) {
       if (watched.has(root)) return;
       watched.add(root);
@@ -1017,6 +1121,14 @@ export function watchWidgetLayout(
         characterData: true,
       });
       const options = { capture: true, signal: events.signal };
+      root.addEventListener(
+        'scrollend',
+        event => {
+          if (isElement(event.target) && event.target.matches('[data-d-component=carousel]'))
+            schedule();
+        },
+        options,
+      );
       for (const type of ['transitionend', 'transitioncancel', 'animationend', 'animationcancel']) {
         root.addEventListener(type, schedule, options);
       }
@@ -1058,6 +1170,16 @@ export function containsWidgetControl(root: Element | null, node: Element): bool
 export function activateWidgetControl(node: Element, value: unknown): void {
   const view = node.ownerDocument.defaultView;
   if (!view) return;
+  if (node.matches('[data-d-component=carousel]')) {
+    const progress = typeof value === 'string' && value ? Number(value) : NaN;
+    if (Math.abs(progress) <= 1) {
+      node.scrollTo({
+        left: progress * (node.scrollWidth - node.clientWidth),
+        behavior: 'instant',
+      });
+    }
+    return;
+  }
   if (isHTMLSelectElement(node)) {
     const strVal = typeof value === 'string' ? value : '';
     if (![...node.options].some(option => option.value === strVal && !option.disabled)) return;

@@ -40,6 +40,7 @@ import {
   dockIconSchema,
   historyToggleArgsSchema,
   IPC_CHANNELS,
+  maxProviderImageBytes,
   parseActionRequest,
   parseActionResult,
   providerBlockedPayloadSchema,
@@ -49,6 +50,7 @@ import {
   providerFileReadyArgsSchema,
   providerFlushedPayloadSchema,
   providerFocusWidgetSchema,
+  providerImageRequestSchema,
   providerReplyArgsSchema,
   providerResultClosedPayloadSchema,
   providerResultHeightArgsSchema,
@@ -664,7 +666,7 @@ function isLocalSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
   );
 }
 
-function isCurrentSender(event: IpcMainEvent): boolean {
+function isCurrentSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
   return (
     current !== null &&
     event.sender === current.contents &&
@@ -672,6 +674,51 @@ function isCurrentSender(event: IpcMainEvent): boolean {
     isProviderURL(providerFor(current.record.provider), event.senderFrame.url)
   );
 }
+
+// Only retry photos already displayed by this ChatGPT document. The public
+// image service does not allow the page to read its pixels through a canvas.
+ipcMain.handle(IPC_CHANNELS.providerImage, async (event, raw: unknown) => {
+  const target = current;
+  const parsed = providerImageRequestSchema.safeParse(raw);
+  if (!parsed.success || !isCurrentSender(event) || target?.record.provider !== CHATGPT_ID) return;
+  const { key, url } = parsed.data;
+  const version = target.panelVersion;
+  const active = () =>
+    current === target &&
+    target.verified &&
+    target.resultKey === key &&
+    target.panelVersion === version &&
+    target.replyPhotos.has(url);
+  if (!active()) return;
+  try {
+    const response = await target.contents.session.fetch(url, {
+      credentials: 'omit',
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
+    });
+    if (
+      !response.ok ||
+      !response.body ||
+      !/^image\/(?:png|jpeg|webp|avif|gif)(?:;|$)/i.test(response.headers.get('content-type') ?? '')
+    ) {
+      await response.body?.cancel();
+      return;
+    }
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    const stream: AsyncIterable<unknown> = response.body;
+    for await (const chunk of stream) {
+      if (!(chunk instanceof Uint8Array)) return;
+      size += chunk.byteLength;
+      if (!active() || size > maxProviderImageBytes) return;
+      chunks.push(chunk);
+    }
+    return active() ? Buffer.concat(chunks, size) : undefined;
+  } catch {
+    // Keep the description and Original fallback for unavailable photos.
+    return;
+  }
+});
 
 function finishFileAttempt(target: LiveSession): void {
   target.fileOpening = null;
@@ -804,6 +851,19 @@ function getSession(provider: ProviderConfig): Session {
     ses.on('will-download', previewDownload);
     ses.webRequest.onCompleted(details => {
       if (current?.record.provider === provider.id) current.sendRequests.delete(details.id);
+      if (
+        provider.id === CHATGPT_ID &&
+        current &&
+        current.contents.id === details.webContentsId &&
+        details.resourceType === 'image' &&
+        details.statusCode === 200 &&
+        providerImageRequestSchema.shape.url.safeParse(details.url).success
+      ) {
+        const photos = current.replyPhotos;
+        photos.add(details.url);
+        const oldest = photos.values().next().value;
+        if (photos.size > 256 && oldest) photos.delete(oldest);
+      }
     });
     ses.webRequest.onErrorOccurred(details => {
       const target = current;
@@ -2840,10 +2900,16 @@ async function providerSession(provider: ProviderConfig): Promise<Session> {
             { headers: { 'content-type': 'text/html' } },
           );
         }
-        if (url.pathname === '/fixture-reference.png') {
-          return new Response(new Uint8Array(readFileSync(appIcon)), {
+        if (
+          url.pathname === '/fixture-reference.png' ||
+          url.pathname === '/static-rsc-4/fixture-reference.png'
+        ) {
+          const photo = new Response(new Uint8Array(readFileSync(appIcon)), {
             headers: { 'content-type': 'image/png' },
           });
+          if (url.searchParams.has('hold') && current?.replyPhotos.has(request.url))
+            return heldNavigation().then(() => photo);
+          return photo;
         }
         if (provider.id === CHATGPT_ID && url.pathname === '/fixture-gesture-preview') {
           if (url.searchParams.has('pending')) {
@@ -3077,6 +3143,7 @@ function createSession(contents: WebContents, record: ConversationRecord): LiveS
     pageIssue: '',
     requestIssue: '',
     sendRequests: new Set(),
+    replyPhotos: new Set(),
     evidence: 'Waiting for the provider',
     loading: true,
     savedAt: null,
@@ -3180,6 +3247,7 @@ async function openProvider(
     if (!inPlace) {
       target.pendingNavigation = true;
       target.documentVersion++;
+      target.replyPhotos.clear();
       target.sendRequests.clear();
       target.resultStyle = null;
       target.usageLimit = '';
@@ -3641,6 +3709,8 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
 
   return new Promise<ProviderReplyData | undefined>((resolve, reject) => {
     const delivery = action === 'send' ? target.delivery : null;
+    const panelVersion = target.panelVersion;
+    let activatingLink = false;
     function finish(error?: string, data?: ProviderReplyData): void {
       if (delivery) delete delivery.onEcho;
       clearTimeout(timer);
@@ -3670,9 +3740,30 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
       const parsed = providerReplyArgsSchema.safeParse([rawRequest, rawError, rawData]);
       if (!parsed.success) return;
       const [replyId, replyError, replyData] = parsed.data;
-      if (replyId === id) {
-        finish(replyError || undefined, replyData);
+      if (replyId !== id) return;
+      // Only a pending user click can request one native Enter. Wait for
+      // the preload to confirm which element actually received it.
+      if (replyData?.activateLink && !replyError) {
+        if (
+          !activatingLink &&
+          request.action === 'widget-control' &&
+          target.record.provider === CHATGPT_ID &&
+          target.verified &&
+          screen === 'provider' &&
+          target.panel === 'inline' &&
+          target.panelVersion === panelVersion &&
+          target.resultKey === request.value.key
+        ) {
+          activatingLink = true;
+          target.contents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
+          target.contents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
+        } else if (!activatingLink) {
+          target.contents.send(IPC_CHANNELS.providerCancelLink, id);
+          finish();
+        }
+        return;
       }
+      finish(replyError || undefined, replyData);
     }
     const timer = setTimeout(
       () => {
@@ -5050,7 +5141,11 @@ const actionHandlers: ActionHandlers = {
         control: payload.control,
         value: (payload.value ?? '').slice(0, 10000),
       });
-      if (reply?.showSources && target.record.provider === MISTRAL_ID && active()) {
+      if (
+        reply?.showOriginal &&
+        (target.record.provider === MISTRAL_ID || target.record.provider === CHATGPT_ID) &&
+        active()
+      ) {
         await actionHandlers.panel({ id: target.record.id, mode: 'original' });
       }
     } finally {
@@ -5148,6 +5243,9 @@ const actionHandlers: ActionHandlers = {
         }
       }
     } else if (mode === 'original') {
+      // Opening the map can hide ChatGPT's private-mode indicator while
+      // the stylesheet is removed. Publish that state with Original active.
+      target.panel = 'original';
       if (target.resultStyle) {
         const styleKey = target.resultStyle;
         if (!target.contents.isDestroyed()) {
@@ -5159,7 +5257,6 @@ const actionHandlers: ActionHandlers = {
       if (!isSameSessionDocument(target) || target.contents.isDestroyed()) {
         return shellState();
       }
-      target.panel = 'original';
     } else if (mode === 'recovery' && (!isVerified(target) || !isComposerReady(target))) {
       if (target.resultStyle) {
         const styleKey = target.resultStyle;

@@ -127,6 +127,7 @@ export interface LiveSession {
   pageIssue: PageIssue | 'load';
   requestIssue: '' | 'retry' | RequestFailure;
   readonly sendRequests: Set<number>;
+  readonly replyPhotos: Set<string>;
   evidence: string;
   loading: boolean;
   savedAt: string | null;
