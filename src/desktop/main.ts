@@ -3767,6 +3767,15 @@ function providerCommand<A extends ProviderCommandRequest['action']>(
     }
     const timer = setTimeout(
       () => {
+        // A dropped key or a late activation request must not leave the
+        // preload waiting for Enter after this command has expired.
+        if (
+          action === 'widget-control' &&
+          target.record.provider === CHATGPT_ID &&
+          !target.contents.isDestroyed()
+        ) {
+          target.contents.send(IPC_CHANNELS.providerCancelLink, id);
+        }
         finish(
           action === 'send'
             ? 'The private chat didn’t respond.'

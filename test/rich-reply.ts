@@ -229,13 +229,13 @@ export async function checkRichReply(
     draft.dispatchEvent(new Event('input'));
   }`,
   );
-  for (const id of ['inactive', 'moved']) {
+  for (const id of ['inactive', 'moved', 'dropped']) {
     const expanded = await evalBool(
       guest,
       "document.querySelector('#more').ariaExpanded === 'true'",
     );
-    if (id === 'moved') {
-      // Move focus between the provider's request and delivery of its key.
+    if (id !== 'inactive') {
+      // The key may be redirected to another control or never reach the page.
       const saved = Object.getOwnPropertyDescriptor(guest, 'sendInputEvent');
       const held: Parameters<typeof guest.sendInputEvent>[0][] = [];
       guest.sendInputEvent = event => {
@@ -249,7 +249,11 @@ export async function checkRichReply(
         if (saved) Object.defineProperty(guest, 'sendInputEvent', saved);
         else Reflect.deleteProperty(guest, 'sendInputEvent');
       }
-      for (const event of held) guest.sendInputEvent(event);
+      if (id === 'moved') {
+        for (const event of held) guest.sendInputEvent(event);
+      } else {
+        await until(() => !session.activatingKey, 'the dropped key request expires', 15000);
+      }
     } else {
       await evalVoid(shell, `${root}.querySelector('#inactive').click()`);
     }
