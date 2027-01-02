@@ -1072,7 +1072,10 @@ export function watchWidgetLayout(
 } {
   const events = new AbortController();
   const watched = new WeakSet<Element | ShadowRoot>();
-  const maps = new WeakMap<HTMLCanvasElement, HTMLVideoElement>();
+  const maps = new WeakMap<
+    HTMLCanvasElement,
+    { width: number; height: number; video: HTMLVideoElement; stop: () => void }
+  >();
   const mutations = new MutationObserver(records => {
     if (!ignore?.(records)) schedule();
   });
@@ -1081,10 +1084,17 @@ export function watchWidgetLayout(
     // map's own frames while tiles load, before WebGL discards the pixels.
     watchMap(node: HTMLCanvasElement): HTMLVideoElement | undefined {
       const existing = maps.get(node);
-      if (existing)
-        return existing.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA ? existing : undefined;
+      const { width, height } = node;
+      if (existing?.width === width && existing.height === height) {
+        const { video } = existing;
+        return video.srcObject && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
+          ? video
+          : undefined;
+      }
+      // A resize clears the drawing buffer. Allow one new capture at the
+      // new size even if the previous one has already timed out.
+      existing?.stop();
       const video = node.ownerDocument.createElement('video');
-      maps.set(node, video);
       let stream: MediaStream;
       try {
         stream = node.captureStream(4);
@@ -1108,6 +1118,7 @@ export function watchWidgetLayout(
         schedule();
         video.requestVideoFrameCallback(painted);
       }
+      maps.set(node, { width, height, video, stop });
       events.signal.addEventListener('abort', stop, { once: true });
       video.requestVideoFrameCallback(painted);
       void video.play().catch(stop);

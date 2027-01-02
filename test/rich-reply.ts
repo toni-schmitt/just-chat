@@ -154,14 +154,15 @@ export async function checkRichReply(
   );
   await evalVoid(shell, `${root}.querySelector('.diagram-close').click()`);
   // Painting tiles doesn't change the DOM or the dimensions of the map.
-  await evalVoid(
-    guest,
-    `{
+  const paintMap = () =>
+    evalVoid(
+      guest,
+      `{
       const tiles = document.querySelector('#map').getContext('2d');
       tiles.fillStyle = 'blue';
-      tiles.fillRect(0,0,320,160);
+      tiles.fillRect(0,0,tiles.canvas.width,tiles.canvas.height);
     }`,
-  );
+    );
   const mapPainted = () =>
     evalBool(
       shell,
@@ -173,6 +174,7 @@ export async function checkRichReply(
         return ctx.getImageData(1,1,1,1).data[2] > 220;
       })()`,
     );
+  await paintMap();
   await until(mapPainted, 'the map has a background');
   // WebGL can discard its drawing buffer after the map has been displayed.
   await evalVoid(guest, "document.querySelector('#map').getContext('2d').clearRect(0,0,320,160)");
@@ -336,5 +338,33 @@ export async function checkRichReply(
     );
   } finally {
     releaseNavigations();
+  }
+  // Let the first capture expire on the guest clock before resizing the
+  // same canvas. New tiles can arrive without another DOM change.
+  guest.debugger.attach('1.3');
+  try {
+    const advance = (budget: number) =>
+      guest.debugger.sendCommand('Emulation.setVirtualTimePolicy', { policy: 'advance', budget });
+    const now = await evalNumber(guest, 'Date.now()');
+    await advance(12000);
+    await until(
+      async () => (await evalNumber(guest, 'Date.now()')) >= now + 10000,
+      'the map is idle',
+    );
+    await evalVoid(
+      guest,
+      "document.querySelector('#map').width = 360; document.querySelector('#pin').ariaLabel = 'Studio'",
+    );
+    await until(async () => {
+      await advance(200);
+      return evalBool(shell, `${root}?.querySelector('#pin')?.ariaLabel === 'Studio'`);
+    }, 'the map has resized');
+    await paintMap();
+    await until(async () => {
+      await advance(200);
+      return mapPainted();
+    }, 'new tiles appear after resizing an idle map');
+  } finally {
+    guest.debugger.detach();
   }
 }
