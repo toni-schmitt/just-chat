@@ -117,6 +117,7 @@ export interface ProviderDomAdapter {
   fileCard(node: Element): string | undefined;
   fileCardInfo(node: Element): FileCardInfo | null;
   fileControl(node: Element, root: Element): Element;
+  pointerOpenTrigger(el: Element): void;
   activityRoots(root: Element): Set<Element>;
   claudeStatus(): Element | undefined;
   claudeActivity(group?: Element): string;
@@ -3846,6 +3847,7 @@ export function createAdapter(
     fileCard,
     fileCardInfo,
     fileControl,
+    pointerOpenTrigger,
     activityRoots,
     claudeStatus,
     claudeActivity,

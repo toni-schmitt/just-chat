@@ -78,6 +78,7 @@ import { checkFileAndDiagram } from './provider-ui.ts';
 import { checkGestureFixture } from './gesture-fixture.ts';
 import { checkReplySources } from './reply-sources.ts';
 import { checkReplyTimer } from './reply-timer.ts';
+import { checkRichReply } from './rich-reply.ts';
 import { checkForgedProviderMessages, watchPageSettings } from './security-check.ts';
 import { createStepLog } from './smoke-steps.ts';
 import { checkWidgetHandoff } from './widget-check.ts';
@@ -4838,6 +4839,8 @@ async function runSteps(context: SmokeContext, step: (name: string) => void): Pr
     );
   }
 
+  step('ChatGPT: photos, chart labels, table rows and place details');
+  await checkRichReply(context, until);
   step('ChatGPT: file links and cards open previews');
   await checkAttachments(context, until);
   results.push(

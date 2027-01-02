@@ -337,6 +337,10 @@ export function themeAnswer(
       field = el.control;
     }
     if (field === el && !el.matches(buttonsSelector)) return undefined;
+    // ChatGPT uses transparent hit areas over photos and inline links in
+    // prose. Painting these as buttons covers the picture or breaks the line.
+    if (el.matches('[data-d-component=pressable],[data-d-component=popover-trigger]'))
+      return undefined;
     if (
       field === el &&
       el.matches('button,[role=button]') &&

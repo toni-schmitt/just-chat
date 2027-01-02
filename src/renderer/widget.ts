@@ -25,6 +25,7 @@ const jcIcons: Readonly<Record<string, string>> = {
   preview:
     '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.7"/>',
   expand: '<path d="M15 4h5v5M9 20H4v-5M20 4l-6 6M4 20l6-6"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/>',
 };
 
 const diagramLabels: Readonly<Record<DiagramActionKind, readonly [string, string]>> = {
@@ -141,6 +142,9 @@ export function paintWidget(
       [data-standard-prose]{font:var(--chat-text-size,15px)/1.65 var(--jc-font)!important;color:var(--ink)!important;background:transparent!important}
       [data-standard-prose] :is(p,ul,ol,blockquote){margin:.55em 0!important}
       [data-standard-prose] :is(p,li,strong,em,b,i,span,a){font-family:inherit!important;font-size:inherit!important;line-height:inherit!important}
+      [data-standard-prose] :is(li,th,td,[data-d-component=card],[data-d-component=row],[data-d-component=carousel-item]) p{margin:0!important}
+      [data-standard-prose] [data-d-component=pressable][role=button]{font:inherit!important;text-underline-offset:.2em}
+      [data-standard-prose] [data-d-component=divider]{height:1px!important;min-height:0!important;padding:0!important;background:var(--line)!important}
       [data-standard-prose] :is(h1,h2,h3,h4,h5,h6){font-family:inherit!important;color:var(--ink)!important;font-weight:600!important;line-height:1.28!important;letter-spacing:-.025em!important;margin:1.05em 0 .42em!important}
       [data-standard-prose] h1{font-size:1.45em!important}[data-standard-prose] h2{font-size:1.24em!important}[data-standard-prose] h3{font-size:1.08em!important}[data-standard-prose] h4{font-size:1em!important}
       [data-standard-prose] blockquote{border-left:3px solid var(--line)!important;padding:2px 0 2px 14px!important;color:var(--quiet)!important;background:transparent!important}
@@ -170,8 +174,11 @@ export function paintWidget(
       [data-jc-table-wrap]{width:100%!important;max-width:100%!important;overflow-x:auto!important;overflow-y:visible!important}
       [data-jc-table]{border-collapse:collapse!important;width:100%!important;table-layout:auto!important;font-size:14px!important;line-height:1.5!important;margin:10px 0!important;background:transparent!important}
       [data-jc-table] :is(thead,tbody,tfoot,tr){width:auto!important;max-width:none!important}
-      [data-jc-table] th{width:auto!important;max-width:none!important;font-size:12px!important;font-weight:600!important;color:var(--quiet)!important;text-align:start!important;padding:8px 12px!important;border-bottom:1px solid var(--line)!important;background:transparent!important;white-space:normal!important;overflow-wrap:break-word!important;overflow:visible!important}
-      [data-jc-table] td{width:auto!important;max-width:none!important;text-align:start!important;padding:8px 12px!important;border-bottom:1px solid var(--line)!important;color:var(--ink)!important;vertical-align:top!important;background:transparent!important;white-space:normal!important;overflow-wrap:break-word!important;overflow:visible!important}
+      [data-jc-table] :is(th,td){width:auto!important;max-width:none!important;line-height:1.5!important;text-align:start!important;padding:7px 12px!important;border-bottom:1px solid var(--line)!important;background:transparent!important;white-space:normal!important;overflow-wrap:break-word!important;overflow:visible!important}
+      [data-jc-table] th{font-weight:600!important;color:var(--ink)!important}
+      [data-jc-table] td{color:var(--ink)!important;vertical-align:top!important}
+      [data-jc-table] :is(th,td):first-child{padding-inline-start:0!important}
+      [data-jc-table] :is(th,td):last-child{padding-inline-end:0!important}
       [data-jc-table] :is(th,td) code{white-space:normal!important;overflow-wrap:anywhere!important}
       [data-jc-table] tbody tr:hover td{background:color-mix(in srgb,var(--control-fill) 55%,transparent)!important}
       [data-jc-diagram-card]{border:1px solid var(--line)!important;border-radius:11px!important;overflow:hidden!important;background:var(--field)!important;margin:12px 0!important;box-shadow:none!important}
@@ -559,6 +566,29 @@ export function paintWidget(
     }
     children.forEach((child, i) => patch(el, el.childNodes[i], child, depth + 1));
     while (el.childNodes.length > children.length) el.lastChild?.remove();
+    // Keep the provider's arrows and lazy loading in sync with a trackpad
+    // scroll, even when the two carousels have different viewport widths.
+    const progress = item.carouselProgress;
+    if (el instanceof HTMLElement && progress !== undefined) {
+      if (el.dataset['jcScroll'] !== String(progress)) {
+        el.scrollLeft = progress * (el.scrollWidth - el.clientWidth);
+        el.dataset['jcScroll'] = String(progress);
+      }
+      el.onscrollend = () => {
+        const range = el.scrollWidth - el.clientWidth;
+        if (item.control && range > 0 && Math.abs(el.scrollLeft - progress * range) > 1) {
+          void activate(item.control, String(el.scrollLeft / range), el);
+        }
+      };
+    } else if (el instanceof HTMLElement && el.hasAttribute('data-jc-scroll')) {
+      el.onscrollend = null;
+      delete el.dataset['jcScroll'];
+    }
+    // ChatGPT's map controls refer to an SVG sprite outside the reply.
+    if (tag === 'button' && el.querySelector('svg:empty')) {
+      if (el.ariaLabel === 'Expand map') el.innerHTML = jcIcon('expand');
+      if (el.ariaLabel === 'Map attribution') el.innerHTML = jcIcon('info');
+    }
     const imageButton =
       tag === 'button' && !el.textContent.trim() && Boolean(el.querySelector('img'));
     el.toggleAttribute('data-jc-image-button', imageButton);
@@ -745,7 +775,12 @@ export function paintWidget(
         }) ?? null
       );
     };
-    const targetNode = path.find((n): n is Element => n instanceof Element && actions.has(n));
+    // The carousel handle relays scroll positions only. Its cards handle
+    // their own clicks and the browser handles keyboard scrolling.
+    const targetNode = path.find(
+      (n): n is Element =>
+        n instanceof Element && actions.has(n) && !n.matches('[data-d-component=carousel]'),
+    );
     if (!targetNode) {
       if (event.type === 'click') {
         const imgNode = path.find((n): n is HTMLImageElement => n instanceof HTMLImageElement);
@@ -781,6 +816,20 @@ export function paintWidget(
       return;
     }
     if (event.type !== 'input') event.preventDefault();
+    // A search result puts its transparent open button above the image,
+    // as a sibling. Use the same local viewer as other image buttons.
+    if (
+      targetNode instanceof HTMLButtonElement &&
+      targetNode.matches('[data-d-component=pressable]')
+    ) {
+      const frame = targetNode.closest('[data-d-image-frame]');
+      if (frame) {
+        const photo = frame.querySelector('img');
+        if (photo?.naturalWidth) openDiagramModal(targetNode, photo);
+        // Never open the provider's hidden viewer while the image loads.
+        return;
+      }
+    }
     if (
       targetNode instanceof HTMLElement &&
       !targetNode.textContent.trim() &&

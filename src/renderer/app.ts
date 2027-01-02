@@ -406,10 +406,11 @@ function updateWidget(slot: HTMLElement, view: CurrentSessionState): boolean {
   if (!packet && host?.layoutPacket?.layout?.liveFrameHeight && view.verified) {
     restorePreviews.add(key);
   }
-  // Keep the last rendered result in place while the provider waits for a decision.
+  // A full-screen map can hide the private-mode indicator in Original.
+  // Keep the hidden reply inert so its height survives the return to Unified.
   if (host) {
-    host.inert = Boolean(view.overlay);
-    if (view.overlay) return true;
+    host.inert = Boolean(view.overlay) || (view.panel === 'original' && !view.verified);
+    if (host.inert) return true;
   }
   // Reject a new layout from the provider's parked viewport. An already
   // mounted preview still gets height updates as it reflows at a new width.

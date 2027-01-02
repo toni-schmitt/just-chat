@@ -48,6 +48,7 @@ export const IPC_CHANNELS = {
   providerFileReady: 'provider:file-ready',
   providerFileEnded: 'provider:file-ended',
   providerWidgetLayout: 'provider:widget-layout',
+  providerImage: 'provider:image',
   providerResultHeight: 'provider:result-height',
   providerReply: 'provider:reply',
   providerFlushed: 'provider:flushed',
@@ -55,6 +56,7 @@ export const IPC_CHANNELS = {
   providerFrameConfirm: 'provider:frame-confirm',
   providerCommand: 'provider:command',
   providerCloseResult: 'provider:close-result',
+  providerCancelLink: 'provider:cancel-link',
   providerFileCancel: 'provider:file-cancel',
   providerCheck: 'provider:check',
   providerFlush: 'provider:flush',
@@ -679,11 +681,32 @@ export const providerFileReadyArgsSchema = z.tuple([
 ]);
 export const providerFileEndedPayloadSchema = z.string();
 export const providerWidgetLayoutArgsSchema = z.tuple([z.string(), widgetUpdateSchema]);
+export const providerImageRequestSchema = z.strictObject({
+  key: z.string().min(1).max(256),
+  url: z
+    .string()
+    .max(8192)
+    .refine(value => {
+      const url = URL.parse(value);
+      return (
+        url?.origin === 'https://images.openai.com' &&
+        !url.username &&
+        !url.password &&
+        /^\/static-rsc-\d+\//.test(url.pathname)
+      );
+    }),
+});
+export const maxProviderImageBytes = 4 * 1024 * 1024;
+export const providerImageSchema = z
+  .instanceof(Uint8Array)
+  .refine(bytes => bytes.byteLength > 0 && bytes.byteLength <= maxProviderImageBytes);
+export const providerCancelLinkSchema = z.uuid();
 export const providerResultHeightArgsSchema = z.tuple([z.string(), z.number()]);
 const providerReplyDataSchema = z.object({
   canFocusWidget: canFocusWidgetSchema.optional(),
   options: z.array(z.unknown()).optional(),
-  showSources: z.literal(true).optional(),
+  activateLink: z.literal(true).optional(),
+  showOriginal: z.literal(true).optional(),
 });
 export type ProviderReplyData = z.infer<typeof providerReplyDataSchema>;
 export const providerReplyArgsSchema = z.tuple([

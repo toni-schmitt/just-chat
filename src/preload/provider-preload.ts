@@ -7,10 +7,13 @@ import {
   MAX_SNAPSHOT_BATCH_CHARS,
   MAX_SNAPSHOT_MESSAGE_CHARS,
   MAX_SNAPSHOT_TOTAL_CHARS,
+  providerCancelLinkSchema,
   providerCommandRequestSchema,
   providerFlushPayloadSchema,
   providerFrameBoundPayloadSchema,
   providerFrameFailedPayloadSchema,
+  providerImageRequestSchema,
+  providerImageSchema,
   providerSnapshotAcceptedPayloadSchema,
   widgetOffsetsSchema,
   type ProviderStatePayload,
@@ -37,6 +40,7 @@ import {
   hasCheckVisibility,
   isElement,
   isHTMLDialogElement,
+  isHTMLElement,
   isHTMLIFrameElement,
   tryClickElement,
   tryHidePopover,
@@ -143,6 +147,38 @@ if (
   let nextLayoutAt = 0;
 
   const widgetIds = createWidgetIdRegistry();
+  if (provider === CHATGPT_ID) {
+    widgetIds.watchMap = node =>
+      resultNode?.contains(node) ? layoutWatch?.watchMap(node) : undefined;
+    widgetIds.recoverImage = (node, accept) => {
+      if (!resultNode?.contains(node) || node.ownerDocument !== document) return;
+      const request = providerImageRequestSchema.safeParse({
+        key: resultKey,
+        url: node.currentSrc,
+      });
+      if (!request.success) return;
+      const active = () =>
+        resultNode?.contains(node) &&
+        request.data.key === resultKey &&
+        node.currentSrc === request.data.url;
+      void ipcRenderer
+        .invoke(IPC_CHANNELS.providerImage, request.data)
+        .then(async (raw: unknown) => {
+          const bytes = providerImageSchema.safeParse(raw);
+          if (!bytes.success || !active()) return;
+          const image = await createImageBitmap(new Blob([new Uint8Array(bytes.data)]));
+          try {
+            if (active()) {
+              accept(image);
+              scheduleLayout();
+            }
+          } finally {
+            image.close();
+          }
+        })
+        .catch(() => undefined);
+    };
+  }
   if (provider === GEMINI_ID) {
     widgetIds.sourceChip = node =>
       node.ownerDocument === document &&
@@ -849,6 +885,13 @@ if (
     missingSince = undefined;
     projected = false;
     widgetIds.omit = null;
+    // Closing a panel invalidates outstanding image requests in main.
+    // Keep completed rasters, but let the next binding retry missing ones.
+    if (widgetIds.recoverImage && resultNode) {
+      for (const image of resultNode.querySelectorAll('img')) {
+        if (!widgetIds.images.get(image)?.data) widgetIds.images.delete(image);
+      }
+    }
     restoreColors?.();
     restoreColors = null;
     resultNode?.removeAttribute('data-jc-has-live-frame');
@@ -1284,7 +1327,40 @@ if (
     return { sentSnapshot: true };
   }
 
+  const placeLink = 'span[data-d-component=pressable][data-d-inline][role=button]';
+  let preparedLink: { id: string; link: HTMLElement; root: Element } | undefined;
+  ipcRenderer.on(IPC_CHANNELS.providerCancelLink, (_event, raw: unknown) => {
+    const id = providerCancelLinkSchema.safeParse(raw);
+    if (id.success && id.data === preparedLink?.id) preparedLink = undefined;
+  });
+
   function guard(event: Event): void {
+    if (
+      preparedLink &&
+      event instanceof KeyboardEvent &&
+      event.isTrusted &&
+      event.key === 'Enter'
+    ) {
+      // Focus can move between replying to main and delivery of the native
+      // key. Never send that Enter to the composer or a different control.
+      const { id, link, root } = preparedLink;
+      preparedLink = undefined;
+      if (
+        event.target !== link ||
+        root !== resultNode ||
+        !root.contains(link) ||
+        !link.matches(placeLink) ||
+        link.matches('[aria-disabled=true]') ||
+        link.isContentEditable ||
+        !adapter.privateState().verified
+      ) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        ipcRenderer.send(IPC_CHANNELS.providerReply, id, '');
+        return;
+      }
+      ipcRenderer.send(IPC_CHANNELS.providerReply, id, '', { showOriginal: true });
+    }
     if (event.type === 'click' && !fileAttempt && isElement(event.target)) {
       const button = event.target.closest('button,[role="button"],[role="menuitem"],a[download]');
       if (
@@ -1456,6 +1532,37 @@ if (
                 ipcRenderer.send(IPC_CHANNELS.providerReply, request.id, '');
                 return;
               }
+              // Inline place names ignore synthetic events. Keep Unified in
+              // place until the requested link receives the native key.
+              if (provider === CHATGPT_ID && isHTMLElement(handle) && handle.matches(placeLink)) {
+                if (!preparedLink && !handle.isContentEditable) {
+                  handle.focus({ preventScroll: true });
+                  if (document.activeElement === handle && resultNode.contains(handle)) {
+                    preparedLink = { id: request.id, link: handle, root: resultNode };
+                    ipcRenderer.send(IPC_CHANNELS.providerReply, request.id, '', {
+                      activateLink: true,
+                    });
+                    return;
+                  }
+                }
+                ipcRenderer.send(IPC_CHANNELS.providerReply, request.id, '');
+                return;
+              }
+              // Release the top layer before the site positions the panel.
+              if (
+                provider === CHATGPT_ID &&
+                handle.matches(
+                  '[data-d-component=popover-trigger][aria-haspopup=dialog], [data-testid=chatgpt-map-canvas] button[aria-haspopup=dialog], button[aria-label="Expand map"], button[aria-label="Map attribution"]',
+                )
+              ) {
+                stopResult();
+                handle.scrollIntoView({ block: 'center', behavior: 'instant' });
+                adapter.pointerOpenTrigger(handle);
+                ipcRenderer.send(IPC_CHANNELS.providerReply, request.id, '', {
+                  showOriginal: true,
+                });
+                return;
+              }
               // Mistral opens its source list outside the projected reply.
               const showSources =
                 provider === MISTRAL_ID &&
@@ -1464,7 +1571,9 @@ if (
                 /^sources$/i.test(getElementInnerText(handle).trim());
               activateWidgetControl(handle, value);
               if (showSources) {
-                ipcRenderer.send(IPC_CHANNELS.providerReply, request.id, '', { showSources });
+                ipcRenderer.send(IPC_CHANNELS.providerReply, request.id, '', {
+                  showOriginal: true,
+                });
                 return;
               }
             }
